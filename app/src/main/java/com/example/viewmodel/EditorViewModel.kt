@@ -1,0 +1,1619 @@
+package com.example.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppPage
+import com.example.data.ChatMessage
+import com.example.data.ChatRole
+import com.example.data.GeminiByokClient
+import com.example.data.GeminiConnectionStatus
+import com.example.data.GlobalAiConfig
+import com.example.data.LaneMeta
+import com.example.data.NetworkMonitor
+import com.example.data.PersistedStudioState
+import com.example.data.ProjectAiOverride
+import com.example.data.ProjectMediaItem
+import com.example.data.ProjectSort
+import com.example.data.ScriptNote
+import com.example.data.StudioStorage
+import com.example.data.TimelineClip
+import com.example.data.TrackType
+import com.example.data.VideoProject
+import com.example.data.WebAndMediaTools
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+class EditorViewModel(application: Application) : AndroidViewModel(application) {
+    private val storage = StudioStorage(application)
+    private val networkMonitor = NetworkMonitor(application)
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
+    private val initial = storage.load()
+
+    private val _projects = MutableStateFlow(initial.projects)
+    val projects: StateFlow<List<VideoProject>> = _projects.asStateFlow()
+
+    private val _folders = MutableStateFlow(initial.folders)
+    val folders: StateFlow<List<String>> = _folders.asStateFlow()
+
+    private val _isLightTheme = MutableStateFlow(initial.isLightTheme)
+    val isLightTheme: StateFlow<Boolean> = _isLightTheme.asStateFlow()
+
+    private val _filterFolder = MutableStateFlow(initial.filterFolder)
+    val filterFolder: StateFlow<String> = _filterFolder.asStateFlow()
+
+    private val _sortMode = MutableStateFlow(initial.sortMode)
+    val sortMode: StateFlow<ProjectSort> = _sortMode.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _isSearchOpen = MutableStateFlow(false)
+    val isSearchOpen: StateFlow<Boolean> = _isSearchOpen.asStateFlow()
+
+    private val _recentExpanded = MutableStateFlow(false)
+    val recentExpanded: StateFlow<Boolean> = _recentExpanded.asStateFlow()
+
+    private val _activePage = MutableStateFlow(AppPage.HOME)
+    val activePage: StateFlow<AppPage> = _activePage.asStateFlow()
+
+    private val _globalAiConfig = MutableStateFlow(initial.globalAiConfig)
+    val globalAiConfig: StateFlow<GlobalAiConfig> = _globalAiConfig.asStateFlow()
+
+    private val _geminiStatus = MutableStateFlow<GeminiConnectionStatus>(GeminiConnectionStatus.Idle)
+    val geminiStatus: StateFlow<GeminiConnectionStatus> = _geminiStatus.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _currentProject = MutableStateFlow(
+        initial.projects.firstOrNull { !it.trashed } ?: emptyFallbackProject(),
+    )
+    val currentProject: StateFlow<VideoProject> = _currentProject.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _playheadPositionMs = MutableStateFlow(0L)
+    val playheadPositionMs: StateFlow<Long> = _playheadPositionMs.asStateFlow()
+
+    private val _selectedClipId = MutableStateFlow<String?>(null)
+    val selectedClipId: StateFlow<String?> = _selectedClipId.asStateFlow()
+
+    private val _activeLane = MutableStateFlow(TrackType.VIDEO)
+    val activeLane: StateFlow<TrackType> = _activeLane.asStateFlow()
+
+    private val _activeLaneId = MutableStateFlow("V1")
+    val activeLaneId: StateFlow<String> = _activeLaneId.asStateFlow()
+
+    private val _uploadTargetTrack = MutableStateFlow("V1")
+    val uploadTargetTrack: StateFlow<String> = _uploadTargetTrack.asStateFlow()
+
+    private val _zoomPercent = MutableStateFlow(100)
+    val zoomPercent: StateFlow<Int> = _zoomPercent.asStateFlow()
+
+    private val _safeAreaEnabled = MutableStateFlow(false)
+    val safeAreaEnabled: StateFlow<Boolean> = _safeAreaEnabled.asStateFlow()
+
+    private val _isChatGenerating = MutableStateFlow(false)
+    val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
+
+    private val _isGeneratingCaptions = MutableStateFlow(false)
+    val isGeneratingCaptions: StateFlow<Boolean> = _isGeneratingCaptions.asStateFlow()
+
+    private data class EditorSnapshot(
+        val clips: List<TimelineClip>,
+        val extraVideoTracks: List<String>,
+        val laneMeta: Map<String, LaneMeta>,
+        val selectedClipId: String?,
+    )
+
+    private val undoStack = mutableListOf<EditorSnapshot>()
+    private val redoStack = mutableListOf<EditorSnapshot>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private var statusJob: Job? = null
+    private var chatJob: Job? = null
+    private var playJob: Job? = null
+
+    init {
+        if (networkMonitor.checkCurrentlyOnline()) {
+            checkGeminiStatus(
+                apiKey = initial.globalAiConfig.apiKey,
+                modelId = initial.globalAiConfig.model,
+            )
+        } else {
+            _geminiStatus.value = GeminiConnectionStatus.Error("Offline mode — local projects & editing remain available.")
+        }
+    }
+
+    override fun onCleared() {
+        networkMonitor.unregister()
+        super.onCleared()
+    }
+
+    private fun emptyFallbackProject() = VideoProject(
+        id = "empty",
+        title = "Untitled",
+        folder = "General",
+        durationMs = 5000L,
+        aspectRatio = "16:9",
+    )
+
+    private fun persist() {
+        storage.save(
+            PersistedStudioState(
+                projects = _projects.value,
+                folders = _folders.value,
+                filterFolder = _filterFolder.value,
+                sortMode = _sortMode.value,
+                isLightTheme = _isLightTheme.value,
+                globalAiConfig = _globalAiConfig.value,
+            ),
+        )
+    }
+
+    private fun updateCurrentProjectAndList(transform: (VideoProject) -> VideoProject) {
+        val updated = transform(_currentProject.value).copy(updatedAt = System.currentTimeMillis())
+        _currentProject.value = updated
+        _projects.update { list ->
+            val exists = list.any { it.id == updated.id }
+            if (exists) {
+                list.map { if (it.id == updated.id) updated else it }
+            } else {
+                listOf(updated) + list
+            }
+        }
+        persist()
+    }
+
+    private fun currentSnapshot(): EditorSnapshot {
+        val p = _currentProject.value
+        return EditorSnapshot(p.clips, p.extraVideoTracks, p.laneMeta, _selectedClipId.value)
+    }
+
+    private fun pushUndoSnapshot() {
+        undoStack.add(currentSnapshot())
+        if (undoStack.size > 50) undoStack.removeAt(0)
+        redoStack.clear()
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = false
+    }
+
+    fun isLaneLocked(laneId: String): Boolean = _currentProject.value.laneMeta[laneId]?.locked == true
+    fun isLaneMuted(laneId: String): Boolean = _currentProject.value.laneMeta[laneId]?.muted == true
+    fun isLaneHidden(laneId: String): Boolean = _currentProject.value.laneMeta[laneId]?.hidden == true
+
+    fun videoTrackIds(proj: VideoProject = _currentProject.value): List<String> {
+        val out = mutableListOf("V1")
+        proj.extraVideoTracks.forEach { if (it.startsWith("V") && it != "V1" && it !in out) out.add(it) }
+        proj.clips.forEach { c ->
+            if (c.trackType == TrackType.VIDEO && c.trackId.matches(Regex("^V\\d+$")) && c.trackId !in out) {
+                out.add(c.trackId)
+            }
+        }
+        return out
+    }
+
+    fun trackTypeForLaneId(laneId: String): TrackType = when (laneId) {
+        "OV" -> TrackType.OVERLAY
+        "A1" -> TrackType.AUDIO
+        "T1" -> TrackType.TEXT
+        "FX" -> TrackType.EFFECT
+        "ADJ" -> TrackType.FILTER
+        else -> TrackType.VIDEO
+    }
+
+    fun laneDisplayName(proj: VideoProject, laneId: String): String {
+        val custom = proj.laneMeta[laneId]?.label?.trim().orEmpty()
+        if (custom.isNotEmpty()) return custom
+        return when {
+            laneId == "V1" -> "Cover"
+            laneId == "OV" -> "Overlay"
+            laneId == "A1" -> "Audio"
+            laneId == "T1" -> "Text"
+            laneId == "FX" -> "Effects"
+            laneId == "ADJ" -> "Filter"
+            laneId.matches(Regex("^V\\d+$")) -> "Video ${laneId.drop(1)}"
+            else -> laneId
+        }
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun toggleTheme() {
+        _isLightTheme.value = !_isLightTheme.value
+        persist()
+    }
+
+    fun toggleSearch() {
+        val next = !_isSearchOpen.value
+        _isSearchOpen.value = next
+        if (!next) _searchQuery.value = ""
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setFilter(folder: String) {
+        _filterFolder.value = folder
+        persist()
+    }
+
+    fun toggleFolderFilter(folder: String) {
+        _filterFolder.value = if (_filterFolder.value == folder) "" else folder
+        persist()
+    }
+
+    fun applyFilterAndSort(folder: String, sort: ProjectSort) {
+        _filterFolder.value = folder
+        _sortMode.value = sort
+        persist()
+    }
+
+    fun toggleRecentExpanded() {
+        _recentExpanded.value = !_recentExpanded.value
+    }
+
+    fun openPage(page: AppPage) {
+        _activePage.value = page
+    }
+
+    fun addFolder(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        if (_folders.value.none { it.equals(clean, ignoreCase = true) }) {
+            _folders.update { it + clean }
+            persist()
+        }
+        return true
+    }
+
+    fun nextUntitledProjectName(): String {
+        val activeCount = _projects.value.count { !it.trashed }
+        return "Untitled video ${activeCount + 1}"
+    }
+
+    fun selectProject(project: VideoProject) {
+        stopPlayback()
+        _currentProject.value = project
+        _playheadPositionMs.value = 0L
+        _selectedClipId.value = null
+        undoStack.clear()
+        redoStack.clear()
+        _canUndo.value = false
+        _canRedo.value = false
+    }
+
+    fun createNewProject(
+        title: String,
+        folder: String = "General",
+        aspectRatio: String = "16:9",
+        initialDurationMs: Long = 5000L,
+        seedClips: List<TimelineClip> = emptyList(),
+        initialMessages: Int = 0,
+    ): VideoProject {
+        stopPlayback()
+        val cleanFolder = folder.trim().ifEmpty { "General" }
+        if (_folders.value.none { it == cleanFolder }) {
+            _folders.update { it + cleanFolder }
+        }
+        val now = System.currentTimeMillis()
+        val newProj = VideoProject(
+            id = UUID.randomUUID().toString(),
+            title = title.trim().ifEmpty { "Untitled" },
+            folder = cleanFolder,
+            durationMs = initialDurationMs,
+            aspectRatio = aspectRatio,
+            mediaCount = seedClips.size,
+            messageCount = initialMessages,
+            trashed = false,
+            clips = seedClips,
+            createdAt = now,
+            updatedAt = now,
+        )
+        _projects.update { listOf(newProj) + it }
+        _currentProject.value = newProj
+        _playheadPositionMs.value = 0L
+        _selectedClipId.value = null
+        undoStack.clear()
+        redoStack.clear()
+        _canUndo.value = false
+        _canRedo.value = false
+        persist()
+        return newProj
+    }
+
+    fun saveClipperSequenceToTimeline(
+        prompt: String,
+        stylePreset: String,
+        aspectRatio: String,
+        directorNote: String,
+        sources: List<com.example.data.ClipperSource>,
+        clips: List<com.example.data.ClipperClip>,
+        music: com.example.data.ClipperMusicTrack?,
+    ): VideoProject {
+        val pTitle = if (prompt.isNotBlank()) {
+            "AI Clip: ${prompt.trim().take(32)}"
+        } else {
+            "AI Clipper · ${stylePreset.replace('_', ' ').replaceFirstChar { it.uppercase() }}"
+        }
+        val sourceMap = sources.associateBy { it.id }
+        var cursorMs = 0L
+        val timelineClips = mutableListOf<TimelineClip>()
+        clips.forEachIndexed { idx, cc ->
+            val src = sourceMap[cc.sourceId] ?: sources.firstOrNull()
+            val durMs = (cc.effectiveDurationSec * 1000f).toLong().coerceAtLeast(400L)
+            timelineClips.add(
+                TimelineClip(
+                    id = "cl_${System.currentTimeMillis()}_$idx",
+                    trackType = TrackType.VIDEO,
+                    trackId = "V1",
+                    name = cc.title.ifBlank { src?.name ?: "Clip ${idx + 1}" },
+                    startTimeMs = cursorMs,
+                    durationMs = durMs,
+                    colorHex = if (src?.kind == "video") "#2563eb" else "#4f46e5",
+                    speed = cc.speed,
+                    scale = cc.scale.toFloat(),
+                    fx = cc.fx,
+                    maskShape = cc.mask,
+                    animation = cc.transition,
+                    mediaUri = src?.thumbUri ?: src?.uri,
+                ),
+            )
+            cursorMs += durMs
+        }
+        if (music != null) {
+            timelineClips.add(
+                TimelineClip(
+                    id = "cl_music_${System.currentTimeMillis()}",
+                    trackType = TrackType.AUDIO,
+                    trackId = "A1",
+                    name = music.name.take(28),
+                    startTimeMs = 0L,
+                    durationMs = cursorMs.coerceAtLeast(5000L),
+                    colorHex = "#0f766e",
+                    volume = 0.85f,
+                    mediaUri = music.uri,
+                ),
+            )
+        }
+        val totalDur = cursorMs.coerceAtLeast(5000L)
+        val noteMsg = if (directorNote.isNotBlank()) {
+            ChatMessage(
+                id = "ai_clip_${System.currentTimeMillis()}",
+                role = ChatRole.AI,
+                text = "AI Clipper Sequence Imported\n\n$directorNote\n\n• Clips: ${clips.size}\n• Total Duration: ${com.example.data.formatClipperMmSs(totalDur / 1000f)}\n• Aspect Ratio: $aspectRatio",
+            )
+        } else {
+            null
+        }
+        val proj = createNewProject(
+            title = pTitle,
+            folder = _filterFolder.value.ifBlank { "General" },
+            aspectRatio = aspectRatio,
+            initialDurationMs = totalDur,
+            seedClips = timelineClips,
+            initialMessages = if (noteMsg != null) 1 else 0,
+        )
+        if (noteMsg != null) {
+            updateCurrentProjectAndList { p -> p.copy(messages = listOf(noteMsg), messageCount = 1) }
+        }
+        timelineClips.firstOrNull()?.let { _selectedClipId.value = it.id }
+        showToast("Saved ${clips.size} clips to Workspace Timeline!")
+        return proj
+    }
+
+    fun renameProject(projectId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        _projects.update { list ->
+            list.map { if (it.id == projectId) it.copy(title = clean, updatedAt = now) else it }
+        }
+        if (_currentProject.value.id == projectId) {
+            _currentProject.value = _currentProject.value.copy(title = clean, updatedAt = now)
+        }
+        persist()
+    }
+
+    fun duplicateProject(projectId: String) {
+        val original = _projects.value.firstOrNull { it.id == projectId } ?: return
+        val now = System.currentTimeMillis()
+        val copy = original.copy(
+            id = UUID.randomUUID().toString(),
+            title = "${original.title} copy",
+            createdAt = now,
+            updatedAt = now,
+        )
+        _projects.update { listOf(copy) + it }
+        persist()
+        showToast("Duplicated \"${original.title}\"")
+    }
+
+    fun moveProjectToFolder(projectId: String, folder: String) {
+        val now = System.currentTimeMillis()
+        _projects.update { list ->
+            list.map { if (it.id == projectId) it.copy(folder = folder, updatedAt = now) else it }
+        }
+        if (_currentProject.value.id == projectId) {
+            _currentProject.value = _currentProject.value.copy(folder = folder, updatedAt = now)
+        }
+        persist()
+        showToast("Moved to $folder")
+    }
+
+    fun trashProject(projectId: String) {
+        val now = System.currentTimeMillis()
+        _projects.update { list ->
+            list.map { if (it.id == projectId) it.copy(trashed = true, updatedAt = now) else it }
+        }
+        persist()
+        showToast("Moved to Trash")
+    }
+
+    fun restoreProject(projectId: String) {
+        val now = System.currentTimeMillis()
+        _projects.update { list ->
+            list.map { if (it.id == projectId) it.copy(trashed = false, updatedAt = now) else it }
+        }
+        persist()
+        showToast("Restored project")
+    }
+
+    fun deleteProjectForever(projectId: String) {
+        _projects.update { list -> list.filterNot { it.id == projectId } }
+        persist()
+        showToast("Deleted forever")
+    }
+
+    fun emptyTrash() {
+        _projects.update { list -> list.filterNot { it.trashed } }
+        persist()
+        showToast("Trash emptied")
+    }
+
+    fun updateGlobalAiConfig(config: GlobalAiConfig, showToast: Boolean = true) {
+        _globalAiConfig.value = config
+        persist()
+        if (showToast) showToast("AI defaults saved")
+    }
+
+    fun resetGlobalAiConfig() {
+        val keepKey = _globalAiConfig.value.apiKey
+        val reset = GlobalAiConfig(apiKey = keepKey)
+        _globalAiConfig.value = reset
+        persist()
+        checkGeminiStatus(reset.apiKey, reset.model)
+        showToast("Reset to defaults")
+    }
+
+    fun effectiveAiConfigForCurrentProject(): GlobalAiConfig {
+        val g = _globalAiConfig.value
+        val ov = _currentProject.value.aiOverride ?: return g
+        return GlobalAiConfig(
+            model = ov.model ?: g.model,
+            imageModel = ov.imageModel ?: g.imageModel,
+            ttsModel = ov.ttsModel ?: g.ttsModel,
+            voice = ov.voice ?: g.voice,
+            maxTokens = ov.maxTokens ?: g.maxTokens,
+            temperature = ov.temperature ?: g.temperature,
+            confirmManual = ov.confirmManual ?: g.confirmManual,
+            systemInstruction = ov.systemInstruction ?: g.systemInstruction,
+            apiKey = ov.apiKey ?: g.apiKey,
+        )
+    }
+
+    fun saveProjectAiOverride(override: ProjectAiOverride?) {
+        updateCurrentProjectAndList { p -> p.copy(aiOverride = override) }
+        val eff = effectiveAiConfigForCurrentProject()
+        checkGeminiStatus(eff.apiKey, eff.model)
+        showToast(if (override == null) "Reset chat settings to global defaults" else "Chat settings saved")
+    }
+
+    fun checkGeminiStatus(apiKey: String, modelId: String) {
+        statusJob?.cancel()
+        statusJob = viewModelScope.launch {
+            _geminiStatus.value = GeminiConnectionStatus.Checking(modelId)
+            _geminiStatus.value = GeminiByokClient.checkModelStatus(apiKey, modelId)
+        }
+    }
+
+    fun toggleProjectWebSearch() {
+        updateCurrentProjectAndList { p -> p.copy(webSearch = !p.webSearch) }
+    }
+
+    fun toggleProjectConfirmManual() {
+        val currentEff = effectiveAiConfigForCurrentProject()
+        val next = !currentEff.confirmManual
+        val existingOv = _currentProject.value.aiOverride ?: ProjectAiOverride()
+        updateCurrentProjectAndList { p -> p.copy(aiOverride = existingOv.copy(confirmManual = next)) }
+    }
+
+    fun sendChatMessage(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || _isChatGenerating.value) return
+
+        val userMsg = ChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            role = ChatRole.USER,
+            text = clean,
+        )
+        val updatedHistory = _currentProject.value.messages + userMsg
+        updateCurrentProjectAndList { p ->
+            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+        }
+
+        val eff = effectiveAiConfigForCurrentProject()
+        val webOn = _currentProject.value.webSearch
+
+        if (!isOnline.value) {
+            val proj = _currentProject.value
+            val offlineMsg = ChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                role = ChatRole.AI,
+                text = "You're currently offline. Your project \"${proj.title}\" (${proj.clips.size} clips, ${proj.scripts.size} scripts) is safely saved on-device — all timeline editing, layers, effects, scripts, and cached media keep working offline. Reconnect to send prompts to Gemini or search the web.",
+                seconds = 0f,
+                error = false,
+            )
+            updateCurrentProjectAndList { p ->
+                val msgs = p.messages + offlineMsg
+                p.copy(messages = msgs, messageCount = msgs.size)
+            }
+            return
+        }
+
+        _isChatGenerating.value = true
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
+            val result = GeminiByokClient.generateChatReply(
+                apiKey = eff.apiKey,
+                selectedModelId = eff.model,
+                systemInstruction = eff.systemInstruction,
+                history = updatedHistory,
+                webSearch = webOn,
+                maxTokens = eff.maxTokens,
+                temperature = eff.temperature,
+            )
+            val aiMsg = ChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                role = ChatRole.AI,
+                text = result.text,
+                seconds = result.elapsedSeconds,
+                error = !result.ok,
+                sources = result.sources,
+            )
+            updateCurrentProjectAndList { p ->
+                val msgs = p.messages + aiMsg
+                p.copy(messages = msgs, messageCount = msgs.size)
+            }
+            _isChatGenerating.value = false
+        }
+    }
+
+    fun addScrapedContextToChat(title: String, url: String, content: String) {
+        val excerpt = content.trim().take(4500)
+        val body = buildString {
+            appendLine("[Web / YouTube Context] $title")
+            appendLine("Source: $url")
+            if (excerpt.isNotBlank()) {
+                appendLine()
+                append(excerpt)
+            }
+        }.trim()
+        val msg = ChatMessage(
+            id = "web_${System.currentTimeMillis()}",
+            role = ChatRole.USER,
+            text = body,
+            sources = listOf(com.example.data.GroundingSource(title = title.take(40), url = url)),
+        )
+        updateCurrentProjectAndList { p ->
+            val msgs = p.messages + msg
+            p.copy(messages = msgs, messageCount = msgs.size)
+        }
+        showToast("Attached web context to chat")
+    }
+
+    fun cacheAndAddLocalClip(
+        trackType: TrackType,
+        name: String,
+        durationMs: Long,
+        colorHex: String,
+        sourceUri: String,
+        targetTrackId: String? = null,
+    ) {
+        viewModelScope.launch {
+            val cachedUri = WebAndMediaTools.copyUriToOfflineCache(getApplication(), sourceUri, name)
+            addClipToCurrentProject(
+                trackType = trackType,
+                name = name,
+                durationMs = durationMs,
+                colorHex = colorHex,
+                mediaUri = cachedUri,
+                targetTrackId = targetTrackId,
+            )
+            showToast("Saved locally & added to timeline")
+        }
+    }
+
+    fun addImportedWebMediaClip(
+        name: String,
+        kind: String,
+        localUri: String,
+        durationMs: Long,
+    ) {
+        val (type, color, target) = when (kind) {
+            "audio" -> Triple(TrackType.AUDIO, "#0f766e", "A1")
+            "video" -> Triple(TrackType.VIDEO, "#2563eb", _uploadTargetTrack.value.ifBlank { "V1" })
+            else -> Triple(TrackType.VIDEO, "#4f46e5", _uploadTargetTrack.value.ifBlank { "V1" })
+        }
+        addClipToCurrentProject(
+            trackType = type,
+            name = name.take(28),
+            durationMs = durationMs,
+            colorHex = color,
+            mediaUri = localUri,
+            targetTrackId = target,
+        )
+    }
+
+    fun stopChatGeneration() {
+        chatJob?.cancel()
+        chatJob = null
+        _isChatGenerating.value = false
+        showToast("Stopped")
+    }
+
+    fun clearCurrentChat() {
+        stopChatGeneration()
+        updateCurrentProjectAndList { p -> p.copy(messages = emptyList(), messageCount = 0) }
+        showToast("Chat cleared")
+    }
+
+    fun addOrUpdateScript(title: String, kind: String, body: String, existingId: String? = null) {
+        val cleanTitle = title.trim().ifEmpty { "Untitled note" }
+        updateCurrentProjectAndList { p ->
+            val now = System.currentTimeMillis()
+            val updatedScripts = if (existingId != null && p.scripts.any { it.id == existingId }) {
+                p.scripts.map {
+                    if (it.id == existingId) it.copy(title = cleanTitle, kind = kind, body = body, updatedAt = now) else it
+                }
+            } else {
+                listOf(
+                    ScriptNote(
+                        id = "sc_${now}",
+                        title = cleanTitle,
+                        kind = kind,
+                        body = body,
+                        updatedAt = now,
+                    ),
+                ) + p.scripts
+            }
+            p.copy(scripts = updatedScripts)
+        }
+        showToast("Script saved")
+    }
+
+    fun deleteScript(scriptId: String) {
+        updateCurrentProjectAndList { p ->
+            p.copy(scripts = p.scripts.filterNot { it.id == scriptId })
+        }
+        showToast("Script deleted")
+    }
+
+    // ==================== Timeline / Editor Controls ====================
+
+    fun togglePlayPause() {
+        if (_isPlaying.value) {
+            stopPlayback()
+        } else {
+            val total = _currentProject.value.durationMs.coerceAtLeast(5000L)
+            if (_playheadPositionMs.value >= total) _playheadPositionMs.value = 0L
+            _isPlaying.value = true
+            playJob?.cancel()
+            playJob = viewModelScope.launch {
+                val stepMs = 60L
+                while (_isPlaying.value) {
+                    delay(stepMs)
+                    val next = _playheadPositionMs.value + stepMs
+                    val dur = _currentProject.value.durationMs.coerceAtLeast(5000L)
+                    if (next >= dur) {
+                        _playheadPositionMs.value = 0L
+                        _isPlaying.value = false
+                        break
+                    } else {
+                        _playheadPositionMs.value = next
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopPlayback() {
+        _isPlaying.value = false
+        playJob?.cancel()
+        playJob = null
+    }
+
+    fun seekTo(positionMs: Long) {
+        val max = _currentProject.value.durationMs.coerceAtLeast(5000L)
+        _playheadPositionMs.value = positionMs.coerceIn(0L, max)
+    }
+
+    fun selectClip(clipId: String?) {
+        _selectedClipId.value = clipId
+        if (clipId != null) {
+            _currentProject.value.clips.firstOrNull { it.id == clipId }?.let {
+                _activeLane.value = it.trackType
+                _activeLaneId.value = it.trackId
+            }
+        }
+    }
+
+    fun ensureSelectedClip(): TimelineClip? {
+        val p = _currentProject.value
+        val cur = _selectedClipId.value?.let { id -> p.clips.firstOrNull { it.id == id } }
+        if (cur != null) return cur
+        val ph = _playheadPositionMs.value
+        val atPlay = p.clips.lastOrNull { ph >= it.startTimeMs && ph <= it.startTimeMs + it.durationMs }
+            ?: p.clips.firstOrNull()
+        if (atPlay != null) {
+            _selectedClipId.value = atPlay.id
+            _activeLane.value = atPlay.trackType
+            _activeLaneId.value = atPlay.trackId
+        }
+        return atPlay
+    }
+
+    fun selectLane(trackType: TrackType) {
+        _activeLane.value = trackType
+        _activeLaneId.value = trackType.laneId
+    }
+
+    fun selectLaneById(laneId: String) {
+        _activeLaneId.value = laneId
+        _activeLane.value = trackTypeForLaneId(laneId)
+        if (laneId.matches(Regex("^V\\d+$")) || laneId == "OV") {
+            _uploadTargetTrack.value = laneId
+        }
+    }
+
+    fun setUploadTargetTrack(trackId: String) {
+        _uploadTargetTrack.value = trackId
+        selectLaneById(trackId)
+    }
+
+    private fun updateLaneMeta(laneId: String, transform: (LaneMeta) -> LaneMeta) {
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            val prev = p.laneMeta[laneId] ?: LaneMeta()
+            p.copy(laneMeta = p.laneMeta + (laneId to transform(prev)))
+        }
+    }
+
+    fun renameLane(laneId: String, newLabel: String) {
+        val clean = newLabel.trim()
+        if (clean.isEmpty()) return
+        updateLaneMeta(laneId) { it.copy(label = clean) }
+        showToast("Renamed layer")
+    }
+
+    fun toggleLaneMuted(laneId: String) {
+        val next = !isLaneMuted(laneId)
+        updateLaneMeta(laneId) { it.copy(muted = next) }
+        showToast(if (next) "Audio muted" else "Audio unmuted")
+    }
+
+    fun toggleLaneHidden(laneId: String) {
+        val next = !isLaneHidden(laneId)
+        updateLaneMeta(laneId) { it.copy(hidden = next) }
+        showToast(if (next) "Layer hidden" else "Layer visible")
+    }
+
+    fun toggleLaneLocked(laneId: String) {
+        val next = !isLaneLocked(laneId)
+        updateLaneMeta(laneId) { it.copy(locked = next) }
+        showToast(if (next) "Layer locked" else "Layer unlocked")
+    }
+
+    fun addVideoTrack(): String {
+        val existing = videoTrackIds()
+        var n = 2
+        while ("V$n" in existing) n++
+        val nid = "V$n"
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            p.copy(extraVideoTracks = p.extraVideoTracks + nid)
+        }
+        _activeLaneId.value = nid
+        _activeLane.value = TrackType.VIDEO
+        _uploadTargetTrack.value = nid
+        showToast("Created Video $n layer")
+        return nid
+    }
+
+    fun duplicateLane(laneId: String) {
+        val p = _currentProject.value
+        val laneClips = p.clips.filter { it.trackId == laneId }
+        val isVideo = laneId.matches(Regex("^V\\d+$"))
+        if (isVideo) {
+            val nid = addVideoTrack()
+            val label = laneDisplayName(p, laneId)
+            updateCurrentProjectAndList { cur ->
+                val copies = laneClips.map { c ->
+                    c.copy(
+                        id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+                        trackId = nid,
+                        name = "${c.name} copy",
+                    )
+                }
+                val newClips = cur.clips + copies
+                cur.copy(
+                    clips = newClips,
+                    laneMeta = cur.laneMeta + (nid to LaneMeta(label = "$label Copy")),
+                    mediaCount = newClips.size,
+                )
+            }
+            showToast("Duplicated into $label Copy")
+            return
+        }
+        if (laneClips.isEmpty()) {
+            showToast("No clips on ${laneDisplayName(p, laneId)} to duplicate")
+            return
+        }
+        pushUndoSnapshot()
+        val maxEnd = laneClips.maxOf { it.startTimeMs + it.durationMs }
+        val minStart = laneClips.minOf { it.startTimeMs }
+        val copies = laneClips.map { c ->
+            c.copy(
+                id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+                startTimeMs = maxEnd + (c.startTimeMs - minStart),
+                name = "${c.name} copy",
+            )
+        }
+        val all = p.clips + copies
+        val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        updateCurrentProjectAndList { it.copy(clips = all, durationMs = maxDur, mediaCount = all.size) }
+        showToast("Duplicated ${copies.size} clip(s)")
+    }
+
+    fun clearOrDeleteLane(laneId: String) {
+        if (isLaneLocked(laneId)) {
+            showToast("Unlock this layer before deleting")
+            return
+        }
+        val isExtraVideo = laneId.matches(Regex("^V\\d+$")) && laneId != "V1"
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            val rem = p.clips.filterNot { it.trackId == laneId }
+            val maxDur = rem.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+            p.copy(
+                clips = rem,
+                durationMs = maxDur,
+                mediaCount = rem.size,
+                extraVideoTracks = if (isExtraVideo) p.extraVideoTracks.filterNot { it == laneId } else p.extraVideoTracks,
+                laneMeta = if (isExtraVideo) p.laneMeta - laneId else p.laneMeta,
+            )
+        }
+        if (_selectedClipId.value != null && _currentProject.value.clips.none { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = null
+        }
+        if (isExtraVideo && _activeLaneId.value == laneId) {
+            _activeLaneId.value = "V1"
+            _uploadTargetTrack.value = "V1"
+        }
+        showToast(if (isExtraVideo) "Removed layer $laneId" else "Cleared ${laneDisplayName(_currentProject.value, laneId)}")
+    }
+
+    fun zoomIn() {
+        _zoomPercent.update { (it + 25).coerceAtMost(300) }
+    }
+
+    fun zoomOut() {
+        _zoomPercent.update { (it - 25).coerceAtLeast(50) }
+    }
+
+    fun resetZoom() {
+        _zoomPercent.value = 100
+    }
+
+    fun toggleSafeArea() {
+        _safeAreaEnabled.value = !_safeAreaEnabled.value
+    }
+
+    fun setAspectRatio(aspect: String) {
+        updateCurrentProjectAndList { p -> p.copy(aspectRatio = aspect) }
+        showToast("Canvas $aspect")
+    }
+
+    private fun freeSpotOnLane(clips: List<TimelineClip>, laneId: String, desiredMs: Long, durMs: Long): Long {
+        val same = clips.filter { it.trackId == laneId }.sortedBy { it.startTimeMs }
+        var t = desiredMs.coerceAtLeast(0L)
+        for (c in same) {
+            val end = c.startTimeMs + c.durationMs
+            if (t + durMs <= c.startTimeMs + 50L) break
+            if (t < end && t + durMs > c.startTimeMs) {
+                t = end
+            }
+        }
+        return t
+    }
+
+    fun addClipToCurrentProject(
+        trackType: TrackType,
+        name: String,
+        durationMs: Long,
+        colorHex: String,
+        mediaUri: String? = null,
+        textContent: String? = null,
+        targetTrackId: String? = null,
+        gradientEndHex: String? = null,
+        fx: String = "none",
+        textBg: String = "",
+        fontSize: Int = 28,
+        yPos: Float = 50f,
+    ) {
+        val laneId = targetTrackId ?: trackType.laneId
+        if (isLaneLocked(laneId)) {
+            showToast("Unlock this layer first")
+            return
+        }
+        val proj = _currentProject.value
+        pushUndoSnapshot()
+        val startMs = freeSpotOnLane(proj.clips, laneId, _playheadPositionMs.value, durationMs)
+        val newClip = TimelineClip(
+            id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            trackType = trackType,
+            trackId = laneId,
+            name = name,
+            startTimeMs = startMs,
+            durationMs = durationMs.coerceAtLeast(500L),
+            colorHex = colorHex,
+            gradientEndHex = gradientEndHex,
+            fx = fx,
+            textBg = textBg,
+            fontSize = fontSize,
+            y = yPos,
+            mediaUri = mediaUri,
+            textContent = textContent,
+        )
+        val updatedClips = proj.clips + newClip
+        val maxDur = updatedClips.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        val newMediaLib = if (mediaUri != null && proj.mediaLibrary.none { it.uri == mediaUri }) {
+            listOf(
+                ProjectMediaItem(
+                    id = "med_${System.currentTimeMillis()}",
+                    name = name,
+                    kind = if (trackType == TrackType.AUDIO) "audio" else "image",
+                    uri = mediaUri,
+                    durationMs = durationMs,
+                ),
+            ) + proj.mediaLibrary
+        } else {
+            proj.mediaLibrary
+        }
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = updatedClips,
+                durationMs = maxDur,
+                mediaCount = updatedClips.size,
+                mediaLibrary = newMediaLib,
+            )
+        }
+        _selectedClipId.value = newClip.id
+        _activeLane.value = trackType
+        _activeLaneId.value = laneId
+    }
+
+    fun addGradientLibraryPreset(name: String, startHex: String, endHex: String) {
+        val target = _uploadTargetTrack.value
+        val type = if (target == "OV") TrackType.OVERLAY else TrackType.VIDEO
+        val laneId = if (target == "OV" || target.matches(Regex("^V\\d+$"))) target else "V1"
+        val item = ProjectMediaItem(
+            id = "med_${System.currentTimeMillis()}",
+            name = "lib-${name.lowercase()}.png",
+            kind = "image",
+            gradientStartHex = startHex,
+            gradientEndHex = endHex,
+            durationMs = 4000L,
+        )
+        updateCurrentProjectAndList { p -> p.copy(mediaLibrary = listOf(item) + p.mediaLibrary) }
+        addClipToCurrentProject(
+            trackType = type,
+            name = name,
+            durationMs = 4000L,
+            colorHex = startHex,
+            gradientEndHex = endHex,
+            targetTrackId = laneId,
+        )
+        showToast("$name added to ${laneDisplayName(_currentProject.value, laneId)}")
+    }
+
+    fun addClipFromLibraryItem(item: ProjectMediaItem, targetLaneId: String? = null) {
+        val target = targetLaneId ?: _uploadTargetTrack.value
+        val type = when {
+            item.kind == "audio" -> TrackType.AUDIO
+            target == "OV" -> TrackType.OVERLAY
+            else -> TrackType.VIDEO
+        }
+        val laneId = when (type) {
+            TrackType.AUDIO -> "A1"
+            TrackType.OVERLAY -> "OV"
+            else -> if (target.matches(Regex("^V\\d+$"))) target else "V1"
+        }
+        addClipToCurrentProject(
+            trackType = type,
+            name = item.name,
+            durationMs = item.durationMs.coerceAtLeast(1000L),
+            colorHex = item.gradientStartHex ?: if (type == TrackType.OVERLAY) "#7c3aed" else "#4f46e5",
+            gradientEndHex = item.gradientEndHex,
+            mediaUri = item.uri,
+            targetTrackId = laneId,
+        )
+        showToast("Layer added to ${laneDisplayName(_currentProject.value, laneId)}")
+    }
+
+    fun quickAddText(text: String = "New caption") {
+        addClipToCurrentProject(
+            trackType = TrackType.TEXT,
+            name = "caption",
+            durationMs = 3000L,
+            colorHex = "#7c3aed",
+            textContent = text,
+            fontSize = 30,
+            yPos = 78f,
+        )
+        showToast("Text added")
+    }
+
+    fun addFxClip(isFilter: Boolean, fxKey: String, name: String) {
+        addClipToCurrentProject(
+            trackType = if (isFilter) TrackType.FILTER else TrackType.EFFECT,
+            name = name,
+            durationMs = 3000L,
+            colorHex = if (isFilter) "#ec4899" else "#a855f7",
+            fx = fxKey,
+        )
+        showToast("$name added")
+    }
+
+    fun replaceSelectedClipMedia(uri: String, name: String = "Replaced media") {
+        val target = ensureSelectedClip() ?: run {
+            showToast("Select a clip first")
+            return
+        }
+        if (isLaneLocked(target.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = p.clips.map { if (it.id == target.id) it.copy(mediaUri = uri, name = name, gradientEndHex = null) else it },
+            )
+        }
+        showToast("Clip media replaced")
+    }
+
+    fun splitAtPlayhead() {
+        val proj = _currentProject.value
+        val ph = _playheadPositionMs.value
+        val target = proj.clips.firstOrNull {
+            it.id == _selectedClipId.value && !isLaneLocked(it.trackId) && ph > it.startTimeMs + 150L && ph < it.startTimeMs + it.durationMs - 150L
+        } ?: proj.clips.lastOrNull {
+            it.trackId == _activeLaneId.value && !isLaneLocked(it.trackId) && ph > it.startTimeMs + 150L && ph < it.startTimeMs + it.durationMs - 150L
+        } ?: proj.clips.lastOrNull {
+            !isLaneLocked(it.trackId) && ph > it.startTimeMs + 150L && ph < it.startTimeMs + it.durationMs - 150L
+        }
+        if (target == null) {
+            showToast("Move the playhead inside an unlocked clip to split")
+            return
+        }
+        pushUndoSnapshot()
+        val firstDur = ph - target.startTimeMs
+        val secondDur = target.durationMs - firstDur
+        val firstHalf = target.copy(durationMs = firstDur)
+        val secondHalf = target.copy(
+            id = "clip_${System.currentTimeMillis()}_s",
+            name = "${target.name} (2)",
+            startTimeMs = ph,
+            durationMs = secondDur,
+        )
+        val updated = proj.clips.flatMap { if (it.id == target.id) listOf(firstHalf, secondHalf) else listOf(it) }
+        updateCurrentProjectAndList { p -> p.copy(clips = updated, mediaCount = updated.size) }
+        _selectedClipId.value = secondHalf.id
+        showToast("Clip split")
+    }
+
+    fun duplicateSelectedClip() {
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a layer on timeline first")
+            return
+        }
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        val copy = clip.copy(
+            id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            name = "${clip.name} copy",
+            startTimeMs = clip.startTimeMs + clip.durationMs,
+        )
+        val all = _currentProject.value.clips + copy
+        val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        updateCurrentProjectAndList { it.copy(clips = all, durationMs = maxDur, mediaCount = all.size) }
+        _selectedClipId.value = copy.id
+        showToast("Duplicated")
+    }
+
+    fun deleteSelectedClip() {
+        val clipId = _selectedClipId.value ?: run {
+            showToast("Select a layer on timeline first")
+            return
+        }
+        val proj = _currentProject.value
+        val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        val remaining = proj.clips.filterNot { it.id == clipId }
+        val maxDur = remaining.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+        updateCurrentProjectAndList { p ->
+            p.copy(clips = remaining, durationMs = maxDur, mediaCount = remaining.size)
+        }
+        _selectedClipId.value = null
+        showToast("Deleted")
+    }
+
+    fun reorderClip(clipId: String, moveUp: Boolean) {
+        val list = _currentProject.value.clips.toMutableList()
+        val idx = list.indexOfFirst { it.id == clipId }
+        if (idx < 0) return
+        val newIdx = if (moveUp) idx + 1 else idx - 1
+        if (newIdx !in list.indices) return
+        pushUndoSnapshot()
+        val item = list.removeAt(idx)
+        list.add(newIdx, item)
+        updateCurrentProjectAndList { it.copy(clips = list) }
+    }
+
+    fun toggleClipVisibility(clipId: String) {
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(visible = !it.visible) else it })
+        }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        redoStack.add(currentSnapshot())
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+        val maxDur = prev.clips.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = prev.clips,
+                extraVideoTracks = prev.extraVideoTracks,
+                laneMeta = prev.laneMeta,
+                durationMs = maxDur,
+                mediaCount = prev.clips.size,
+            )
+        }
+        _selectedClipId.value = prev.selectedClipId
+        showToast("Undo")
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        undoStack.add(currentSnapshot())
+        _canUndo.value = undoStack.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+        val maxDur = next.clips.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = next.clips,
+                extraVideoTracks = next.extraVideoTracks,
+                laneMeta = next.laneMeta,
+                durationMs = maxDur,
+                mediaCount = next.clips.size,
+            )
+        }
+        _selectedClipId.value = next.selectedClipId
+        showToast("Redo")
+    }
+
+    fun updateSelectedClip(pushUndo: Boolean = false, transform: (TimelineClip) -> TimelineClip) {
+        val clipId = _selectedClipId.value ?: return
+        if (pushUndo) pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            val updated = p.clips.map { if (it.id == clipId) transform(it) else it }
+            val maxDur = updated.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+            p.copy(clips = updated, durationMs = maxDur)
+        }
+    }
+
+    fun commitUndoSnapshot() {
+        pushUndoSnapshot()
+    }
+
+    fun updateClipTiming(
+        clipId: String,
+        newStartMs: Long,
+        newDurationMs: Long,
+        pushUndo: Boolean = false,
+    ) {
+        if (pushUndo) pushUndoSnapshot()
+        val safeStart = newStartMs.coerceAtLeast(0L)
+        val safeDur = newDurationMs.coerceAtLeast(200L)
+        updateCurrentProjectAndList { p ->
+            val updated = p.clips.map { c ->
+                if (c.id == clipId) c.copy(startTimeMs = safeStart, durationMs = safeDur) else c
+            }
+            val maxDur = updated.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+            p.copy(clips = updated, durationMs = maxDur)
+        }
+    }
+
+    fun changeSelectedClipSpeedWithRipple(newSpeed: Float, srcDurationMs: Long) {
+        val clipId = _selectedClipId.value ?: return
+        val clamped = newSpeed.coerceIn(0.1f, 100f)
+        val p = _currentProject.value
+        val cur = p.clips.firstOrNull { it.id == clipId } ?: return
+        val oldEnd = cur.startTimeMs + cur.durationMs
+        val newDur = (srcDurationMs / clamped).roundToLong().coerceAtLeast(200L)
+        val delta = newDur - cur.durationMs
+        pushUndoSnapshot()
+        val updated = p.clips.map { c ->
+            when {
+                c.id == clipId -> c.copy(speed = clamped, durationMs = newDur)
+                c.trackId == cur.trackId && abs(delta) >= 10L && c.startTimeMs >= oldEnd - 10L ->
+                    c.copy(startTimeMs = (c.startTimeMs + delta).coerceAtLeast(0L))
+                else -> c
+            }
+        }
+        val maxDur = updated.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+        updateCurrentProjectAndList { it.copy(clips = updated, durationMs = maxDur) }
+    }
+
+    fun resetSelectedAdjustments(includeFx: Boolean = false) {
+        val clipId = _selectedClipId.value ?: return
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = p.clips.map { c ->
+                    if (c.id != clipId) c
+                    else c.copy(
+                        brightness = 100,
+                        contrast = 100,
+                        saturate = 100,
+                        brilliance = 0,
+                        sharpen = 0,
+                        clarity = 0,
+                        graphs = 0,
+                        highlights = 0,
+                        shadows = 0,
+                        whites = 0,
+                        blacks = 0,
+                        temp = 0,
+                        hueAdj = 0,
+                        fadeAdj = 0,
+                        vignette = 0,
+                        grainAdj = 0,
+                        hslH = 0,
+                        hslS = 0,
+                        hslL = 0,
+                        fx = if (includeFx) "none" else c.fx,
+                    )
+                },
+            )
+        }
+        showToast("Adjustments reset")
+    }
+
+    fun applySmartAdjustToSelected() {
+        updateSelectedClip(pushUndo = true) { c ->
+            c.copy(
+                brightness = 106,
+                contrast = 112,
+                saturate = 114,
+                brilliance = 18,
+                sharpen = 22,
+                clarity = 16,
+                highlights = 8,
+                shadows = 20,
+                whites = 6,
+                blacks = 4,
+                temp = 4,
+                graphs = 10,
+            )
+        }
+        showToast("Smart look applied")
+    }
+
+    fun applyAdjustmentsToAll() {
+        val src = _selectedClipId.value?.let { id -> _currentProject.value.clips.firstOrNull { it.id == id } } ?: return
+        pushUndoSnapshot()
+        var count = 0
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                clips = p.clips.map { x ->
+                    if (x.id == src.id || x.trackType == TrackType.AUDIO) x
+                    else {
+                        count++
+                        x.copy(
+                            brightness = src.brightness,
+                            contrast = src.contrast,
+                            saturate = src.saturate,
+                            brilliance = src.brilliance,
+                            sharpen = src.sharpen,
+                            clarity = src.clarity,
+                            graphs = src.graphs,
+                            highlights = src.highlights,
+                            shadows = src.shadows,
+                            whites = src.whites,
+                            blacks = src.blacks,
+                            temp = src.temp,
+                            hueAdj = src.hueAdj,
+                            fadeAdj = src.fadeAdj,
+                            vignette = src.vignette,
+                            grainAdj = src.grainAdj,
+                            hslH = src.hslH,
+                            hslS = src.hslS,
+                            hslL = src.hslL,
+                        )
+                    }
+                },
+            )
+        }
+        showToast("Applied adjustments to $count clip${if (count == 1) "" else "s"}")
+    }
+
+    fun toggleLinkSelectedClip() {
+        val cur = ensureSelectedClip() ?: return
+        val nextGroup = if (cur.linkedGroupId == null) "grp_${System.currentTimeMillis()}" else null
+        updateSelectedClip(pushUndo = true) { it.copy(linkedGroupId = nextGroup) }
+        showToast(if (nextGroup != null) "Clip linked" else "Clip unlinked")
+    }
+
+    fun generateAiCaptions(topic: String, language: String) {
+        if (_isGeneratingCaptions.value) return
+        val eff = effectiveAiConfigForCurrentProject()
+        if (eff.apiKey.isBlank()) {
+            showToast("Add your Gemini API key in AI Settings first")
+            return
+        }
+        val cleanTopic = topic.trim().ifEmpty { _currentProject.value.title }
+        val totalSec = (_currentProject.value.durationMs.coerceAtLeast(8000L) / 1000.0)
+        _isGeneratingCaptions.value = true
+        viewModelScope.launch {
+            val prompt = buildString {
+                append("Write 4 short punchy video caption segments for \"$cleanTopic\" spanning 0 to ${"%.1f".format(totalSec)}s")
+                if (language.isNotBlank() && !language.startsWith("Original")) append(" in $language")
+                append(". Reply ONLY with a raw JSON array: [{\"start\":0,\"dur\":2.5,\"text\":\"...\"}]")
+            }
+            val msg = listOf(ChatMessage(id = "cap_req", role = ChatRole.USER, text = prompt))
+            val result = GeminiByokClient.generateChatReply(
+                apiKey = eff.apiKey,
+                selectedModelId = eff.model,
+                systemInstruction = "Return strictly valid JSON array of caption segments with start, dur, and text.",
+                history = msg,
+                webSearch = false,
+                maxTokens = 1024,
+                temperature = 0.6f,
+            )
+            _isGeneratingCaptions.value = false
+            if (!result.ok) {
+                showToast(result.text.take(80))
+                return@launch
+            }
+            val jsonMatch = Regex("\\[[\\s\\S]*\\]").find(result.text)?.value ?: result.text
+            try {
+                val arr = JSONArray(jsonMatch)
+                if (arr.length() == 0) {
+                    showToast("No captions returned")
+                    return@launch
+                }
+                pushUndoSnapshot()
+                val newClips = buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val startMs = ((obj.optDouble("start", i * 2.5)) * 1000.0).toLong().coerceAtLeast(0L)
+                        val durMs = ((obj.optDouble("dur", 2.5)) * 1000.0).toLong().coerceAtLeast(800L)
+                        val txt = obj.optString("text", "").trim()
+                        if (txt.isEmpty()) continue
+                        add(
+                            TimelineClip(
+                                id = "clip_cap_${System.currentTimeMillis()}_$i",
+                                trackType = TrackType.TEXT,
+                                trackId = "T1",
+                                name = "caption",
+                                startTimeMs = startMs,
+                                durationMs = durMs,
+                                colorHex = "#9333ea",
+                                textContent = txt,
+                                fontSize = 28,
+                                textColor = "#ffffff",
+                                textBg = "rgba(2,6,23,.72)",
+                                y = 82f,
+                            ),
+                        )
+                    }
+                }
+                if (newClips.isEmpty()) {
+                    showToast("Could not parse captions")
+                    return@launch
+                }
+                updateCurrentProjectAndList { p ->
+                    val all = p.clips + newClips
+                    val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+                    p.copy(clips = all, durationMs = maxDur, mediaCount = all.size)
+                }
+                _selectedClipId.value = newClips.last().id
+                _activeLane.value = TrackType.TEXT
+                _activeLaneId.value = "T1"
+                showToast("Added ${newClips.size} AI captions")
+            } catch (_: Exception) {
+                showToast("AI returned non-JSON captions — try again")
+            }
+        }
+    }
+
+    fun openPosterInWorkspace(title: String, localUri: String, aspectRatio: String) {
+        val clip = TimelineClip(
+            id = "poster_${System.currentTimeMillis()}",
+            trackType = TrackType.VIDEO,
+            trackId = "V1",
+            name = title.ifBlank { "AI Poster" }.take(28),
+            startTimeMs = 0L,
+            durationMs = 5000L,
+            colorHex = "#6366f1",
+            mediaUri = localUri,
+        )
+        createNewProject(
+            title = title.ifBlank { "AI Poster" },
+            folder = _filterFolder.value.ifBlank { "General" },
+            aspectRatio = aspectRatio,
+            initialDurationMs = 5000L,
+            seedClips = listOf(clip),
+        )
+        _selectedClipId.value = clip.id
+        showToast("Poster opened in Workspace")
+    }
+
+    fun openCaptionsInWorkspace(
+        title: String,
+        mediaUri: String?,
+        lines: List<GeminiByokClient.StudioCaptionLine>,
+        textColorHex: String,
+        textBg: String,
+        fontSize: Int,
+        yPos: Float,
+    ) {
+        val clips = mutableListOf<TimelineClip>()
+        val totalMs = ((lines.maxOfOrNull { it.endSec } ?: 10f) * 1000f).toLong().coerceAtLeast(5000L)
+        if (!mediaUri.isNullOrBlank()) {
+            clips.add(
+                TimelineClip(
+                    id = "cap_bg_${System.currentTimeMillis()}",
+                    trackType = TrackType.VIDEO,
+                    trackId = "V1",
+                    name = "Video / Cover",
+                    startTimeMs = 0L,
+                    durationMs = totalMs,
+                    colorHex = "#334155",
+                    mediaUri = mediaUri,
+                ),
+            )
+        }
+        lines.forEachIndexed { idx, l ->
+            val sMs = (l.startSec * 1000f).toLong().coerceAtLeast(0L)
+            val dMs = ((l.endSec - l.startSec) * 1000f).toLong().coerceAtLeast(600L)
+            clips.add(
+                TimelineClip(
+                    id = "cap_t_${System.currentTimeMillis()}_$idx",
+                    trackType = TrackType.TEXT,
+                    trackId = "T1",
+                    name = l.text.take(20),
+                    startTimeMs = sMs,
+                    durationMs = dMs,
+                    colorHex = "#9333ea",
+                    textContent = l.text,
+                    textColor = textColorHex,
+                    textBg = textBg,
+                    fontSize = fontSize.coerceIn(14, 48),
+                    y = yPos.coerceIn(15f, 92f),
+                ),
+            )
+        }
+        createNewProject(
+            title = title,
+            folder = _filterFolder.value.ifBlank { "General" },
+            aspectRatio = "9:16",
+            initialDurationMs = totalMs,
+            seedClips = clips,
+        )
+        showToast("Imported ${lines.size} captions to T1")
+    }
+
+    fun createVideoFromBrief(
+        title: String,
+        prompt: String,
+        aspect: String,
+        durationPref: String,
+        onReady: () -> Unit,
+    ) {
+        val eff = effectiveAiConfigForCurrentProject()
+        showToast("Building storyboard...")
+        viewModelScope.launch {
+            val sb = GeminiByokClient.generateVideoStoryboard(
+                apiKey = eff.apiKey,
+                selectedModelId = eff.model,
+                title = title,
+                prompt = prompt,
+                aspect = aspect,
+                durationPref = durationPref,
+            )
+            val maxDur = sb.scenes.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 15_000L
+            val noteMsg = ChatMessage(
+                id = "sb_ai_${System.currentTimeMillis()}",
+                role = ChatRole.AI,
+                text = buildString {
+                    appendLine(if (sb.usedAi) "AI Director Storyboard Ready" else "Starter Storyboard Ready")
+                    appendLine()
+                    appendLine(sb.directorSummary)
+                    if (sb.script.isNotBlank()) {
+                        appendLine()
+                        appendLine("Script:")
+                        append(sb.script)
+                    }
+                }.trim(),
+            )
+            createNewProject(
+                title = sb.title,
+                folder = _filterFolder.value.ifBlank { "General" },
+                aspectRatio = aspect,
+                initialDurationMs = maxDur,
+                seedClips = sb.scenes,
+                initialMessages = 1,
+            )
+            updateCurrentProjectAndList { p ->
+                p.copy(
+                    messages = listOf(noteMsg),
+                    messageCount = 1,
+                    scripts = if (sb.script.isNotBlank()) {
+                        listOf(ScriptNote("sc_sb_${System.currentTimeMillis()}", "${sb.title} Script", "script", sb.script))
+                    } else {
+                        p.scripts
+                    },
+                )
+            }
+            sb.scenes.firstOrNull()?.let { _selectedClipId.value = it.id }
+            showToast(if (sb.usedAi) "AI storyboard ready!" else "Starter storyboard created")
+            onReady()
+        }
+    }
+}

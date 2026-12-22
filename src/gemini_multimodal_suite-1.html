@@ -1,0 +1,1565 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OmniAI Studio — Multimodal Intelligence</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <!-- Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <!-- Marked.js for Markdown Rendering -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        surface: {
+                            900: '#09090b',
+                            800: '#121216',
+                            700: '#1c1c22',
+                            600: '#27272f',
+                        },
+                        accent: {
+                            500: '#6366f1',
+                            600: '#4f46e5',
+                            glow: 'rgba(99, 102, 241, 0.25)'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #27272f; border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #3f3f46; }
+
+        /* Markdown Styles */
+        .prose pre { background: #09090b; border: 1px solid #27272f; border-radius: 0.75rem; padding: 1rem; overflow-x: auto; margin: 0.75rem 0; font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; }
+        .prose code { background: rgba(99, 102, 241, 0.15); color: #a5b4fc; padding: 0.15rem 0.35rem; border-radius: 0.375rem; font-family: 'JetBrains Mono', monospace; font-size: 0.85em; }
+        .prose pre code { background: transparent; color: #e4e4e7; padding: 0; }
+        .prose p { margin-bottom: 0.65rem; line-height: 1.65; }
+        .prose p:last-child { margin-bottom: 0; }
+        .prose ul { list-style-type: disc; padding-left: 1.5rem; margin-bottom: 0.65rem; }
+        .prose ol { list-style-type: decimal; padding-left: 1.5rem; margin-bottom: 0.65rem; }
+        .prose h1, .prose h2, .prose h3 { font-weight: 600; color: #f4f4f5; margin-top: 1rem; margin-bottom: 0.5rem; }
+        .prose a { color: #818cf8; text-decoration: underline; }
+        .prose blockquote { border-left: 3px solid #6366f1; padding-left: 0.75rem; color: #a1a1aa; font-style: italic; }
+
+        /* Pulse animation for recording */
+        @keyframes ripple {
+            0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6); }
+            70% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+        .recording-pulse { animation: ripple 1.5s infinite; }
+    </style>
+</head>
+<body class="bg-surface-900 text-zinc-100 font-sans h-screen flex overflow-hidden antialiased selection:bg-accent-500 selection:text-white">
+
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-30 hidden lg:hidden" onclick="toggleSidebar()"></div>
+
+    <!-- Left Sidebar: Cloud Sessions & Smart System Personas -->
+    <aside id="sidebar" class="fixed lg:static inset-y-0 left-0 z-40 w-72 bg-surface-800 border-r border-zinc-800/80 flex flex-col transition-transform duration-300 -translate-x-full lg:translate-x-0">
+        <!-- Brand Header -->
+        <div class="p-4 border-b border-zinc-800/80 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
+                    <i class="fa-solid fa-sparkles text-white text-sm"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-base tracking-tight text-white">OmniAI Studio</h1>
+                    <div class="flex items-center gap-1.5 text-[11px] text-emerald-400">
+                        <span id="cloudStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                        <span id="cloudStatusText">Connecting Cloud...</span>
+                    </div>
+                </div>
+            </div>
+            <button onclick="toggleSidebar()" class="lg:hidden p-2 text-zinc-400 hover:text-white rounded-lg">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- New Chat Button -->
+        <div class="p-3">
+            <button onclick="createNewSession()" class="w-full py-2.5 px-4 rounded-xl bg-accent-600 hover:bg-accent-500 text-white font-medium text-sm flex items-center justify-center gap-2 transition shadow-md shadow-indigo-600/20">
+                <i class="fa-solid fa-plus"></i> New Cloud Session
+            </button>
+        </div>
+
+        <!-- Smart System Persona Selector -->
+        <div class="px-3 pb-3 border-b border-zinc-800/80">
+            <div class="flex items-center justify-between mb-1.5 px-1">
+                <label class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Smart System Persona</label>
+                <button onclick="openSystemModal()" class="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1">
+                    <i class="fa-solid fa-sliders"></i> Custom
+                </button>
+            </div>
+            <select id="personaSelect" onchange="handlePersonaChange()" class="w-full bg-surface-700 border border-zinc-700/80 text-zinc-200 text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-accent-500 transition">
+                <option value="omni">🧠 Omni-Assistant (Balanced & Smart)</option>
+                <option value="researcher">🌐 Deep Web & YouTube Analyst</option>
+                <option value="architect">💻 Senior Full-Stack Architect</option>
+                <option value="creative">🎨 Creative Director & Imagen Promptist</option>
+                <option value="tutor">🎓 Socratic Polymath Tutor</option>
+                <option value="custom">⚙️ Custom User Instruction</option>
+            </select>
+        </div>
+
+        <!-- Cloud Chat History List -->
+        <div class="flex-1 overflow-y-auto p-3 space-y-1" id="sessionList">
+            <div class="text-xs text-zinc-500 text-center py-6">Loading cloud sessions...</div>
+        </div>
+
+        <!-- Bottom Auth & Hugging Face Info Card -->
+        <div class="p-3 border-t border-zinc-800/80 bg-surface-900/50 text-xs space-y-2">
+            <div class="flex items-center justify-between text-zinc-400">
+                <span><i class="fa-solid fa-shield-halved text-indigo-400 mr-1"></i> Anonymous Cloud ID</span>
+                <button onclick="copyUserId()" title="Copy Cloud User ID" class="text-zinc-500 hover:text-zinc-200">
+                    <i class="fa-regular fa-copy"></i>
+                </button>
+            </div>
+            <div id="userIdDisplay" class="font-mono text-[10px] text-zinc-500 truncate bg-surface-800 px-2.5 py-1.5 rounded-lg border border-zinc-800">
+                Authenticating...
+            </div>
+        </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 flex flex-col min-w-0 bg-surface-900 relative">
+        <!-- Top Navigation & Mode Switcher -->
+        <header class="h-14 border-b border-zinc-800/80 bg-surface-900/80 backdrop-blur-md px-4 flex items-center justify-between gap-2 z-20">
+            <div class="flex items-center gap-3">
+                <button onclick="toggleSidebar()" class="lg:hidden p-2 text-zinc-400 hover:text-white rounded-xl bg-surface-800">
+                    <i class="fa-solid fa-bars"></i>
+                </button>
+                <!-- Mode Tabs -->
+                <div class="flex items-center bg-surface-800 p-1 rounded-xl border border-zinc-800">
+                    <button onclick="setMode('chat')" id="tab-chat" class="mode-tab px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 bg-accent-600 text-white shadow">
+                        <i class="fa-solid fa-message"></i> <span>Chat & Media</span>
+                    </button>
+                    <button onclick="setMode('imagen')" id="tab-imagen" class="mode-tab px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-zinc-400 hover:text-white">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> <span>Imagen Studio</span>
+                    </button>
+                    <button onclick="setMode('youtube')" id="tab-youtube" class="mode-tab px-3 py-1.5 rounded-lg text-xs font-medium transition flex items-center gap-1.5 text-zinc-400 hover:text-white">
+                        <i class="fa-brands fa-youtube text-red-500"></i> <span>YouTube Analyzer</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Feature Toggles -->
+            <div class="flex items-center gap-2">
+                <!-- Web Search Grounding Toggle -->
+                <button id="webSearchToggle" onclick="toggleWebSearch()" class="px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 bg-indigo-500/15 border-indigo-500/40 text-indigo-300" title="Toggle Live Google Search Grounding">
+                    <i class="fa-solid fa-globe"></i>
+                    <span class="hidden sm:inline">Web Search: ON</span>
+                </button>
+
+                <!-- Auto-TTS Voice Toggle -->
+                <button id="autoTtsToggle" onclick="toggleAutoTts()" class="px-3 py-1.5 rounded-xl text-xs font-medium border border-zinc-700/80 bg-surface-800 text-zinc-400 hover:text-white transition flex items-center gap-1.5" title="Auto-speak AI responses">
+                    <i class="fa-solid fa-volume-high"></i>
+                    <span class="hidden md:inline">Auto-TTS: OFF</span>
+                </button>
+
+                <!-- Settings / HF Token Optional Modal -->
+                <button onclick="openSettingsModal()" class="p-2 rounded-xl bg-surface-800 border border-zinc-700/80 text-zinc-400 hover:text-white transition" title="Voice & Hugging Face Engine Settings">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- Dynamic Toast Notification -->
+        <div id="toastContainer" class="fixed top-16 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+        <!-- VIEW 1: CHAT & MULTIMODAL ANALYSIS -->
+        <div id="view-chat" class="flex-1 flex flex-col min-h-0">
+            <!-- Messages Feed -->
+            <div id="chatMessages" class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+                <!-- Welcome Hero (Hidden once messages exist) -->
+                <div id="welcomeScreen" class="max-w-3xl mx-auto my-auto pt-6 pb-10 text-center space-y-6">
+                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs font-medium">
+                        <i class="fa-solid fa-bolt"></i> Powered by Gemini 3 Flash, Imagen & Instant Hugging Face / Edge Audio
+                    </div>
+                    <h2 class="text-2xl sm:text-4xl font-bold tracking-tight text-white">
+                        One Workspace for <span class="bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400 bg-clip-text text-transparent">Chat, Vision, Audio & Web</span>
+                    </h2>
+                    <p class="text-zinc-400 text-sm sm:text-base max-w-xl mx-auto">
+                        Search the live web, analyze images, PDFs, audio, or YouTube videos, generate art, and converse hands-free with instant Speech-to-Text and Text-to-Speech—all synced to your anonymous cloud.
+                    </p>
+
+                    <!-- Quick Starter Prompts -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left max-w-2xl mx-auto pt-2">
+                        <button onclick="quickPrompt('Search the web for the biggest AI and space exploration breakthroughs this week with sources.')" class="p-3.5 rounded-2xl bg-surface-800/80 hover:bg-surface-700/80 border border-zinc-800 hover:border-indigo-500/40 transition group">
+                            <div class="flex items-center gap-2 text-indigo-400 text-xs font-semibold mb-1">
+                                <i class="fa-solid fa-globe"></i> Live Web Grounding
+                            </div>
+                            <p class="text-xs text-zinc-300 group-hover:text-white">Find the latest AI & space breakthroughs this week with verified links.</p>
+                        </button>
+                        <button onclick="setMode('imagen')" class="p-3.5 rounded-2xl bg-surface-800/80 hover:bg-surface-700/80 border border-zinc-800 hover:border-purple-500/40 transition group">
+                            <div class="flex items-center gap-2 text-purple-400 text-xs font-semibold mb-1">
+                                <i class="fa-solid fa-palette"></i> Imagen Studio
+                            </div>
+                            <p class="text-xs text-zinc-300 group-hover:text-white">Generate ultra-detailed 16:9 or 1:1 concept art and edit images.</p>
+                        </button>
+                        <button onclick="setMode('youtube')" class="p-3.5 rounded-2xl bg-surface-800/80 hover:bg-surface-700/80 border border-zinc-800 hover:border-red-500/40 transition group">
+                            <div class="flex items-center gap-2 text-red-400 text-xs font-semibold mb-1">
+                                <i class="fa-brands fa-youtube"></i> YouTube Media Analysis
+                            </div>
+                            <p class="text-xs text-zinc-300 group-hover:text-white">Paste any YouTube URL to extract summaries, key timestamps, and insights.</p>
+                        </button>
+                        <button onclick="document.getElementById('fileInput').click()" class="p-3.5 rounded-2xl bg-surface-800/80 hover:bg-surface-700/80 border border-zinc-800 hover:border-emerald-500/40 transition group">
+                            <div class="flex items-center gap-2 text-emerald-400 text-xs font-semibold mb-1">
+                                <i class="fa-solid fa-file-arrow-up"></i> Files & Media Vision
+                            </div>
+                            <p class="text-xs text-zinc-300 group-hover:text-white">Upload images, PDFs, audio clips, or code files for deep multimodal analysis.</p>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Composer Input Bar -->
+            <div class="p-3 sm:p-4 border-t border-zinc-800/80 bg-surface-900">
+                <div class="max-w-4xl mx-auto">
+                    <!-- Attached File / Media Preview Pill -->
+                    <div id="attachmentPreview" class="hidden mb-2 p-2.5 rounded-xl bg-surface-800 border border-zinc-700/80 flex items-center justify-between">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div id="attachmentThumb" class="w-10 h-10 rounded-lg bg-surface-700 flex items-center justify-center text-indigo-400 shrink-0 overflow-hidden">
+                                <i class="fa-solid fa-file"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <p id="attachmentName" class="text-xs font-medium text-zinc-200 truncate">document.pdf</p>
+                                <p id="attachmentMeta" class="text-[11px] text-zinc-400">Ready for multimodal analysis</p>
+                            </div>
+                        </div>
+                        <button onclick="clearAttachment()" class="p-1.5 text-zinc-400 hover:text-red-400 rounded-lg transition">
+                            <i class="fa-solid fa-trash-can text-xs"></i>
+                        </button>
+                    </div>
+
+                    <!-- Live STT Status Banner -->
+                    <div id="sttStatusBanner" class="hidden mb-2 px-3 py-1.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
+                            <span id="sttStatusText">Listening via Instant Speech-to-Text... Speak now</span>
+                        </div>
+                        <button onclick="stopRecording()" class="text-xs font-semibold underline hover:text-white">Done</button>
+                    </div>
+
+                    <!-- Main Input Box -->
+                    <div class="flex items-end gap-2 bg-surface-800 border border-zinc-700/80 focus-within:border-accent-500 rounded-2xl p-2 shadow-xl transition">
+                        <!-- Hidden File Input -->
+                        <input type="file" id="fileInput" class="hidden" accept="image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.js,.py,.html" onchange="handleFileUpload(event)">
+                        
+                        <!-- Upload Button -->
+                        <button onclick="document.getElementById('fileInput').click()" class="p-2.5 text-zinc-400 hover:text-indigo-400 hover:bg-surface-700 rounded-xl transition shrink-0" title="Upload Image, Audio, PDF, or Code">
+                            <i class="fa-solid fa-paperclip"></i>
+                        </button>
+
+                        <!-- Instant STT Microphone Button -->
+                        <button id="micBtn" onclick="toggleRecording()" class="p-2.5 text-zinc-400 hover:text-rose-400 hover:bg-surface-700 rounded-xl transition shrink-0" title="Instant Speech-to-Text (Web Speech / Hugging Face Whisper)">
+                            <i class="fa-solid fa-microphone"></i>
+                        </button>
+
+                        <!-- Textarea -->
+                        <textarea id="chatInput" rows="1" placeholder="Ask anything, paste a YouTube link, or type /imagine <prompt>..." class="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 resize-none py-2.5 px-1 focus:outline-none max-h-36" onkeydown="handleInputKeydown(event)" oninput="autoResizeTextarea(this)"></textarea>
+
+                        <!-- Send Button -->
+                        <button id="sendBtn" onclick="sendMessage()" class="p-2.5 px-4 bg-accent-600 hover:bg-accent-500 disabled:opacity-50 text-white rounded-xl font-medium text-sm transition flex items-center gap-1.5 shrink-0 shadow-md shadow-indigo-600/20">
+                            <i class="fa-solid fa-paper-plane"></i>
+                        </button>
+                    </div>
+                    <div class="flex items-center justify-between mt-1.5 px-2 text-[11px] text-zinc-500">
+                        <span>Tip: Type <code class="text-indigo-400">/imagine</code> for instant art, or attach images/PDFs/audio.</span>
+                        <span id="sttEngineBadge">STT: Instant Browser + HF Whisper Ready</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW 2: IMAGEN STUDIO -->
+        <div id="view-imagen" class="hidden flex-1 overflow-y-auto p-4 sm:p-6">
+            <div class="max-w-4xl mx-auto space-y-6">
+                <div class="bg-surface-800 border border-zinc-800 rounded-2xl p-5 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-lg font-bold text-white flex items-center gap-2">
+                                <i class="fa-solid fa-wand-magic-sparkles text-purple-400"></i> Imagen Studio
+                            </h2>
+                            <p class="text-xs text-zinc-400">Generate high-resolution visuals with Gemini 3.1 Flash Image or Free Hugging Face Flux/SDXL fallback.</p>
+                        </div>
+                        <select id="imagenAspectRatio" class="bg-surface-700 border border-zinc-700 text-xs text-zinc-200 rounded-xl px-3 py-2 focus:outline-none">
+                            <option value="1:1">1:1 Square</option>
+                            <option value="16:9">16:9 Cinematic</option>
+                            <option value="9:16">9:16 Portrait</option>
+                            <option value="4:3">4:3 Standard</option>
+                        </select>
+                    </div>
+
+                    <div class="flex flex-col sm:flex-row gap-3">
+                        <input id="imagenPromptInput" type="text" placeholder="Describe your image in vivid detail (e.g., A futuristic floating library in Oghara at sunset, cyberpunk realism)..." class="flex-1 bg-surface-900 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-purple-500" onkeydown="if(event.key==='Enter') generateStudioImage()">
+                        <button id="imagenGenBtn" onclick="generateStudioImage()" class="px-6 py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-purple-600/20 shrink-0">
+                            <i class="fa-solid fa-sparkles"></i> Generate Art
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Generated Image Gallery -->
+                <div id="imagenGallery" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="col-span-full text-center py-12 border border-dashed border-zinc-800 rounded-2xl text-zinc-500 text-sm">
+                        Your generated artwork will appear here and save to your cloud session.
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- VIEW 3: YOUTUBE MEDIA ANALYZER -->
+        <div id="view-youtube" class="hidden flex-1 overflow-y-auto p-4 sm:p-6">
+            <div class="max-w-4xl mx-auto space-y-6">
+                <div class="bg-surface-800 border border-zinc-800 rounded-2xl p-5 space-y-4">
+                    <div>
+                        <h2 class="text-lg font-bold text-white flex items-center gap-2">
+                            <i class="fa-brands fa-youtube text-red-500"></i> YouTube Deep Media Analyzer
+                        </h2>
+                        <p class="text-xs text-zinc-400">Analyze any YouTube video using live web grounding, metadata inspection, and structured AI synthesis.</p>
+                    </div>
+
+                    <div class="flex flex-col sm:flex-row gap-3">
+                        <input id="youtubeUrlInput" type="url" placeholder="Paste YouTube URL (e.g., https://www.youtube.com/watch?v=...)" class="flex-1 bg-surface-900 border border-zinc-700 rounded-xl px-4 py-3 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-red-500">
+                        <select id="youtubeTaskSelect" class="bg-surface-700 border border-zinc-700 text-xs text-zinc-200 rounded-xl px-3 py-3 focus:outline-none">
+                            <option value="summary">Executive Summary & Key Takeaways</option>
+                            <option value="timestamps">Chapter Breakdown & Topics</option>
+                            <option value="factcheck">Fact-Check & Critical Analysis</option>
+                            <option value="study">Study Notes & Quiz Questions</option>
+                        </select>
+                        <button id="youtubeAnalyzeBtn" onclick="analyzeYouTubeVideo()" class="px-6 py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-medium text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/20 shrink-0">
+                            <i class="fa-solid fa-magnifying-glass-chart"></i> Analyze Video
+                        </button>
+                    </div>
+                </div>
+
+                <!-- YouTube Preview & Analysis Output -->
+                <div id="youtubeResultContainer" class="hidden space-y-4">
+                    <div id="youtubeEmbedCard" class="bg-surface-800 border border-zinc-800 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3">
+                        <div class="aspect-video md:aspect-auto bg-black">
+                            <iframe id="youtubeIframe" class="w-full h-full min-h-[200px]" src="" frameborder="0" allowfullscreen></iframe>
+                        </div>
+                        <div class="p-4 md:col-span-2 flex flex-col justify-between">
+                            <div>
+                                <span class="text-[11px] font-semibold uppercase tracking-wider text-red-400">Active Media Target</span>
+                                <h3 id="youtubeVideoTitle" class="text-base font-bold text-white mt-1">YouTube Video Analysis</h3>
+                                <p id="youtubeVideoUrlDisplay" class="text-xs text-zinc-400 truncate mt-1"></p>
+                            </div>
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="speakText(document.getElementById('youtubeAnalysisBody').innerText)" class="px-3 py-1.5 rounded-xl bg-surface-700 hover:bg-surface-600 text-xs text-zinc-200 flex items-center gap-1.5">
+                                    <i class="fa-solid fa-volume-high text-indigo-400"></i> Listen to Summary (TTS)
+                                </button>
+                                <button onclick="sendYouTubeToChat()" class="px-3 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300 flex items-center gap-1.5">
+                                    <i class="fa-solid fa-comments"></i> Continue in Chat
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-surface-800 border border-zinc-800 rounded-2xl p-5">
+                        <div id="youtubeAnalysisBody" class="prose prose-invert max-w-none text-sm text-zinc-200"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- MODAL 1: CUSTOM SYSTEM INSTRUCTIONS -->
+    <div id="systemModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+        <div class="bg-surface-800 border border-zinc-700 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="font-bold text-base text-white flex items-center gap-2">
+                    <i class="fa-solid fa-brain text-indigo-400"></i> Smart System Instructions
+                </h3>
+                <button onclick="closeModal('systemModal')" class="text-zinc-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <p class="text-xs text-zinc-400">Define how OmniAI thinks, formats answers, and uses tools. Saved automatically to your cloud profile.</p>
+            <textarea id="customSystemInput" rows="5" class="w-full bg-surface-900 border border-zinc-700 rounded-xl p-3 text-xs text-zinc-100 focus:outline-none focus:border-indigo-500" placeholder="Enter custom system instructions..."></textarea>
+            <div class="flex justify-end gap-2">
+                <button onclick="closeModal('systemModal')" class="px-4 py-2 rounded-xl bg-surface-700 text-xs text-zinc-300 hover:text-white">Cancel</button>
+                <button onclick="saveCustomSystemPrompt()" class="px-4 py-2 rounded-xl bg-accent-600 hover:bg-accent-500 text-xs text-white font-medium">Save & Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 2: VOICE (TTS/STT) & HUGGING FACE SETTINGS -->
+    <div id="settingsModal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+        <div class="bg-surface-800 border border-zinc-700 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="font-bold text-base text-white flex items-center gap-2">
+                    <i class="fa-solid fa-sliders text-indigo-400"></i> Audio (TTS/STT) & Hugging Face Config
+                </h3>
+                <button onclick="closeModal('settingsModal')" class="text-zinc-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+
+            <div class="space-y-3 text-xs">
+                <div>
+                    <label class="block text-zinc-400 mb-1 font-medium">Text-to-Speech (TTS) Engine</label>
+                    <select id="ttsEngineSelect" class="w-full bg-surface-900 border border-zinc-700 rounded-xl px-3 py-2 text-zinc-200">
+                        <option value="instant">⚡ Instant Browser / Edge Neural Voice (Zero Latency)</option>
+                        <option value="hf_mms">🤗 Hugging Face Free TTS (facebook/mms-tts-eng)</option>
+                        <option value="gemini">✨ Gemini 2.5 Studio Neural Voice (Kore)</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block text-zinc-400 mb-1 font-medium">Speech-to-Text (STT) Engine</label>
+                    <select id="sttEngineSelect" class="w-full bg-surface-900 border border-zinc-700 rounded-xl px-3 py-2 text-zinc-200">
+                        <option value="instant">⚡ Instant Live Web Speech + HF Whisper Fallback</option>
+                        <option value="hf_whisper">🤗 Hugging Face Whisper Large-v3 (Audio Blob)</option>
+                    </select>
+                </div>
+
+                <div>
+                    <label class="block text-zinc-400 mb-1 font-medium">Optional Hugging Face Free Token (For Higher Rate Limits)</label>
+                    <input id="hfTokenInput" type="password" placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxx (Optional - works free without token)" class="w-full bg-surface-900 border border-zinc-700 rounded-xl px-3 py-2 text-zinc-200">
+                    <p class="text-[11px] text-zinc-500 mt-1">Leave blank to use instant public free inference endpoints automatically.</p>
+                </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+                <button onclick="closeModal('settingsModal')" class="px-4 py-2 rounded-xl bg-accent-600 text-xs text-white font-medium">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- FIREBASE & APPLICATION LOGIC -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // ==========================================
+        // 1. GLOBAL STATE & SMART SYSTEM PERSONAS
+        // ==========================================
+        const apiKey = ""; // Runtime environment automatically injects key for Gemini APIs
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'omniai-studio-default';
+        
+        const SYSTEM_PERSONAS = {
+            omni: `You are OmniAI, an elite, perceptive, and highly capable multimodal AI assistant. 
+- Provide clear, structured, accurate, and insightful answers using clean Markdown.
+- When Web Search grounding is active, synthesize current facts naturally and highlight key takeaways.
+- When analyzing files, images, audio, or YouTube videos, extract deep insights, structured summaries, and actionable details.
+- Keep responses concise yet thorough, adapting tone to the user's intent.`,
+            researcher: `You are OmniAI Deep Research & Media Analyst. 
+- Prioritize factual precision, cross-referenced evidence, and structured executive summaries.
+- Break down complex topics or YouTube videos into Key Thesis, Supporting Evidence, Timestamps/Sections, and Critical Caveats.`,
+            architect: `You are a Principal Full-Stack Software Architect.
+- Write clean, production-grade, well-commented code.
+- Explain architectural trade-offs, security best practices, and performance optimizations clearly.`,
+            creative: `You are an Avant-Garde Creative Director & Visual Prompt Engineer.
+- Craft evocative, sensory-rich descriptions, storytelling, and hyper-detailed image generation prompts (lighting, composition, lens, mood).`,
+            tutor: `You are a Socratic Polymath Tutor.
+- Explain concepts from first principles using intuitive analogies, step-by-step breakdowns, and quick check-for-understanding questions.`,
+            custom: `You are a helpful AI assistant.`
+        };
+
+        let state = {
+            user: null,
+            db: null,
+            auth: null,
+            sessions: [],
+            currentSessionId: null,
+            messages: [],
+            webSearchEnabled: true,
+            autoTtsEnabled: false,
+            persona: 'omni',
+            customSystemPrompt: SYSTEM_PERSONAS.omni,
+            attachment: null, // { name, mimeType, base64, textContent, previewUrl }
+            isRecording: false,
+            recognition: null,
+            mediaRecorder: null,
+            audioChunks: [],
+            generatedImages: [],
+            lastYoutubeContext: null
+        };
+
+        // Expose state & helpers to window for inline HTML handlers
+        window.appState = state;
+
+        // ==========================================
+        // 2. CLOUD DATABASE VIA ANONYMOUS AUTH
+        // ==========================================
+        async function initCloud() {
+            try {
+                if (typeof __firebase_config === 'undefined') {
+                    updateCloudStatus('Local Session Mode', 'bg-amber-400');
+                    document.getElementById('userIdDisplay').textContent = 'Offline / Preview Sandbox';
+                    createLocalFallbackSession();
+                    return;
+                }
+
+                const firebaseConfig = JSON.parse(__firebase_config);
+                const app = initializeApp(firebaseConfig);
+                state.auth = getAuth(app);
+                state.db = getFirestore(app);
+
+                // RULE 3: Authenticate BEFORE any Firestore queries
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(state.auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(state.auth);
+                }
+
+                onAuthStateChanged(state.auth, (user) => {
+                    if (user) {
+                        state.user = user;
+                        updateCloudStatus('Cloud Synced (Anon)', 'bg-emerald-400');
+                        document.getElementById('userIdDisplay').textContent = user.uid;
+                        subscribeToCloudSessions(user.uid);
+                    }
+                });
+            } catch (err) {
+                console.error("Cloud init error:", err);
+                updateCloudStatus('Local Fallback Active', 'bg-amber-400');
+                createLocalFallbackSession();
+            }
+        }
+
+        function updateCloudStatus(text, dotColorClass) {
+            document.getElementById('cloudStatusText').textContent = text;
+            const dot = document.getElementById('cloudStatusDot');
+            dot.className = `w-1.5 h-1.5 rounded-full ${dotColorClass}`;
+        }
+
+        function subscribeToCloudSessions(userId) {
+            if (!state.db || !userId) return;
+            // RULE 1 & RULE 2: Strict path & simple collection query (sort in memory)
+            const sessionsRef = collection(state.db, 'artifacts', appId, 'users', userId, 'sessions');
+            onSnapshot(sessionsRef, (snapshot) => {
+                const list = [];
+                snapshot.forEach(docSnap => {
+                    list.push({ id: docSnap.id, ...docSnap.data() });
+                });
+                // Sort descending by updatedAt in memory
+                list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+                state.sessions = list;
+                renderSessionSidebar();
+
+                if (!state.currentSessionId && list.length > 0) {
+                    loadSession(list[0].id);
+                } else if (list.length === 0) {
+                    window.createNewSession();
+                } else if (state.currentSessionId) {
+                    const active = list.find(s => s.id === state.currentSessionId);
+                    if (active) {
+                        state.messages = active.messages || [];
+                        renderMessages();
+                    }
+                }
+            }, (error) => {
+                console.error("Firestore snapshot error:", error);
+                showToast("Cloud sync warning: operating locally.", "error");
+            });
+        }
+
+        function createLocalFallbackSession() {
+            const id = 'local-' + Date.now();
+            state.sessions = [{ id, title: 'New Workspace', updatedAt: Date.now(), messages: [] }];
+            state.currentSessionId = id;
+            state.messages = [];
+            renderSessionSidebar();
+            renderMessages();
+        }
+
+        window.createNewSession = async function() {
+            const newSession = {
+                title: 'New Conversation',
+                updatedAt: Date.now(),
+                persona: state.persona,
+                messages: []
+            };
+
+            if (state.db && state.user) {
+                try {
+                    const sessionsRef = collection(state.db, 'artifacts', appId, 'users', state.user.uid, 'sessions');
+                    const docRef = await addDoc(sessionsRef, newSession);
+                    state.currentSessionId = docRef.id;
+                    state.messages = [];
+                    renderMessages();
+                } catch (e) {
+                    console.error(e);
+                }
+            } else {
+                const id = 'local-' + Date.now();
+                state.sessions.unshift({ id, ...newSession });
+                state.currentSessionId = id;
+                state.messages = [];
+                renderSessionSidebar();
+                renderMessages();
+            }
+        };
+
+        window.loadSession = function(sessionId) {
+            state.currentSessionId = sessionId;
+            const session = state.sessions.find(s => s.id === sessionId);
+            if (session) {
+                state.messages = session.messages || [];
+                renderSessionSidebar();
+                renderMessages();
+            }
+            if (window.innerWidth < 1024) toggleSidebar(false);
+        };
+
+        window.deleteSession = async function(e, sessionId) {
+            e.stopPropagation();
+            if (state.db && state.user) {
+                try {
+                    const docRef = doc(state.db, 'artifacts', appId, 'users', state.user.uid, 'sessions', sessionId);
+                    await deleteDoc(docRef);
+                    if (state.currentSessionId === sessionId) {
+                        state.currentSessionId = null;
+                        state.messages = [];
+                    }
+                    showToast("Session deleted from cloud");
+                } catch (err) {
+                    console.error(err);
+                }
+            } else {
+                state.sessions = state.sessions.filter(s => s.id !== sessionId);
+                if (state.currentSessionId === sessionId) {
+                    state.currentSessionId = state.sessions[0]?.id || null;
+                    state.messages = state.sessions[0]?.messages || [];
+                }
+                renderSessionSidebar();
+                renderMessages();
+            }
+        };
+
+        async function saveCurrentSessionToCloud(newTitle = null) {
+            if (!state.currentSessionId) return;
+            const sessionIndex = state.sessions.findIndex(s => s.id === state.currentSessionId);
+            const titleToUse = newTitle || (sessionIndex >= 0 ? state.sessions[sessionIndex].title : 'Conversation');
+
+            // Strip heavy base64 attachments before saving to Firestore (1MB doc limit)
+            const sanitizedMessages = state.messages.map(m => ({
+                role: m.role,
+                text: m.text || '',
+                timestamp: m.timestamp || Date.now(),
+                sources: m.sources || [],
+                attachmentName: m.attachmentName || null,
+                imageUrl: m.imageUrl && m.imageUrl.length < 500000 ? m.imageUrl : null
+            }));
+
+            if (state.db && state.user && !state.currentSessionId.startsWith('local-')) {
+                try {
+                    const docRef = doc(state.db, 'artifacts', appId, 'users', state.user.uid, 'sessions', state.currentSessionId);
+                    await updateDoc(docRef, {
+                        title: titleToUse,
+                        updatedAt: Date.now(),
+                        messages: sanitizedMessages
+                    });
+                } catch (err) {
+                    console.error("Failed saving session:", err);
+                }
+            } else if (sessionIndex >= 0) {
+                state.sessions[sessionIndex].title = titleToUse;
+                state.sessions[sessionIndex].updatedAt = Date.now();
+                state.sessions[sessionIndex].messages = state.messages;
+                renderSessionSidebar();
+            }
+        }
+
+        function renderSessionSidebar() {
+            const container = document.getElementById('sessionList');
+            if (!state.sessions.length) {
+                container.innerHTML = `<div class="text-xs text-zinc-500 text-center py-6">No saved sessions yet</div>`;
+                return;
+            }
+            container.innerHTML = state.sessions.map(s => {
+                const active = s.id === state.currentSessionId;
+                return `
+                    <div onclick="loadSession('${s.id}')" class="group flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer transition text-xs ${active ? 'bg-indigo-600/20 border border-indigo-500/40 text-white font-medium' : 'text-zinc-400 hover:bg-surface-700/70 hover:text-zinc-200'}">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <i class="fa-regular fa-message ${active ? 'text-indigo-400' : 'text-zinc-500'}"></i>
+                            <span class="truncate">${escapeHtml(s.title || 'New Conversation')}</span>
+                        </div>
+                        <button onclick="deleteSession(event, '${s.id}')" class="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-400 p-1 transition" title="Delete session">
+                            <i class="fa-solid fa-trash-can text-[11px]"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // ==========================================
+        // 3. GEMINI API WITH EXPONENTIAL BACKOFF
+        // ==========================================
+        async function fetchWithBackoff(url, options, maxRetries = 3) {
+            let delay = 1000;
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.ok) return response;
+                    if (response.status === 429 || response.status >= 500) {
+                        await new Promise(r => setTimeout(r, delay));
+                        delay *= 2;
+                        continue;
+                    }
+                    return response;
+                } catch (err) {
+                    if (i === maxRetries - 1) throw err;
+                    await new Promise(r => setTimeout(r, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        function getActiveSystemInstruction() {
+            if (state.persona === 'custom') return state.customSystemPrompt;
+            return SYSTEM_PERSONAS[state.persona] || SYSTEM_PERSONAS.omni;
+        }
+
+        async function callGeminiChat(userText, attachmentObj = null, forceSearch = null) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+            // Build conversation history (last 10 turns for rich context)
+            const contents = [];
+            const recentHistory = state.messages.slice(-10);
+            for (const msg of recentHistory) {
+                if (msg.text) {
+                    contents.push({
+                        role: msg.role === 'user' ? 'user' : 'model',
+                        parts: [{ text: msg.text }]
+                    });
+                }
+            }
+
+            // Build current user turn parts
+            const currentParts = [];
+            if (attachmentObj) {
+                if (attachmentObj.base64 && (attachmentObj.mimeType.startsWith('image/') || attachmentObj.mimeType.startsWith('audio/') || attachmentObj.mimeType === 'application/pdf')) {
+                    currentParts.push({
+                        inlineData: {
+                            mimeType: attachmentObj.mimeType,
+                            data: attachmentObj.base64
+                        }
+                    });
+                } else if (attachmentObj.textContent) {
+                    currentParts.push({
+                        text: `[Attached File: ${attachmentObj.name}]\n\`\`\`\n${attachmentObj.textContent.slice(0, 25000)}\n\`\`\``
+                    });
+                }
+            }
+
+            // Detect YouTube URL inside chat message automatically
+            const ytMatch = userText.match(/(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/)([\w-]{11})/);
+            let effectivePrompt = userText;
+            let useSearch = forceSearch !== null ? forceSearch : state.webSearchEnabled;
+
+            if (ytMatch) {
+                useSearch = true; // Automatically enable Google Search grounding for YouTube links
+                effectivePrompt += `\n\n[System Note: The user shared a YouTube video URL (${ytMatch[0]}). Use Google Search grounding to retrieve accurate details, transcript highlights, speaker info, and context about this exact video, then fulfill the user's request thoroughly.]`;
+            }
+
+            currentParts.push({ text: effectivePrompt });
+            contents.push({ role: 'user', parts: currentParts });
+
+            const payload = {
+                contents,
+                systemInstruction: {
+                    parts: [{ text: getActiveSystemInstruction() }]
+                }
+            };
+
+            if (useSearch) {
+                payload.tools = [{ google_search: {} }];
+            }
+
+            const response = await fetchWithBackoff(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const result = await response.json();
+            const candidate = result.candidates?.[0];
+            const replyText = candidate?.content?.parts?.map(p => p.text).filter(Boolean).join('\n') || "I couldn't generate a response. Please try again.";
+
+            // Extract grounding sources
+            let sources = [];
+            const attributions = candidate?.groundingMetadata?.groundingAttributions;
+            if (attributions && Array.isArray(attributions)) {
+                sources = attributions
+                    .map(a => ({ uri: a.web?.uri, title: a.web?.title }))
+                    .filter(s => s.uri && s.title);
+            }
+
+            return { text: replyText, sources };
+        }
+
+        // ==========================================
+        // 4. IMAGEN GENERATION (GEMINI + FREE HF FALLBACK)
+        // ==========================================
+        async function generateImageUnified(prompt, aspectRatio = "1:1") {
+            // Primary: Gemini 3.1 Flash Image (Nano Banana)
+            try {
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+                const payload = {
+                    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                    generationConfig: {
+                        responseModalities: ['IMAGE'],
+                        imageConfig: { aspectRatio }
+                    }
+                };
+                const res = await fetchWithBackoff(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                const part = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+                if (part?.inlineData?.data) {
+                    return `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+                }
+            } catch (e) {
+                console.warn("Primary Imagen failed, trying Hugging Face free fallback...", e);
+            }
+
+            // Secondary: Free Hugging Face Inference API (FLUX.1-schnell)
+            const hfToken = document.getElementById('hfTokenInput').value.trim();
+            const headers = { 'Content-Type': 'application/json' };
+            if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
+
+            const hfRes = await fetch("https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ inputs: prompt })
+            });
+
+            if (!hfRes.ok) throw new Error("Image generation engines are currently busy. Try again shortly.");
+            const blob = await hfRes.blob();
+            return URL.createObjectURL(blob);
+        }
+
+        window.generateStudioImage = async function() {
+            const input = document.getElementById('imagenPromptInput');
+            const prompt = input.value.trim();
+            if (!prompt) return showToast("Please enter an image prompt first.", "error");
+
+            const aspect = document.getElementById('imagenAspectRatio').value;
+            const btn = document.getElementById('imagenGenBtn');
+            btn.disabled = true;
+            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Generating...`;
+
+            try {
+                const imageUrl = await generateImageUnified(prompt, aspect);
+                state.generatedImages.unshift({ prompt, aspect, imageUrl, time: new Date().toLocaleTimeString() });
+                renderImagenGallery();
+                showToast("Artwork generated!");
+            } catch (err) {
+                showToast(err.message, "error");
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<i class="fa-solid fa-sparkles"></i> Generate Art`;
+            }
+        };
+
+        function renderImagenGallery() {
+            const gallery = document.getElementById('imagenGallery');
+            gallery.innerHTML = state.generatedImages.map((item, idx) => `
+                <div class="bg-surface-800 border border-zinc-800 rounded-2xl overflow-hidden group flex flex-col">
+                    <div class="relative bg-black flex items-center justify-center overflow-hidden">
+                        <img src="${item.imageUrl}" alt="${escapeHtml(item.prompt)}" class="w-full h-auto max-h-96 object-contain">
+                        <a href="${item.imageUrl}" download="omniai-art-${idx}.png" class="absolute top-3 right-3 p-2 rounded-xl bg-black/70 text-white hover:bg-indigo-600 transition opacity-0 group-hover:opacity-100 text-xs">
+                            <i class="fa-solid fa-download"></i>
+                        </a>
+                    </div>
+                    <div class="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                        <p class="text-xs text-zinc-200 line-clamp-2">${escapeHtml(item.prompt)}</p>
+                        <div class="flex items-center justify-between text-[11px] text-zinc-500">
+                            <span>Aspect: ${item.aspect}</span>
+                            <button onclick="analyzeGeneratedImage(${idx})" class="text-indigo-400 hover:underline">Analyze in Chat</button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        window.analyzeGeneratedImage = async function(idx) {
+            const item = state.generatedImages[idx];
+            if (!item) return;
+            setMode('chat');
+            if (item.imageUrl.startsWith('data:')) {
+                const [meta, base64] = item.imageUrl.split(',');
+                const mimeType = meta.match(/:(.*?);/)[1];
+                state.attachment = {
+                    name: 'generated-art.png',
+                    mimeType,
+                    base64,
+                    previewUrl: item.imageUrl
+                };
+                showAttachmentPreview();
+                document.getElementById('chatInput').value = "Critique the composition, lighting, and artistic style of this generated image.";
+            }
+        };
+
+        // ==========================================
+        // 5. YOUTUBE MEDIA ANALYZER
+        // ==========================================
+        window.analyzeYouTubeVideo = async function() {
+            const urlInput = document.getElementById('youtubeUrlInput').value.trim();
+            const task = document.getElementById('youtubeTaskSelect').value;
+            const match = urlInput.match(/(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]{11})/);
+
+            if (!match) {
+                return showToast("Please enter a valid YouTube video URL.", "error");
+            }
+
+            const videoId = match[1];
+            const btn = document.getElementById('youtubeAnalyzeBtn');
+            btn.disabled = true;
+            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Analyzing...`;
+
+            const resultContainer = document.getElementById('youtubeResultContainer');
+            const bodyEl = document.getElementById('youtubeAnalysisBody');
+            resultContainer.classList.remove('hidden');
+            document.getElementById('youtubeIframe').src = `https://www.youtube.com/embed/${videoId}`;
+            document.getElementById('youtubeVideoUrlDisplay').textContent = urlInput;
+            bodyEl.innerHTML = `<div class="flex items-center gap-2 text-indigo-400 py-8"><i class="fa-solid fa-circle-notch fa-spin"></i> Grounding video metadata, transcript insights, and web context...</div>`;
+
+            const taskPrompts = {
+                summary: "Provide a comprehensive Executive Summary, Main Arguments, Speaker/Channel Context, and 5 Actionable Key Takeaways.",
+                timestamps: "Break down the video into logical Chapters / Sections with estimated progression, core themes, and key quotes/concepts.",
+                factcheck: "Perform a critical fact-check and analytical review of the claims, themes, and reception of this YouTube video using live web sources.",
+                study: "Create structured Study Notes, Core Definitions, and 5 Self-Test Quiz Questions (with answers) based on this video."
+            };
+
+            try {
+                const prompt = `Analyze this YouTube video: https://www.youtube.com/watch?v=${videoId} (Video ID: ${videoId}).\nTask: ${taskPrompts[task]}\nUse Google Search grounding to find the exact video title, creator, description, and content details.`;
+                const { text, sources } = await callGeminiChat(prompt, null, true);
+
+                let html = marked.parse(text);
+                if (sources.length > 0) {
+                    html += `<div class="mt-4 pt-3 border-t border-zinc-700/80"><p class="text-xs font-semibold text-zinc-400 mb-2">Verified Grounding Sources:</p><div class="flex flex-wrap gap-2">` +
+                        sources.slice(0, 5).map(s => `<a href="${s.uri}" target="_blank" class="text-[11px] bg-surface-900 border border-zinc-700 px-2.5 py-1 rounded-lg text-indigo-300 hover:border-indigo-500 truncate max-w-xs">${escapeHtml(s.title)}</a>`).join('') +
+                        `</div></div>`;
+                }
+                bodyEl.innerHTML = html;
+                state.lastYoutubeContext = { url: urlInput, videoId, analysis: text };
+                showToast("YouTube analysis complete!");
+            } catch (err) {
+                bodyEl.innerHTML = `<p class="text-red-400">Analysis failed: ${escapeHtml(err.message)}</p>`;
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<i class="fa-solid fa-magnifying-glass-chart"></i> Analyze Video`;
+            }
+        };
+
+        window.sendYouTubeToChat = function() {
+            if (!state.lastYoutubeContext) return;
+            setMode('chat');
+            state.messages.push({
+                role: 'user',
+                text: `Analyze YouTube Video: ${state.lastYoutubeContext.url}`,
+                timestamp: Date.now()
+            });
+            state.messages.push({
+                role: 'model',
+                text: state.lastYoutubeContext.analysis,
+                timestamp: Date.now()
+            });
+            renderMessages();
+            saveCurrentSessionToCloud("YouTube Media Analysis");
+        };
+
+        // ==========================================
+        // 6. INSTANT TTS & STT (FREE HUGGING FACE + ZERO-LATENCY BROWSER + GEMINI)
+        // ==========================================
+        window.speakText = async function(rawText) {
+            const cleanText = rawText.replace(/[#*`_\[\]]/g, '').slice(0, 1200);
+            if (!cleanText) return;
+
+            const engine = document.getElementById('ttsEngineSelect').value;
+            window.speechSynthesis.cancel();
+
+            // 1. Instant Zero-Latency Neural Browser TTS (Runs immediately with 0ms API wait)
+            if (engine === 'instant') {
+                const utterance = new SpeechSynthesisUtterance(cleanText);
+                const voices = window.speechSynthesis.getVoices();
+                const preferred = voices.find(v => v.name.includes('Natural') || v.name.includes('Google') || v.lang.startsWith('en'));
+                if (preferred) utterance.voice = preferred;
+                utterance.rate = 1.03;
+                window.speechSynthesis.speak(utterance);
+                showToast("Speaking via Instant Voice...");
+                return;
+            }
+
+            // 2. Free Hugging Face TTS (facebook/mms-tts-eng)
+            if (engine === 'hf_mms') {
+                showToast("Synthesizing via Hugging Face MMS-TTS...");
+                try {
+                    const hfToken = document.getElementById('hfTokenInput').value.trim();
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
+
+                    const res = await fetch("https://api-inference.huggingface.co/models/facebook/mms-tts-eng", {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({ inputs: cleanText.slice(0, 400) })
+                    });
+                    if (!res.ok) throw new Error("HF TTS busy, falling back to instant voice");
+                    const audioBlob = await res.blob();
+                    const audio = new Audio(URL.createObjectURL(audioBlob));
+                    audio.play();
+                } catch (e) {
+                    const utterance = new SpeechSynthesisUtterance(cleanText);
+                    window.speechSynthesis.speak(utterance);
+                }
+                return;
+            }
+
+            // 3. Gemini 2.5 Flash Preview TTS
+            if (engine === 'gemini') {
+                showToast("Generating Gemini Studio Voice...");
+                try {
+                    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+                    const payload = {
+                        contents: [{ parts: [{ text: cleanText.slice(0, 600) }] }],
+                        generationConfig: {
+                            responseModalities: ["AUDIO"],
+                            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } }
+                        }
+                    };
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    const data = await res.json();
+                    const part = data?.candidates?.[0]?.content?.parts?.[0];
+                    if (part?.inlineData?.data) {
+                        const rateMatch = part.inlineData.mimeType?.match(/rate=(\d+)/);
+                        const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+                        const wavBlob = pcmBase64ToWav(part.inlineData.data, sampleRate);
+                        const audio = new Audio(URL.createObjectURL(wavBlob));
+                        audio.play();
+                    }
+                } catch (err) {
+                    showToast("Gemini TTS unavailable, using instant voice", "error");
+                }
+            }
+        };
+
+        function pcmBase64ToWav(base64, sampleRate) {
+            const binary = atob(base64);
+            const len = binary.length;
+            const pcmBytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) pcmBytes[i] = binary.charCodeAt(i);
+
+            const wavHeader = new ArrayBuffer(44);
+            const view = new DataView(wavHeader);
+            const writeStr = (offset, str) => { for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i)); };
+
+            writeStr(0, 'RIFF');
+            view.setUint32(4, 36 + len, true);
+            writeStr(8, 'WAVE');
+            writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeStr(36, 'data');
+            view.setUint32(40, len, true);
+
+            return new Blob([wavHeader, pcmBytes], { type: 'audio/wav' });
+        }
+
+        // Instant Speech-to-Text (Web Speech API + Hugging Face Whisper Fallback)
+        window.toggleRecording = function() {
+            if (state.isRecording) {
+                window.stopRecording();
+            } else {
+                startRecording();
+            }
+        };
+
+        async function startRecording() {
+            const engine = document.getElementById('sttEngineSelect').value;
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+            state.isRecording = true;
+            document.getElementById('micBtn').classList.add('text-red-500', 'bg-red-500/15', 'recording-pulse');
+            document.getElementById('sttStatusBanner').classList.remove('hidden');
+
+            // Instant Live Streaming STT via Browser Web Speech API
+            if (engine === 'instant' && SpeechRecognition) {
+                document.getElementById('sttStatusText').textContent = "Listening live (Instant STT)... Speak now";
+                state.recognition = new SpeechRecognition();
+                state.recognition.continuous = true;
+                state.recognition.interimResults = true;
+                state.recognition.lang = 'en-US';
+
+                const inputEl = document.getElementById('chatInput');
+                const initialText = inputEl.value;
+
+                state.recognition.onresult = (event) => {
+                    let transcript = '';
+                    for (let i = event.resultIndex; i < event.results.length; i++) {
+                        transcript += event.results[i][0].transcript;
+                    }
+                    inputEl.value = (initialText ? initialText + ' ' : '') + transcript;
+                    autoResizeTextarea(inputEl);
+                };
+
+                state.recognition.onerror = () => {
+                    // Fallback to Hugging Face Whisper audio recording if Web Speech fails
+                    startWhisperBlobRecording();
+                };
+
+                state.recognition.start();
+            } else {
+                // Direct Hugging Face Whisper Large-v3 Audio Recording
+                startWhisperBlobRecording();
+            }
+        }
+
+        async function startWhisperBlobRecording() {
+            try {
+                document.getElementById('sttStatusText').textContent = "Recording audio for Free Hugging Face Whisper STT...";
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                state.audioChunks = [];
+                state.mediaRecorder = new MediaRecorder(stream);
+                state.mediaRecorder.ondataavailable = e => state.audioChunks.push(e.data);
+                state.mediaRecorder.onstop = async () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    const audioBlob = new Blob(state.audioChunks, { type: 'audio/webm' });
+                    await transcribeWithHuggingFaceWhisper(audioBlob);
+                };
+                state.mediaRecorder.start();
+            } catch (err) {
+                showToast("Microphone permission denied.", "error");
+                window.stopRecording();
+            }
+        }
+
+        window.stopRecording = function() {
+            state.isRecording = false;
+            document.getElementById('micBtn').classList.remove('text-red-500', 'bg-red-500/15', 'recording-pulse');
+            document.getElementById('sttStatusBanner').classList.add('hidden');
+            if (state.recognition) {
+                try { state.recognition.stop(); } catch (e) {}
+                state.recognition = null;
+            }
+            if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+                state.mediaRecorder.stop();
+            }
+        };
+
+        async function transcribeWithHuggingFaceWhisper(audioBlob) {
+            showToast("Transcribing with Hugging Face Whisper...");
+            try {
+                const hfToken = document.getElementById('hfTokenInput').value.trim();
+                const headers = {};
+                if (hfToken) headers['Authorization'] = `Bearer ${hfToken}`;
+
+                const res = await fetch("https://api-inference.huggingface.co/models/openai/whisper-large-v3-turbo", {
+                    method: "POST",
+                    headers,
+                    body: audioBlob
+                });
+                const data = await res.json();
+                if (data.text) {
+                    const inputEl = document.getElementById('chatInput');
+                    inputEl.value = (inputEl.value ? inputEl.value + ' ' : '') + data.text.trim();
+                    autoResizeTextarea(inputEl);
+                    showToast("Transcribed via Hugging Face Whisper!");
+                } else {
+                    throw new Error("Whisper model loading");
+                }
+            } catch (err) {
+                showToast("HF Whisper warming up; try again in 10s or use Instant STT.", "error");
+            }
+        }
+
+        // ==========================================
+        // 7. FILES & MEDIA ANALYSIS HANDLER
+        // ==========================================
+        window.handleFileUpload = function(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            const isBinaryMedia = file.type.startsWith('image/') || file.type.startsWith('audio/') || file.type === 'application/pdf';
+
+            if (isBinaryMedia) {
+                reader.onload = () => {
+                    const dataUrl = reader.result;
+                    const base64 = dataUrl.split(',')[1];
+                    state.attachment = {
+                        name: file.name,
+                        mimeType: file.type,
+                        base64,
+                        previewUrl: file.type.startsWith('image/') ? dataUrl : null
+                    };
+                    showAttachmentPreview();
+                };
+                reader.readAsDataURL(file);
+            } else {
+                // Code, Markdown, CSV, JSON, Plain Text
+                reader.onload = () => {
+                    state.attachment = {
+                        name: file.name,
+                        mimeType: file.type || 'text/plain',
+                        textContent: reader.result
+                    };
+                    showAttachmentPreview();
+                };
+                reader.readAsText(file);
+            }
+            event.target.value = '';
+        };
+
+        function showAttachmentPreview() {
+            if (!state.attachment) return;
+            const bar = document.getElementById('attachmentPreview');
+            const thumb = document.getElementById('attachmentThumb');
+            document.getElementById('attachmentName').textContent = state.attachment.name;
+            document.getElementById('attachmentMeta').textContent = `${state.attachment.mimeType || 'Document'} • Ready for AI analysis`;
+
+            if (state.attachment.previewUrl) {
+                thumb.innerHTML = `<img src="${state.attachment.previewUrl}" class="w-full h-full object-cover">`;
+            } else if (state.attachment.mimeType.startsWith('audio/')) {
+                thumb.innerHTML = `<i class="fa-solid fa-waveform-lines"></i>`;
+            } else {
+                thumb.innerHTML = `<i class="fa-solid fa-file-code"></i>`;
+            }
+            bar.classList.remove('hidden');
+        }
+
+        window.clearAttachment = function() {
+            state.attachment = null;
+            document.getElementById('attachmentPreview').classList.add('hidden');
+        };
+
+        // ==========================================
+        // 8. CHAT SEND & RENDERING PIPELINE
+        // ==========================================
+        window.sendMessage = async function() {
+            const inputEl = document.getElementById('chatInput');
+            const rawText = inputEl.value.trim();
+            if (!rawText && !state.attachment) return;
+
+            if (state.isRecording) window.stopRecording();
+
+            const currentAttachment = state.attachment;
+            inputEl.value = '';
+            autoResizeTextarea(inputEl);
+            clearAttachment();
+
+            const userPrompt = rawText || `Analyze this attached file (${currentAttachment.name}) thoroughly.`;
+
+            // Push user message
+            state.messages.push({
+                role: 'user',
+                text: userPrompt,
+                attachmentName: currentAttachment?.name || null,
+                imageUrl: currentAttachment?.previewUrl || null,
+                timestamp: Date.now()
+            });
+
+            // Auto-title session on first message
+            const isFirstMessage = state.messages.length === 1;
+            const sessionTitle = isFirstMessage ? userPrompt.slice(0, 36) + (userPrompt.length > 36 ? '...' : '') : null;
+
+            renderMessages(true); // Show typing indicator
+
+            try {
+                // Check for inline /imagine command
+                if (userPrompt.toLowerCase().startsWith('/imagine ')) {
+                    const imgPrompt = userPrompt.slice(9).trim();
+                    const generatedUrl = await generateImageUnified(imgPrompt, "1:1");
+                    state.messages.push({
+                        role: 'model',
+                        text: `Generated artwork for: **${imgPrompt}**`,
+                        imageUrl: generatedUrl,
+                        timestamp: Date.now()
+                    });
+                } else {
+                    const { text, sources } = await callGeminiChat(userPrompt, currentAttachment);
+                    state.messages.push({
+                        role: 'model',
+                        text,
+                        sources,
+                        timestamp: Date.now()
+                    });
+
+                    if (state.autoTtsEnabled) {
+                        window.speakText(text);
+                    }
+                }
+            } catch (err) {
+                state.messages.push({
+                    role: 'model',
+                    text: `⚠️ **Error:** ${err.message || 'Unable to reach AI service.'}`,
+                    timestamp: Date.now()
+                });
+            }
+
+            renderMessages(false);
+            await saveCurrentSessionToCloud(sessionTitle);
+        };
+
+        function renderMessages(isLoading = false) {
+            const container = document.getElementById('chatMessages');
+            const welcome = document.getElementById('welcomeScreen');
+
+            if (state.messages.length === 0 && !isLoading) {
+                welcome.classList.remove('hidden');
+                // Remove old message nodes
+                Array.from(container.children).forEach(child => {
+                    if (child.id !== 'welcomeScreen') child.remove();
+                });
+                return;
+            }
+
+            welcome.classList.add('hidden');
+            let html = state.messages.map((msg, index) => {
+                const isUser = msg.role === 'user';
+                const renderedBody = isUser ? `<p class="whitespace-pre-wrap">${escapeHtml(msg.text)}</p>` : marked.parse(msg.text || '');
+
+                const sourcesHtml = (msg.sources && msg.sources.length > 0) ? `
+                    <div class="mt-3 pt-2.5 border-t border-zinc-700/60 flex flex-wrap gap-1.5">
+                        <span class="text-[10px] uppercase tracking-wider text-zinc-400 mr-1 self-center"><i class="fa-solid fa-globe text-indigo-400"></i> Sources:</span>
+                        ${msg.sources.slice(0, 4).map(s => `
+                            <a href="${s.uri}" target="_blank" rel="noopener" class="text-[11px] bg-surface-900/90 hover:bg-indigo-600/20 border border-zinc-700 hover:border-indigo-500/50 text-indigo-300 px-2.5 py-0.5 rounded-full truncate max-w-[200px] transition">
+                                ${escapeHtml(s.title)}
+                            </a>
+                        `).join('')}
+                    </div>
+                ` : '';
+
+                const attachmentBadge = msg.attachmentName ? `
+                    <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/30 border border-white/10 text-xs text-indigo-200 mb-2">
+                        <i class="fa-solid fa-paperclip"></i> ${escapeHtml(msg.attachmentName)}
+                    </div>
+                ` : '';
+
+                const imageHtml = msg.imageUrl ? `
+                    <div class="mt-2 mb-2 rounded-xl overflow-hidden border border-zinc-700/80 max-w-md bg-black">
+                        <img src="${msg.imageUrl}" alt="Visual media" class="w-full h-auto max-h-80 object-contain">
+                    </div>
+                ` : '';
+
+                const actionsHtml = !isUser ? `
+                    <div class="flex items-center gap-3 mt-2 pt-1.5 text-[11px] text-zinc-500">
+                        <button onclick="speakText(window.appState.messages[${index}].text)" class="hover:text-indigo-400 transition flex items-center gap-1">
+                            <i class="fa-solid fa-volume-high"></i> Listen
+                        </button>
+                        <button onclick="copyMessageText(${index})" class="hover:text-zinc-300 transition flex items-center gap-1">
+                            <i class="fa-regular fa-copy"></i> Copy
+                        </button>
+                    </div>
+                ` : '';
+
+                return `
+                    <div class="max-w-4xl mx-auto flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}">
+                        ${!isUser ? `
+                            <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center shrink-0 mt-1 shadow">
+                                <i class="fa-solid fa-sparkles text-white text-xs"></i>
+                            </div>
+                        ` : ''}
+                        <div class="${isUser ? 'bg-accent-600 text-white rounded-2xl rounded-tr-sm px-4 py-3 max-w-[85%] sm:max-w-[75%] shadow-md' : 'bg-surface-800/90 border border-zinc-800 text-zinc-100 rounded-2xl rounded-tl-sm px-4 py-3.5 max-w-[92%] sm:max-w-[85%] shadow'}">
+                            ${attachmentBadge}
+                            ${imageHtml}
+                            <div class="prose prose-invert max-w-none text-sm">${renderedBody}</div>
+                            ${sourcesHtml}
+                            ${actionsHtml}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            if (isLoading) {
+                html += `
+                    <div class="max-w-4xl mx-auto flex gap-3 justify-start">
+                        <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-sparkles text-white text-xs"></i>
+                        </div>
+                        <div class="bg-surface-800 border border-zinc-800 rounded-2xl rounded-tl-sm px-4 py-3 text-xs text-zinc-400 flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-indigo-400 animate-bounce"></span>
+                            <span class="w-2 h-2 rounded-full bg-purple-400 animate-bounce" style="animation-delay: 0.15s"></span>
+                            <span class="w-2 h-2 rounded-full bg-pink-400 animate-bounce" style="animation-delay: 0.3s"></span>
+                            <span class="ml-1">Thinking & grounding...</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            // Preserve welcomeScreen node while updating messages
+            Array.from(container.children).forEach(child => {
+                if (child.id !== 'welcomeScreen') child.remove();
+            });
+            container.insertAdjacentHTML('beforeend', html);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // ==========================================
+        // 9. UI & INTERACTION HELPERS
+        // ==========================================
+        window.setMode = function(mode) {
+            ['chat', 'imagen', 'youtube'].forEach(m => {
+                document.getElementById(`view-${m}`).classList.toggle('hidden', m !== mode);
+                const tab = document.getElementById(`tab-${m}`);
+                if (m === mode) {
+                    tab.classList.add('bg-accent-600', 'text-white', 'shadow');
+                    tab.classList.remove('text-zinc-400');
+                } else {
+                    tab.classList.remove('bg-accent-600', 'text-white', 'shadow');
+                    tab.classList.add('text-zinc-400');
+                }
+            });
+        };
+
+        window.toggleWebSearch = function() {
+            state.webSearchEnabled = !state.webSearchEnabled;
+            const btn = document.getElementById('webSearchToggle');
+            if (state.webSearchEnabled) {
+                btn.className = "px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 bg-indigo-500/15 border-indigo-500/40 text-indigo-300";
+                btn.innerHTML = `<i class="fa-solid fa-globe"></i> <span class="hidden sm:inline">Web Search: ON</span>`;
+            } else {
+                btn.className = "px-3 py-1.5 rounded-xl text-xs font-medium border border-zinc-700/80 bg-surface-800 text-zinc-400 hover:text-white transition flex items-center gap-1.5";
+                btn.innerHTML = `<i class="fa-solid fa-globe"></i> <span class="hidden sm:inline">Web Search: OFF</span>`;
+            }
+        };
+
+        window.toggleAutoTts = function() {
+            state.autoTtsEnabled = !state.autoTtsEnabled;
+            const btn = document.getElementById('autoTtsToggle');
+            if (state.autoTtsEnabled) {
+                btn.className = "px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1.5 bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+                btn.innerHTML = `<i class="fa-solid fa-volume-high"></i> <span class="hidden md:inline">Auto-TTS: ON</span>`;
+            } else {
+                btn.className = "px-3 py-1.5 rounded-xl text-xs font-medium border border-zinc-700/80 bg-surface-800 text-zinc-400 hover:text-white transition flex items-center gap-1.5";
+                btn.innerHTML = `<i class="fa-solid fa-volume-high"></i> <span class="hidden md:inline">Auto-TTS: OFF</span>`;
+            }
+        };
+
+        window.handlePersonaChange = function() {
+            state.persona = document.getElementById('personaSelect').value;
+            if (state.persona === 'custom') {
+                openSystemModal();
+            } else {
+                showToast(`Persona switched to ${state.persona.toUpperCase()}`);
+            }
+        };
+
+        window.openSystemModal = function() {
+            document.getElementById('customSystemInput').value = getActiveSystemInstruction();
+            document.getElementById('systemModal').classList.remove('hidden');
+        };
+
+        window.saveCustomSystemPrompt = function() {
+            state.customSystemPrompt = document.getElementById('customSystemInput').value.trim() || SYSTEM_PERSONAS.omni;
+            state.persona = 'custom';
+            document.getElementById('personaSelect').value = 'custom';
+            closeModal('systemModal');
+            showToast("Custom System Instructions applied!");
+        };
+
+        window.openSettingsModal = function() {
+            document.getElementById('settingsModal').classList.remove('hidden');
+        };
+
+        window.closeModal = function(id) {
+            document.getElementById(id).classList.add('hidden');
+        };
+
+        window.toggleSidebar = function(forceOpen = null) {
+            const sb = document.getElementById('sidebar');
+            const bd = document.getElementById('sidebarBackdrop');
+            const isClosed = sb.classList.contains('-translate-x-full');
+            const shouldOpen = forceOpen !== null ? forceOpen : isClosed;
+            if (shouldOpen) {
+                sb.classList.remove('-translate-x-full');
+                bd.classList.remove('hidden');
+            } else {
+                sb.classList.add('-translate-x-full');
+                bd.classList.add('hidden');
+            }
+        };
+
+        window.quickPrompt = function(text) {
+            document.getElementById('chatInput').value = text;
+            window.sendMessage();
+        };
+
+        window.handleInputKeydown = function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                window.sendMessage();
+            }
+        };
+
+        window.autoResizeTextarea = function(el) {
+            el.style.height = 'auto';
+            el.style.height = Math.min(el.scrollHeight, 144) + 'px';
+        };
+
+        window.copyUserId = function() {
+            const uid = document.getElementById('userIdDisplay').textContent;
+            copyToClipboard(uid);
+            showToast("Cloud User ID copied!");
+        };
+
+        window.copyMessageText = function(idx) {
+            const txt = state.messages[idx]?.text || '';
+            copyToClipboard(txt);
+            showToast("Response copied to clipboard!");
+        };
+
+        function copyToClipboard(text) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            const border = type === 'error' ? 'border-red-500/50 text-red-200' : 'border-indigo-500/40 text-zinc-100';
+            toast.className = `bg-surface-800/95 backdrop-blur-md border ${border} px-3.5 py-2 rounded-xl shadow-xl text-xs flex items-center gap-2 transition-opacity duration-300`;
+            toast.innerHTML = `<i class="fa-solid ${type === 'error' ? 'fa-circle-exclamation text-red-400' : 'fa-circle-check text-indigo-400'}"></i> <span>${escapeHtml(message)}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => toast.remove(), 300);
+            }, 3000);
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+        }
+
+        // Preload browser speech voices
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.getVoices();
+        }
+
+        // Boot application
+        initCloud();
+    </script>
+</body>
+</html>

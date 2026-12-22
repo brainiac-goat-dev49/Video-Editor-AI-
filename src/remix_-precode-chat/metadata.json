@@ -1,0 +1,8 @@
+{
+  "name": "Remix: PreCode Chat",
+  "description": "A collaborative platform for discussing updates and planning project logic before writing any source code.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

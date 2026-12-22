@@ -1,0 +1,16 @@
+rules_version = '2';
+
+// Storage rules for the AI Video Editor cloud sync.
+// Firebase console → Storage → Rules tab → paste, then Publish.
+//
+// Data layout (see Cloud module in index.html):
+//   vs/{uid}/{mediaId}  – one object per media blob (video/image/audio)
+//
+// Every signed-in user can only read/write their OWN uid folder.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /vs/{userId}/{rest=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}

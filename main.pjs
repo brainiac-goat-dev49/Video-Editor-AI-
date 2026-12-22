@@ -1,0 +1,4 @@
+$meta
+  title = AI Video Editor
+  description = Single-file AI video editor: projects, multimodal chat, editor timeline. Pluggable Gemini AI layer.
+  tags = video, ai, editor, chat

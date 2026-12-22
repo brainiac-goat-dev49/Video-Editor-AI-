@@ -1,0 +1,293 @@
+package com.example.data
+
+enum class TrackType(val laneId: String, val label: String, val isAudio: Boolean = false) {
+    VIDEO("V1", "Cover"),
+    OVERLAY("OV", "Overlay"),
+    AUDIO("A1", "Audio", isAudio = true),
+    TEXT("T1", "Text"),
+    EFFECT("FX", "Effects"),
+    FILTER("ADJ", "Filter"),
+}
+
+enum class ProjectSort(val key: String, val label: String) {
+    RECENT("recent", "Recent"),
+    NAME("name", "Name"),
+    MESSAGES("messages", "Most chat"),
+}
+
+enum class AppPage {
+    HOME,
+    TRASH,
+    DOCS,
+    AI,
+    ABOUT,
+    PROFILE,
+    POSTER,
+    CAPTIONS,
+    CLIPPER,
+}
+
+enum class ChatRole {
+    USER,
+    AI,
+}
+
+data class GroundingSource(
+    val title: String,
+    val url: String,
+)
+
+data class ChatMessage(
+    val id: String,
+    val role: ChatRole,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val seconds: Float = 0f,
+    val error: Boolean = false,
+    val sources: List<GroundingSource> = emptyList(),
+)
+
+data class ScriptNote(
+    val id: String,
+    val title: String,
+    val kind: String = "script",
+    val body: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class LaneMeta(
+    val label: String = "",
+    val locked: Boolean = false,
+    val muted: Boolean = false,
+    val hidden: Boolean = false,
+)
+
+data class ProjectMediaItem(
+    val id: String,
+    val name: String,
+    val kind: String = "image", // image | video | audio
+    val uri: String? = null,
+    val gradientStartHex: String? = null,
+    val gradientEndHex: String? = null,
+    val durationMs: Long = 4000L,
+)
+
+data class TimelineClip(
+    val id: String,
+    val trackType: TrackType,
+    val trackId: String = trackType.laneId,
+    val name: String,
+    val startTimeMs: Long,
+    val durationMs: Long,
+    val colorHex: String,
+    val gradientEndHex: String? = null,
+    val volume: Float = 1.0f,
+    val speed: Float = 1.0f,
+    val pitch: Boolean = false,
+    val opacity: Float = 1.0f,
+    val fadeIn: Float = 0f,
+    val fadeOut: Float = 0f,
+    val visible: Boolean = true,
+    val x: Float = 50f,
+    val y: Float = 50f,
+    val scale: Float = 100f,
+    val rotation: Float = 0f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val cropL: Float = 0f,
+    val cropT: Float = 0f,
+    val cropR: Float = 0f,
+    val cropB: Float = 0f,
+    val cropAspect: String = "custom",
+    val fx: String = "none",
+    val fxSpeed: Float = 1f,
+    val fxRange: Float = 100f,
+    val brightness: Int = 100,
+    val contrast: Int = 100,
+    val saturate: Int = 100,
+    val brilliance: Int = 0,
+    val sharpen: Int = 0,
+    val clarity: Int = 0,
+    val graphs: Int = 0,
+    val highlights: Int = 0,
+    val shadows: Int = 0,
+    val whites: Int = 0,
+    val blacks: Int = 0,
+    val temp: Int = 0,
+    val hueAdj: Int = 0,
+    val fadeAdj: Int = 0,
+    val vignette: Int = 0,
+    val grainAdj: Int = 0,
+    val hslH: Int = 0,
+    val hslS: Int = 0,
+    val hslL: Int = 0,
+    val textColor: String = "#ffffff",
+    val textBg: String = "",
+    val textAlign: String = "center",
+    val fontSize: Int = 28,
+    val animation: String = "none",
+    val maskShape: String = "none",
+    val qualityPreset: String = "Full HD (1080p)",
+    val reversed: Boolean = false,
+    val frozen: Boolean = false,
+    val linkedGroupId: String? = null,
+    val filterName: String = "Normal",
+    val mediaUri: String? = null,
+    val textContent: String? = null,
+)
+
+data class ProjectAiOverride(
+    val model: String? = null,
+    val imageModel: String? = null,
+    val ttsModel: String? = null,
+    val voice: String? = null,
+    val maxTokens: Int? = null,
+    val temperature: Float? = null,
+    val confirmManual: Boolean? = null,
+    val systemInstruction: String? = null,
+    val apiKey: String? = null,
+)
+
+data class VideoProject(
+    val id: String,
+    val title: String,
+    val folder: String = "General",
+    val durationMs: Long = 0L,
+    val aspectRatio: String = "16:9",
+    val mediaCount: Int = 0,
+    val messageCount: Int = 0,
+    val trashed: Boolean = false,
+    val webSearch: Boolean = false,
+    val clips: List<TimelineClip> = emptyList(),
+    val extraVideoTracks: List<String> = emptyList(),
+    val laneMeta: Map<String, LaneMeta> = emptyMap(),
+    val mediaLibrary: List<ProjectMediaItem> = emptyList(),
+    val messages: List<ChatMessage> = emptyList(),
+    val scripts: List<ScriptNote> = emptyList(),
+    val aiOverride: ProjectAiOverride? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class AiModelOption(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val badge: String? = null,
+    val isPaid: Boolean = false,
+)
+
+data class GlobalAiConfig(
+    val model: String = "default",
+    val imageModel: String = "default",
+    val ttsModel: String = "default",
+    val voice: String = "default",
+    val maxTokens: Int = 4096,
+    val temperature: Float = 0.7f,
+    val confirmManual: Boolean = false,
+    val systemInstruction: String = DEFAULT_SYSTEM_INSTRUCTION,
+    val apiKey: String = "",
+)
+
+sealed interface GeminiConnectionStatus {
+    data object Idle : GeminiConnectionStatus
+    data class Checking(val modelId: String) : GeminiConnectionStatus
+    data class Connected(val modelId: String, val modelDisplay: String) : GeminiConnectionStatus
+    data class MissingKey(val modelDisplay: String) : GeminiConnectionStatus
+    data class Error(val message: String) : GeminiConnectionStatus
+}
+
+const val DEFAULT_SYSTEM_INSTRUCTION =
+    "You are a seasoned, autonomous human-style video editor and creative director. " +
+        "Work freely and incrementally: plan briefly, act with tools, review the result, continue until done. " +
+        "Narrate short progress notes as you go. Use polls (ask_user_input) when a real choice exists."
+
+val TEXT_MODELS: List<AiModelOption> = listOf(
+    AiModelOption(
+        id = "default",
+        name = "Gemini Helium (default)",
+        subtitle = "Default · Fast multimodal & editing",
+        badge = "New",
+        isPaid = false,
+    ),
+    AiModelOption(
+        id = "gemini-neon",
+        name = "Gemini Neon",
+        subtitle = "Paid · Advanced multimodal",
+        badge = "Paid",
+        isPaid = true,
+    ),
+    AiModelOption(
+        id = "gemini-hydrogen",
+        name = "Gemini Hydrogen",
+        subtitle = "Balanced multimodal",
+    ),
+    AiModelOption(
+        id = "gemini-carbon",
+        name = "Gemini Carbon",
+        subtitle = "Paid · Deep reasoning",
+        badge = "Paid",
+        isPaid = true,
+    ),
+    AiModelOption(
+        id = "gemini-3.5-flash-lite",
+        name = "Gemini 3.5 Flash Lite",
+        subtitle = "Fast low-latency",
+    ),
+    AiModelOption(
+        id = "gemini-flash-latest",
+        name = "Gemini Flash Latest",
+        subtitle = "Latest Flash multimodal",
+    ),
+    AiModelOption(
+        id = "gemini-flash-lite-latest",
+        name = "Gemini Flash-Lite Latest",
+        subtitle = "Ultra-fast Flash-Lite",
+    ),
+)
+
+val IMAGE_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
+    "default" to "Default · Gemini 3.1 Flash Image (BYOK)",
+    "gemini-3.1-flash-image" to "Gemini 3.1 Flash Image · Default",
+    "gemini-3.1-flash-lite-image" to "Gemini 3.1 Flash Lite Image (Nano Banana Lite)",
+    "gemini-nano-banana-2.1" to "Nano Banana 2.1 (High-Quality 1K–4K)",
+    "gemini-3-pro-image" to "Gemini 3 Image (Nano Banana)",
+)
+
+val TTS_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
+    "default" to "Default · Gemini 2.5 Flash Preview TTS (BYOK)",
+    "gemini-2.5-flash-preview-tts" to "Gemini 2.5 Flash Preview TTS · Default",
+    "gemini-3.8-flash-tts" to "Gemini 3.8 Flash TTS (Voice Design)",
+    "gemini-3.8-flash-lite-tts" to "Gemini 3.8 Flash Lite TTS",
+)
+
+val VOICE_PERSONA_OPTIONS: List<Pair<String, String>> = listOf(
+    "default" to "Default · Kore (Balanced)",
+    "Kore" to "Kore · Warm & Balanced",
+    "Puck" to "Puck · Bright & Energetic",
+    "Charon" to "Charon · Deep & Authoritative",
+    "Fenrir" to "Fenrir · Bold & Dramatic",
+    "Aoede" to "Aoede · Smooth & Expressive",
+    "Zephyr" to "Zephyr · Crisp & Airy",
+)
+
+fun resolveRestModelId(selectedId: String): String = when (selectedId) {
+    "", "default", "gemini-hydrogen" -> "gemini-2.5-flash"
+    "gemini-neon", "gemini-carbon" -> "gemini-2.5-pro"
+    "gemini-3.5-flash-lite" -> "gemini-2.5-flash-lite"
+    "gemini-flash-latest" -> "gemini-flash-latest"
+    "gemini-flash-lite-latest" -> "gemini-flash-lite-latest"
+    else -> selectedId
+}
+
+val TEXT_MODEL_FALLBACK_ORDER: List<String> = listOf(
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-2.5-pro",
+)
+
+fun modelDisplayName(selectedId: String): String =
+    TEXT_MODELS.firstOrNull { it.id == selectedId }?.name ?: selectedId

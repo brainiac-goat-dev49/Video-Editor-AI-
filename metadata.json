@@ -1,0 +1,6 @@
+{
+  "name": "Video-Editor-AI",
+  "description": "Open-source BYOK mobile AI Video Editor with multitrack timeline, local on-device projects, and direct Gemini API support",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

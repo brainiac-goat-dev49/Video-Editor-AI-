@@ -1,0 +1,656 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.InetAddress
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class ScrapedMediaItem(
+    val kind: String, // image | video | audio
+    val url: String,
+    val alt: String = "",
+    val source: String = "",
+)
+
+data class ScrapedPageResult(
+    val url: String,
+    val finalUrl: String,
+    val hostname: String,
+    val title: String,
+    val description: String,
+    val siteName: String,
+    val textContent: String,
+    val media: List<ScrapedMediaItem>,
+    val isYouTube: Boolean = false,
+    val youtubeId: String? = null,
+    val youtubeChannel: String? = null,
+    val localThumbUri: String? = null,
+)
+
+data class WebSearchResult(
+    val title: String,
+    val url: String,
+    val snippet: String,
+)
+
+data class CachedMediaResult(
+    val ok: Boolean,
+    val localUri: String = "",
+    val fileName: String = "",
+    val kind: String = "image",
+    val error: String = "",
+)
+
+/**
+ * Pure on-device web search, HTML/meta scraping, YouTube metadata inspection + offline thumbnail
+ * caching, and direct media downloading into app-private offline storage (filesDir/offline_media/).
+ *
+ * Note: For YouTube links, we use public oEmbed/page metadata and cache thumbnails locally rather
+ * than extracting restricted video/audio streams, keeping the app compliant with Google Play and
+ * YouTube policies. Direct public media URLs (MP4/WebM/MP3/WAV/PNG/JPG) download directly offline.
+ */
+object WebAndMediaTools {
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private const val MAX_DOWNLOAD_BYTES = 60L * 1024L * 1024L // 60 MB safety cap
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    fun extractYouTubeId(rawUrl: String): String? {
+        val s = rawUrl.trim()
+        if (Regex("^[A-Za-z0-9_-]{11}$").matches(s)) return s
+        val regex = Regex(
+            "(?:youtube\\.com/(?:watch\\?(?:[^#\\s]*&)?v=|shorts/|embed/|live/|v/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
+            RegexOption.IGNORE_CASE,
+        )
+        return regex.find(s)?.groupValues?.getOrNull(1)
+    }
+
+    private fun isPrivateHost(host: String): Boolean {
+        val clean = host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.US)
+        if (
+            clean.isEmpty() ||
+            clean == "localhost" ||
+            clean == "0.0.0.0" ||
+            clean == "::1" ||
+            clean.endsWith(".local") ||
+            clean.endsWith(".internal")
+        ) {
+            return true
+        }
+        return runCatching {
+            val addr = InetAddress.getByName(clean)
+            addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
+        }.getOrDefault(false)
+    }
+
+    fun normalizePublicHttpUrl(rawUrl: String): Result<URL> = runCatching {
+        val trimmed = rawUrl.trim()
+        require(trimmed.isNotEmpty()) { "Enter a valid URL." }
+        val withProto = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val parsed = URL(withProto)
+        require(parsed.protocol == "http" || parsed.protocol == "https") {
+            "Only http:// and https:// URLs are supported."
+        }
+        require(!isPrivateHost(parsed.host)) {
+            "Private or local network addresses cannot be fetched."
+        }
+        parsed
+    }
+
+    private fun offlineDir(context: Context): File {
+        val dir = File(context.filesDir, "offline_media")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /** Copies any Android Photo Picker / content:// URI into app-private offline storage. */
+    suspend fun copyUriToOfflineCache(
+        context: Context,
+        uriString: String,
+        nameHint: String = "media",
+    ): String = withContext(Dispatchers.IO) {
+        if (uriString.startsWith("file://")) return@withContext uriString
+        runCatching {
+            val uri = Uri.parse(uriString)
+            val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+            val ext = when {
+                mime.contains("video/webm") -> "webm"
+                mime.contains("video/") -> "mp4"
+                mime.contains("audio/mpeg") || mime.contains("mp3") -> "mp3"
+                mime.contains("audio/wav") -> "wav"
+                mime.contains("audio/") -> "m4a"
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                else -> "jpg"
+            }
+            val safeName = nameHint.replace(Regex("[^a-zA-Z0-9_-]+"), "_").take(24).ifBlank { "media" }
+            val dest = File(offlineDir(context), "${safeName}_${System.currentTimeMillis()}.$ext")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_DOWNLOAD_BYTES) break
+                        output.write(buf, 0, read)
+                    }
+                }
+            }
+            if (dest.exists() && dest.length() > 0L) Uri.fromFile(dest).toString() else uriString
+        }.getOrDefault(uriString)
+    }
+
+    /** Downloads a direct public image/video/audio URL into offline storage. */
+    suspend fun downloadRemoteMedia(
+        context: Context,
+        rawUrl: String,
+        kindHint: String? = null,
+        nameHint: String = "web_media",
+    ): CachedMediaResult = withContext(Dispatchers.IO) {
+        val parsed = normalizePublicHttpUrl(rawUrl).getOrElse {
+            return@withContext CachedMediaResult(ok = false, error = it.message ?: "Invalid URL")
+        }
+        val req = Request.Builder()
+            .url(parsed.toString())
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "${parsed.protocol}://${parsed.host}/")
+            .get()
+            .build()
+
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext CachedMediaResult(ok = false, error = "Download failed (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: return@withContext CachedMediaResult(ok = false, error = "Empty response")
+                val ct = resp.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase(Locale.US)
+                val urlPath = parsed.path.substringAfterLast('/').ifBlank { nameHint }
+                val urlExt = urlPath.substringAfterLast('.', "").lowercase(Locale.US)
+
+                val kind = when {
+                    ct.startsWith("video/") || urlExt in listOf("mp4", "webm", "mov", "m4v", "mkv") || kindHint == "video" -> "video"
+                    ct.startsWith("audio/") || urlExt in listOf("mp3", "wav", "m4a", "ogg", "aac", "flac") || kindHint == "audio" -> "audio"
+                    else -> "image"
+                }
+                val ext = when (ct) {
+                    "image/png" -> "png"
+                    "image/webp" -> "webp"
+                    "image/gif" -> "gif"
+                    "image/jpeg", "image/jpg" -> "jpg"
+                    "video/webm" -> "webm"
+                    "video/quicktime" -> "mov"
+                    "video/mp4" -> "mp4"
+                    "audio/mpeg" -> "mp3"
+                    "audio/wav", "audio/x-wav" -> "wav"
+                    "audio/mp4" -> "m4a"
+                    "audio/ogg" -> "ogg"
+                    else -> urlExt.takeIf { it.length in 2..5 } ?: when (kind) {
+                        "video" -> "mp4"
+                        "audio" -> "mp3"
+                        else -> "jpg"
+                    }
+                }
+                val safeBase = urlPath.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9_-]+"), "_").take(28).ifBlank { kind }
+                val dest = File(offlineDir(context), "dl_${safeBase}_${System.currentTimeMillis()}.$ext")
+                var total = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(dest).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_DOWNLOAD_BYTES) {
+                                dest.delete()
+                                return@withContext CachedMediaResult(ok = false, error = "File exceeds 60 MB offline limit")
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                }
+                if (!dest.exists() || dest.length() == 0L) {
+                    return@withContext CachedMediaResult(ok = false, error = "Downloaded file was empty")
+                }
+                CachedMediaResult(
+                    ok = true,
+                    localUri = Uri.fromFile(dest).toString(),
+                    fileName = "$safeBase.$ext",
+                    kind = kind,
+                )
+            }
+        }.getOrElse {
+            CachedMediaResult(ok = false, error = it.message ?: "Network error downloading media")
+        }
+    }
+
+    /** Live on-device web search (DuckDuckGo HTML, falling back to Wikipedia OpenSearch). */
+    suspend fun searchWeb(query: String, maxResults: Int = 6): List<WebSearchResult> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val results = mutableListOf<WebSearchResult>()
+
+        // 1. Primary: DuckDuckGo HTML search (no API key needed)
+        runCatching {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("https://html.duckduckgo.com/html/?q=$encoded")
+                .header("User-Agent", USER_AGENT)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val html = resp.body?.string().orEmpty()
+                    val linkRe = Regex(
+                        "<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>",
+                        RegexOption.IGNORE_CASE,
+                    )
+                    val snipRe = Regex(
+                        "<a[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>([\\s\\S]*?)</a>|<div[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>([\\s\\S]*?)</div>",
+                        RegexOption.IGNORE_CASE,
+                    )
+                    val links = linkRe.findAll(html).toList()
+                    val snips = snipRe.findAll(html).toList()
+                    links.forEachIndexed { idx, m ->
+                        if (results.size >= maxResults) return@forEachIndexed
+                        val rawHref = decodeHtmlEntities(m.groupValues[1])
+                        val finalHref = unwrapDuckDuckGoUrl(rawHref)
+                        if (!finalHref.startsWith("http://") && !finalHref.startsWith("https://")) return@forEachIndexed
+                        val title = stripTags(m.groupValues[2]).trim()
+                        val snippet = snips.getOrNull(idx)?.let { sm ->
+                            stripTags(sm.groupValues[1].ifBlank { sm.groupValues[2] }).trim()
+                        }.orEmpty()
+                        if (title.isNotEmpty() && results.none { it.url == finalHref }) {
+                            results.add(WebSearchResult(title = title, url = finalHref, snippet = snippet))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: Wikipedia OpenSearch API
+        if (results.isEmpty()) {
+            runCatching {
+                val encoded = URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("https://en.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=$maxResults&namespace=0&format=json")
+                    .header("User-Agent", USER_AGENT)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONArray(resp.body?.string().orEmpty())
+                        val titles = arr.optJSONArray(1)
+                        val descs = arr.optJSONArray(2)
+                        val urls = arr.optJSONArray(3)
+                        if (titles != null && urls != null) {
+                            for (i in 0 until minOf(titles.length(), urls.length(), maxResults)) {
+                                val t = titles.optString(i)
+                                val u = urls.optString(i)
+                                val d = descs?.optString(i).orEmpty()
+                                if (t.isNotBlank() && u.startsWith("http")) {
+                                    results.add(WebSearchResult(title = t, url = u, snippet = d))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        results
+    }
+
+    /** Inspects a YouTube URL via public oEmbed/meta tags and caches the thumbnail locally for offline use. */
+    suspend fun inspectYouTubeUrl(context: Context, rawUrl: String): Result<ScrapedPageResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val ytId = extractYouTubeId(rawUrl) ?: error("Not a valid YouTube link.")
+                val canonicalUrl = "https://www.youtube.com/watch?v=$ytId"
+                var title = "YouTube Video ($ytId)"
+                var channel = "YouTube Creator"
+                var thumbUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+                var description = ""
+
+                // Public oEmbed endpoint (no API key, no stream ripping)
+                runCatching {
+                    val oeUrl = "https://www.youtube.com/oembed?url=${URLEncoder.encode(canonicalUrl, "UTF-8")}&format=json"
+                    val req = Request.Builder().url(oeUrl).header("User-Agent", USER_AGENT).get().build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val obj = JSONObject(resp.body?.string().orEmpty())
+                            obj.optString("title").takeIf { it.isNotBlank() }?.let { title = it }
+                            obj.optString("author_name").takeIf { it.isNotBlank() }?.let { channel = it }
+                            obj.optString("thumbnail_url").takeIf { it.isNotBlank() }?.let { thumbUrl = it }
+                        }
+                    }
+                }
+
+                // Public OpenGraph description
+                runCatching {
+                    val req = Request.Builder().url(canonicalUrl).header("User-Agent", USER_AGENT).get().build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val html = resp.body?.string().orEmpty().take(250_000)
+                            val metaTags = Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html)
+                            for (tm in metaTags) {
+                                val tag = tm.value
+                                val prop = (extractAttr(tag, "property").ifBlank { extractAttr(tag, "name") }).lowercase(Locale.US)
+                                if (prop == "og:description" || prop == "description") {
+                                    val c = extractAttr(tag, "content")
+                                    if (c.isNotBlank()) {
+                                        description = c
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Cache thumbnail locally so offline preview & timeline cards always work
+                val cachedThumb = downloadRemoteMedia(context, thumbUrl, kindHint = "image", nameHint = "yt_$ytId")
+                val localThumb = if (cachedThumb.ok) cachedThumb.localUri else null
+
+                ScrapedPageResult(
+                    url = rawUrl.trim(),
+                    finalUrl = canonicalUrl,
+                    hostname = "youtube.com",
+                    title = title,
+                    description = description.ifBlank { "Channel: $channel" }.take(600),
+                    siteName = "YouTube",
+                    textContent = buildString {
+                        appendLine("YouTube Video: $title")
+                        appendLine("Channel: $channel")
+                        appendLine("URL: $canonicalUrl")
+                        if (description.isNotBlank()) {
+                            appendLine()
+                            appendLine("Description:")
+                            append(description.take(4000))
+                        }
+                    }.trim(),
+                    media = listOf(
+                        ScrapedMediaItem(
+                            kind = "image",
+                            url = thumbUrl,
+                            alt = title,
+                            source = "youtube-thumbnail",
+                        ),
+                    ),
+                    isYouTube = true,
+                    youtubeId = ytId,
+                    youtubeChannel = channel,
+                    localThumbUri = localThumb,
+                )
+            }
+        }
+
+    /** Scrapes any public webpage, JSON/text resource, direct media URL, or YouTube metadata URL. */
+    suspend fun scrapeWebUrl(context: Context, rawUrl: String): Result<ScrapedPageResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val parsed = normalizePublicHttpUrl(rawUrl).getOrThrow()
+                if (extractYouTubeId(parsed.toString()) != null) {
+                    return@runCatching inspectYouTubeUrl(context, parsed.toString()).getOrThrow()
+                }
+
+                val req = Request.Builder()
+                    .url(parsed.toString())
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,video/*,audio/*,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .get()
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Failed to fetch URL (HTTP ${resp.code}).")
+                    val finalUrl = resp.request.url.toString()
+                    val finalParsed = URL(finalUrl)
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+
+                    // Direct media shortcut
+                    if (
+                        contentType.startsWith("image/") ||
+                        contentType.startsWith("video/") ||
+                        contentType.startsWith("audio/")
+                    ) {
+                        val kind = when {
+                            contentType.startsWith("video/") -> "video"
+                            contentType.startsWith("audio/") -> "audio"
+                            else -> "image"
+                        }
+                        val name = finalParsed.path.substringAfterLast('/').ifBlank { "media.$kind" }
+                        return@runCatching ScrapedPageResult(
+                            url = parsed.toString(),
+                            finalUrl = finalUrl,
+                            hostname = finalParsed.host,
+                            title = name,
+                            description = "Direct $kind file ($contentType)",
+                            siteName = finalParsed.host,
+                            textContent = "Direct $kind asset at $finalUrl ($contentType)",
+                            media = listOf(ScrapedMediaItem(kind = kind, url = finalUrl, alt = name, source = "direct")),
+                        )
+                    }
+
+                    val rawBody = resp.body?.string().orEmpty().take(900_000)
+
+                    // Plain text / JSON / Markdown endpoint
+                    if (
+                        contentType.contains("application/json") ||
+                        contentType.startsWith("text/plain") ||
+                        contentType.contains("text/markdown")
+                    ) {
+                        return@runCatching ScrapedPageResult(
+                            url = parsed.toString(),
+                            finalUrl = finalUrl,
+                            hostname = finalParsed.host,
+                            title = finalParsed.path.substringAfterLast('/').ifBlank { finalParsed.host },
+                            description = rawBody.take(240).replace(Regex("\\s+"), " ").trim(),
+                            siteName = finalParsed.host,
+                            textContent = rawBody.take(18_000),
+                            media = emptyList(),
+                        )
+                    }
+
+                    // HTML extraction
+                    val titleMatch = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE).find(rawBody)
+                    var title = decodeHtmlEntities(titleMatch?.groupValues?.getOrNull(1).orEmpty().replace(Regex("\\s+"), " ").trim())
+                    var description = ""
+                    var siteName = finalParsed.host
+
+                    val media = mutableListOf<ScrapedMediaItem>()
+                    val seenMedia = mutableSetOf<String>()
+                    fun pushMedia(kind: String, rawSrc: String, alt: String = "", source: String = "") {
+                        if (media.size >= 24) return
+                        val abs = resolveAbsoluteUrl(rawSrc, finalUrl) ?: return
+                        if (kind == "image" && Regex("1x1|pixel|spacer|tracking|blank\\.gif|\\.svg(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(abs)) {
+                            return
+                        }
+                        if (seenMedia.add(abs)) {
+                            media.add(ScrapedMediaItem(kind = kind, url = abs, alt = alt.take(100), source = source))
+                        }
+                    }
+
+                    Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { tm ->
+                        val tag = tm.value
+                        val prop = (extractAttr(tag, "property").ifBlank { extractAttr(tag, "name") }).lowercase(Locale.US)
+                        val content = extractAttr(tag, "content")
+                        if (prop.isEmpty() || content.isEmpty()) return@forEach
+                        if ((prop == "og:title" || prop == "twitter:title") && (title.isEmpty() || prop == "og:title")) {
+                            title = content
+                        }
+                        if ((prop == "og:description" || prop == "description" || prop == "twitter:description") && description.isEmpty()) {
+                            description = content
+                        }
+                        if (prop == "og:site_name") siteName = content
+                        if (prop == "og:image" || prop == "og:image:secure_url" || prop == "twitter:image") {
+                            pushMedia("image", content, title.ifBlank { "Cover image" }, prop)
+                        }
+                        if (prop == "og:video" || prop == "og:video:url" || prop == "og:video:secure_url") {
+                            if (Regex("\\.(mp4|webm|mov|m4v)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(content)) {
+                                pushMedia("video", content, title.ifBlank { "Video" }, prop)
+                            }
+                        }
+                        if (prop == "og:audio" || prop == "og:audio:url") {
+                            pushMedia("audio", content, title.ifBlank { "Audio" }, prop)
+                        }
+                    }
+
+                    Regex("<video\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { vm ->
+                        val tag = vm.value
+                        extractAttr(tag, "src").ifBlank { extractAttr(tag, "data-src") }.takeIf { it.isNotBlank() }?.let {
+                            pushMedia("video", it, "Video", "video")
+                        }
+                        extractAttr(tag, "poster").takeIf { it.isNotBlank() }?.let {
+                            pushMedia("image", it, "Poster", "poster")
+                        }
+                    }
+
+                    Regex("<audio\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { am ->
+                        val src = extractAttr(am.value, "src").ifBlank { extractAttr(am.value, "data-src") }
+                        if (src.isNotBlank()) pushMedia("audio", src, "Audio", "audio")
+                    }
+
+                    Regex("<source\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { sm ->
+                        val tag = sm.value
+                        val src = extractAttr(tag, "src").ifBlank {
+                            extractAttr(tag, "srcset").substringBefore(',').trim().substringBefore(' ')
+                        }
+                        val type = extractAttr(tag, "type").lowercase(Locale.US)
+                        if (src.isBlank()) return@forEach
+                        when {
+                            type.startsWith("video/") || Regex("\\.(mp4|webm|mov|m4v)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(src) ->
+                                pushMedia("video", src, "Video source", "source")
+                            type.startsWith("audio/") || Regex("\\.(mp3|wav|m4a|ogg|aac)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(src) ->
+                                pushMedia("audio", src, "Audio source", "source")
+                            type.startsWith("image/") ->
+                                pushMedia("image", src, "Image source", "source")
+                        }
+                    }
+
+                    Regex("<a\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { am ->
+                        val href = extractAttr(am.value, "href")
+                        if (Regex("\\.(mp4|webm|mov|m4v)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) {
+                            pushMedia("video", href, "Linked video", "link")
+                        } else if (Regex("\\.(mp3|wav|m4a|ogg|flac)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) {
+                            pushMedia("audio", href, "Linked audio", "link")
+                        }
+                    }
+
+                    Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { im ->
+                        if (media.size >= 24) return@forEach
+                        val tag = im.value
+                        val srcset = extractAttr(tag, "srcset").ifBlank { extractAttr(tag, "data-srcset") }
+                        var chosen = extractAttr(tag, "data-src")
+                            .ifBlank { extractAttr(tag, "data-original") }
+                            .ifBlank { extractAttr(tag, "src") }
+                        if (srcset.isNotBlank()) {
+                            val last = srcset.split(',').map { it.trim().substringBefore(' ') }.lastOrNull { it.isNotBlank() }
+                            if (!last.isNullOrBlank()) chosen = last
+                        }
+                        if (chosen.isNotBlank()) {
+                            val alt = extractAttr(tag, "alt").ifBlank { extractAttr(tag, "title") }
+                            pushMedia("image", chosen, alt, "img")
+                        }
+                    }
+
+                    val cleaned = rawBody
+                        .replace(Regex("<script\\b[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("<style\\b[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("<noscript\\b[\\s\\S]*?</noscript>", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("<svg\\b[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("<!--[\\s\\S]*?-->"), " ")
+                        .replace(Regex("</(p|div|h[1-6]|li|tr|blockquote|section|article|br)>", RegexOption.IGNORE_CASE), "\n")
+                        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                        .replace(Regex("<[^>]+>"), " ")
+
+                    val textContent = decodeHtmlEntities(cleaned)
+                        .replace(Regex("[ \\t\\r]+"), " ")
+                        .replace(Regex("\\n\\s*\\n\\s*\\n+"), "\n\n")
+                        .trim()
+                        .take(18_000)
+
+                    ScrapedPageResult(
+                        url = parsed.toString(),
+                        finalUrl = finalUrl,
+                        hostname = finalParsed.host,
+                        title = title.ifBlank { finalParsed.host },
+                        description = description.ifBlank { textContent.take(240).replace(Regex("\\s+"), " ") },
+                        siteName = siteName,
+                        textContent = textContent,
+                        media = media,
+                    )
+                }
+            }
+        }
+
+    private fun resolveAbsoluteUrl(candidate: String, baseUrl: String): String? {
+        val c = candidate.trim()
+        if (c.isEmpty() || c.startsWith("data:", true) || c.startsWith("javascript:", true) || c.startsWith("blob:", true)) {
+            return null
+        }
+        return runCatching {
+            val u = URL(URL(baseUrl), c)
+            if ((u.protocol == "http" || u.protocol == "https") && !isPrivateHost(u.host)) u.toString() else null
+        }.getOrNull()
+    }
+
+    private fun extractAttr(tag: String, attrName: String): String {
+        val re = Regex("\\b${Regex.escape(attrName)}\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))", RegexOption.IGNORE_CASE)
+        val m = re.find(tag) ?: return ""
+        val raw = m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+        return decodeHtmlEntities(raw.trim())
+    }
+
+    private fun stripTags(html: String): String =
+        decodeHtmlEntities(html.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " "))
+
+    private fun decodeHtmlEntities(input: String): String = input
+        .replace("&nbsp;", " ", ignoreCase = true)
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&lt;", "<", ignoreCase = true)
+        .replace("&gt;", ">", ignoreCase = true)
+        .replace("&quot;", "\"", ignoreCase = true)
+        .replace("&#39;", "'", ignoreCase = true)
+        .replace("&apos;", "'", ignoreCase = true)
+        .replace(Regex("&#(\\d+);")) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
+        }
+        .replace(Regex("&#x([0-9a-f]+);", RegexOption.IGNORE_CASE)) { m ->
+            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
+        }
+
+    private fun unwrapDuckDuckGoUrl(href: String): String {
+        if (href.startsWith("//")) return unwrapDuckDuckGoUrl("https:$href")
+        if (href.contains("uddg=")) {
+            val encoded = href.substringAfter("uddg=").substringBefore("&")
+            return runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(href)
+        }
+        return href
+    }
+}

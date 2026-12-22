@@ -1,0 +1,1848 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-slate-950 text-slate-100 dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini AI Studio OS - Chat, Mini-Apps, Multimodal & Tools</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Marked.js for Markdown Processing -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <!-- Highlight.js for Code Highlighting -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Plus Jakarta Sans', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        gemini: {
+                            50: '#f0f4ff',
+                            100: '#e0e9fe',
+                            500: '#6366f1',
+                            600: '#4f46e5',
+                            700: '#4338ca',
+                            800: '#3730a3',
+                            900: '#312e81',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Smooth Custom Scrollbar */
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.6); }
+        ::-webkit-scrollbar-thumb { background: rgba(99, 102, 241, 0.3); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(99, 102, 241, 0.6); }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.75);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .glass-card {
+            background: rgba(30, 41, 59, 0.5);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .pulse-ring {
+            animation: pulse-ring-anim 1.5s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+        @keyframes pulse-ring-anim {
+            0% { transform: scale(0.95); opacity: 0.8; }
+            50% { transform: scale(1.15); opacity: 0.3; }
+            100% { transform: scale(0.95); opacity: 0.8; }
+        }
+        
+        /* Markdown Prose Styling */
+        .prose-custom p { margin-bottom: 0.75rem; line-height: 1.6; }
+        .prose-custom p:last-child { margin-bottom: 0; }
+        .prose-custom ul { list-style-type: disc; padding-left: 1.25rem; margin-bottom: 0.75rem; }
+        .prose-custom ol { list-style-type: decimal; padding-left: 1.25rem; margin-bottom: 0.75rem; }
+        .prose-custom li { margin-bottom: 0.25rem; }
+        .prose-custom h1, .prose-custom h2, .prose-custom h3 { font-weight: 700; color: #f8fafc; margin-top: 1rem; margin-bottom: 0.5rem; }
+        .prose-custom h1 { font-size: 1.25rem; }
+        .prose-custom h2 { font-size: 1.1rem; }
+        .prose-custom h3 { font-size: 1rem; }
+        .prose-custom code:not(pre code) { background: rgba(99, 102, 241, 0.15); color: #a5b4fc; padding: 0.15rem 0.4rem; border-radius: 0.375rem; font-family: 'JetBrains Mono', monospace; font-size: 0.85em; }
+        .prose-custom blockquote { border-left: 3px solid #6366f1; padding-left: 0.75rem; color: #94a3b8; italic: true; margin-bottom: 0.75rem; }
+        .prose-custom table { width: 100%; border-collapse: collapse; margin-bottom: 0.75rem; font-size: 0.85rem; }
+        .prose-custom th, .prose-custom td { border: 1px solid rgba(255, 255, 255, 0.1); padding: 0.5rem; text-align: left; }
+        .prose-custom th { background: rgba(30, 41, 59, 0.8); color: #e2e8f0; }
+    </style>
+</head>
+<body class="h-full flex flex-col font-sans overflow-hidden bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+
+    <!-- Top Main App Bar Header -->
+    <header class="glass-panel border-b border-slate-800/80 px-4 py-2.5 flex items-center justify-between shrink-0 z-30">
+        <div class="flex items-center space-x-3">
+            <button onclick="toggleSidebar()" class="lg:hidden p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition">
+                <i data-lucide="menu" class="w-5 h-5"></i>
+            </button>
+            <div class="flex items-center space-x-2.5">
+                <div class="bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 p-2 rounded-xl shadow-lg shadow-indigo-500/20">
+                    <i data-lucide="sparkles" class="w-5 h-5 text-white"></i>
+                </div>
+                <div>
+                    <h1 class="text-base font-bold bg-gradient-to-r from-indigo-300 via-purple-200 to-pink-300 bg-clip-text text-transparent flex items-center gap-2">
+                        Gemini Studio OS
+                        <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">v3.0</span>
+                    </h1>
+                </div>
+            </div>
+        </div>
+
+        <!-- Main Workspace Tabs -->
+        <nav class="hidden md:flex items-center space-x-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800/80 shadow-inner">
+            <button onclick="switchTab('chat')" id="tab-chat" class="tab-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center space-x-1.5 bg-indigo-600 text-white shadow">
+                <i data-lucide="message-square" class="w-4 h-4"></i>
+                <span>AI Chat & Speech</span>
+            </button>
+            <button onclick="switchTab('apps')" id="tab-apps" class="tab-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-slate-200 flex items-center space-x-1.5">
+                <i data-lucide="layout-grid" class="w-4 h-4"></i>
+                <span>Mini-App Studio</span>
+            </button>
+            <button onclick="switchTab('tts')" id="tab-tts" class="tab-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-slate-200 flex items-center space-x-1.5">
+                <i data-lucide="volume-2" class="w-4 h-4"></i>
+                <span>TTS Voice Studio</span>
+            </button>
+            <button onclick="switchTab('image')" id="tab-image" class="tab-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-slate-200 flex items-center space-x-1.5">
+                <i data-lucide="image" class="w-4 h-4"></i>
+                <span>Image Generator</span>
+            </button>
+            <button onclick="switchTab('library')" id="tab-library" class="tab-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-slate-200 flex items-center space-x-1.5">
+                <i data-lucide="folder-kanban" class="w-4 h-4"></i>
+                <span>Media & Files</span>
+            </button>
+        </nav>
+
+        <!-- Right Quick Controls -->
+        <div class="flex items-center space-x-2">
+            <button onclick="openCustomizer()" class="p-2 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-indigo-400 rounded-xl border border-slate-800 transition flex items-center gap-1.5 text-xs font-medium" title="Customize AI Persona & Model Settings">
+                <i data-lucide="sliders" class="w-4 h-4"></i>
+                <span class="hidden sm:inline">AI Settings</span>
+            </button>
+            <button onclick="openToolsModal()" class="p-2 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-indigo-400 rounded-xl border border-slate-800 transition flex items-center gap-1.5 text-xs font-medium" title="Dynamic Tools Workshop">
+                <i data-lucide="wrench" class="w-4 h-4"></i>
+                <span class="hidden sm:inline">Tools</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Mobile Navigation Bar -->
+    <div class="md:hidden flex border-b border-slate-800/80 bg-slate-950 px-2 py-1.5 justify-around shrink-0 z-20 overflow-x-auto">
+        <button onclick="switchTab('chat')" id="mob-tab-chat" class="mob-tab-btn flex-1 py-1.5 px-2 text-center text-xs font-medium text-indigo-400 border-b-2 border-indigo-500 whitespace-nowrap flex flex-col items-center gap-1">
+            <i data-lucide="message-square" class="w-4 h-4"></i> Chat
+        </button>
+        <button onclick="switchTab('apps')" id="mob-tab-apps" class="mob-tab-btn flex-1 py-1.5 px-2 text-center text-xs font-medium text-slate-400 whitespace-nowrap flex flex-col items-center gap-1">
+            <i data-lucide="layout-grid" class="w-4 h-4"></i> Mini-Apps
+        </button>
+        <button onclick="switchTab('tts')" id="mob-tab-tts" class="mob-tab-btn flex-1 py-1.5 px-2 text-center text-xs font-medium text-slate-400 whitespace-nowrap flex flex-col items-center gap-1">
+            <i data-lucide="volume-2" class="w-4 h-4"></i> TTS Studio
+        </button>
+        <button onclick="switchTab('image')" id="mob-tab-image" class="mob-tab-btn flex-1 py-1.5 px-2 text-center text-xs font-medium text-slate-400 whitespace-nowrap flex flex-col items-center gap-1">
+            <i data-lucide="image" class="w-4 h-4"></i> Images
+        </button>
+        <button onclick="switchTab('library')" id="mob-tab-library" class="mob-tab-btn flex-1 py-1.5 px-2 text-center text-xs font-medium text-slate-400 whitespace-nowrap flex flex-col items-center gap-1">
+            <i data-lucide="folder-kanban" class="w-4 h-4"></i> Files
+        </button>
+    </div>
+
+    <!-- MAIN BODY LAYOUT (SIDEBAR + WORKSPACE) -->
+    <div class="flex-1 flex overflow-hidden relative">
+
+        <!-- CHAT HISTORY SIDEBAR -->
+        <aside id="chat-sidebar" class="w-72 bg-slate-950/95 border-r border-slate-800/80 flex flex-col shrink-0 transition-all duration-300 z-20 absolute lg:relative inset-y-0 left-0 -translate-x-full lg:translate-x-0 shadow-2xl lg:shadow-none">
+            <!-- Sidebar Header -->
+            <div class="p-3 border-b border-slate-800/80 flex items-center justify-between">
+                <button onclick="createNewSession()" class="flex-1 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-medium py-2 px-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition">
+                    <i data-lucide="plus" class="w-4 h-4"></i>
+                    <span>New Chat Session</span>
+                </button>
+            </div>
+
+            <!-- Search Chat Sessions -->
+            <div class="px-3 py-2">
+                <div class="relative">
+                    <i data-lucide="search" class="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500"></i>
+                    <input type="text" id="session-search" oninput="renderSessionList()" placeholder="Search conversations..." 
+                        class="w-full bg-slate-900 border border-slate-800/80 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500">
+                </div>
+            </div>
+
+            <!-- Sessions List -->
+            <div id="sessions-list" class="flex-1 overflow-y-auto px-2 py-1 space-y-1">
+                <!-- Dynamically populated -->
+            </div>
+
+            <!-- Sidebar Footer Actions -->
+            <div class="p-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-400">
+                <button onclick="exportChatSessions()" class="flex-1 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg flex items-center justify-center gap-1 transition" title="Export Sessions JSON">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i> Export
+                </button>
+                <label class="flex-1 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg flex items-center justify-center gap-1 cursor-pointer transition" title="Import Sessions JSON">
+                    <i data-lucide="upload" class="w-3.5 h-3.5"></i> Import
+                    <input type="file" accept=".json" class="hidden" onchange="importChatSessions(event)">
+                </label>
+                <button onclick="clearAllSessions()" class="p-1.5 text-red-400 hover:bg-red-950/40 border border-transparent hover:border-red-800/50 rounded-lg transition" title="Clear All History">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                </button>
+            </div>
+        </aside>
+
+        <!-- Sidebar Overlay on Mobile -->
+        <div id="sidebar-overlay" onclick="toggleSidebar()" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-10 lg:hidden"></div>
+
+        <!-- MAIN WORKSPACE VIEW PANELS -->
+        <main class="flex-1 flex flex-col overflow-hidden relative">
+
+            <!-- ================= WORKSPACE TAB 1: AI CHAT & SPEECH ================= -->
+            <section id="view-chat" class="view-panel flex-1 flex flex-col h-full overflow-hidden">
+                <!-- Chat Message Stream -->
+                <div id="chat-messages" class="flex-1 overflow-y-auto p-4 md:p-6 space-y-4">
+                    <!-- Dynamic message turns appended here -->
+                </div>
+
+                <!-- Input Controls & Voice Recorder -->
+                <div class="glass-panel border-t border-slate-800/80 p-3 md:p-4 shrink-0">
+                    <div class="max-w-4xl mx-auto space-y-2">
+
+                        <!-- Active File Attachment Previews -->
+                        <div id="attachment-bar" class="hidden flex flex-wrap gap-2 pb-2"></div>
+
+                        <!-- Voice Recording Banner -->
+                        <div id="recording-status" class="hidden flex items-center justify-between bg-red-950/40 border border-red-500/30 px-4 py-2 rounded-xl animate-pulse">
+                            <div class="flex items-center space-x-3">
+                                <span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping"></span>
+                                <span class="text-xs font-medium text-red-200">Listening... Speak now for Voice-to-Text</span>
+                            </div>
+                            <button onclick="stopAudioRecording()" class="px-3 py-1 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg shadow transition">
+                                Finish
+                            </button>
+                        </div>
+
+                        <!-- Main Input Container -->
+                        <div class="flex items-end space-x-2 bg-slate-900 border border-slate-800/90 rounded-2xl p-2 focus-within:border-indigo-500 transition shadow-inner">
+                            
+                            <!-- Upload File/Image Button -->
+                            <label class="p-2.5 text-slate-400 hover:text-indigo-400 hover:bg-slate-800 rounded-xl cursor-pointer transition shrink-0" title="Attach file or photo">
+                                <i data-lucide="paperclip" class="w-5 h-5"></i>
+                                <input type="file" id="chat-file-input" class="hidden" multiple onchange="handleFileAttachment(event)">
+                            </label>
+
+                            <!-- Speech Mic Button -->
+                            <button id="mic-btn" onclick="toggleAudioRecording()" title="Speak Voice Message (STT)"
+                                class="p-2.5 bg-slate-800 hover:bg-indigo-600 text-slate-300 hover:text-white rounded-xl transition shrink-0 flex items-center justify-center relative">
+                                <i data-lucide="mic" class="w-5 h-5"></i>
+                            </button>
+
+                            <!-- Text Area -->
+                            <textarea id="chat-input" rows="1" placeholder="Type a message or build a mini-app (e.g. 'Build a React Pomodoro Timer app')..." 
+                                class="flex-1 bg-transparent border-0 focus:ring-0 text-slate-100 placeholder-slate-500 resize-none px-2 py-1 text-sm focus:outline-none max-h-36 leading-relaxed"
+                                onkeydown="handleChatKeyDown(event)"></textarea>
+
+                            <!-- Search Grounding Toggle -->
+                            <label class="hidden sm:flex items-center space-x-1.5 px-2.5 py-2 bg-slate-800/60 hover:bg-slate-800 rounded-xl cursor-pointer text-xs text-slate-400 select-none border border-slate-700/50 shrink-0" title="Enable Google Search Grounding">
+                                <input type="checkbox" id="grounding-toggle" checked class="rounded border-slate-700 text-indigo-600 focus:ring-0 bg-slate-900">
+                                <span class="flex items-center gap-1"><i data-lucide="globe" class="w-3.5 h-3.5 text-indigo-400"></i> Search</span>
+                            </label>
+
+                            <!-- Submit Button -->
+                            <button id="send-btn" onclick="sendChatMessage()" class="p-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition shadow-lg shadow-indigo-600/30 shrink-0">
+                                <i data-lucide="send" class="w-5 h-5"></i>
+                            </button>
+                        </div>
+
+                        <div class="flex justify-between items-center text-[11px] text-slate-500 px-1">
+                            <span class="flex items-center gap-1"><i data-lucide="cpu" class="w-3 h-3 text-indigo-400"></i> Model: <span id="current-model-tag" class="text-slate-400 font-mono">gemini-3-flash-preview</span></span>
+                            <span>Supports Markdown, HTML Apps, Voice, & Search Grounding</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+
+            <!-- ================= WORKSPACE TAB 2: MINI-APP STUDIO & PREVIEW ================= -->
+            <section id="view-apps" class="view-panel hidden flex-1 flex flex-col h-full p-4 overflow-hidden">
+                <div class="flex-1 flex flex-col lg:flex-row gap-4 h-full overflow-hidden">
+                    
+                    <!-- Left: Mini App Manager & Code Editor -->
+                    <div class="lg:w-1/2 flex flex-col glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+                        <div class="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+                            <div class="flex items-center space-x-2">
+                                <i data-lucide="code-2" class="w-4 h-4 text-indigo-400"></i>
+                                <span class="text-xs font-semibold text-slate-200">Mini-App Source Editor</span>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <button onclick="runCustomMiniApp()" class="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-lg flex items-center gap-1 transition shadow">
+                                    <i data-lucide="play" class="w-3.5 h-3.5"></i> Run Preview
+                                </button>
+                                <button onclick="askAIToBuildApp()" class="px-3 py-1 bg-purple-600 hover:bg-purple-500 text-white text-xs font-medium rounded-lg flex items-center gap-1 transition shadow">
+                                    <i data-lucide="wand-2" class="w-3.5 h-3.5"></i> Prompt AI
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Built-in Mini-App Selector Presets -->
+                        <div class="px-3 py-2 bg-slate-950/60 border-b border-slate-800/60 flex items-center gap-2 overflow-x-auto text-xs">
+                            <span class="text-slate-500 text-[11px] font-medium shrink-0">Templates:</span>
+                            <button onclick="loadAppTemplate('calculator')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-slate-300 shrink-0">🧮 Calculator</button>
+                            <button onclick="loadAppTemplate('paint')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-slate-300 shrink-0">🎨 Canvas Paint</button>
+                            <button onclick="loadAppTemplate('tasks')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-slate-300 shrink-0">✅ Kanban Board</button>
+                        </div>
+
+                        <textarea id="app-code-editor" class="flex-1 w-full p-4 bg-slate-950 font-mono text-xs text-indigo-200 focus:outline-none resize-none leading-relaxed" placeholder="<!-- Write HTML/CSS/JS code here to render live mini-apps -->"></textarea>
+                    </div>
+
+                    <!-- Right: Live Interactive Sandbox Runner -->
+                    <div class="lg:w-1/2 flex flex-col glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+                        <div class="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+                            <div class="flex items-center space-x-2">
+                                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                                <span class="text-xs font-semibold text-slate-200">Live App Interactive Sandbox</span>
+                            </div>
+                            <button onclick="openSandboxInNewTab()" class="text-xs text-slate-400 hover:text-white flex items-center gap-1">
+                                <i data-lucide="external-link" class="w-3.5 h-3.5"></i> Pop Out
+                            </button>
+                        </div>
+                        <div class="flex-1 bg-white relative">
+                            <iframe id="app-sandbox-iframe" class="w-full h-full border-0" sandbox="allow-scripts allow-modals allow-forms"></iframe>
+                        </div>
+                    </div>
+
+                </div>
+            </section>
+
+
+            <!-- ================= WORKSPACE TAB 3: TEXT TO SPEECH (TTS) ================= -->
+            <section id="view-tts" class="view-panel hidden flex-1 p-4 md:p-8 overflow-y-auto">
+                <div class="max-w-4xl mx-auto space-y-6">
+
+                    <div>
+                        <h2 class="text-2xl font-bold flex items-center gap-2 text-white">
+                            <i data-lucide="volume-2" class="w-6 h-6 text-indigo-400"></i> AI Text-to-Speech Voice Studio
+                        </h2>
+                        <p class="text-slate-400 text-sm mt-1">Synthesize natural, emotional audio with prebuilt voice profiles using <code class="text-indigo-300 bg-indigo-950/60 px-1.5 py-0.5 rounded border border-indigo-800/50">gemini-2.5-flash-preview-tts</code>.</p>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+
+                        <!-- Controls Panel -->
+                        <div class="glass-panel p-5 rounded-2xl border border-slate-800/80 space-y-5 h-fit">
+                            <h3 class="font-semibold text-slate-200 text-sm border-b border-slate-800 pb-2">Voice Configuration</h3>
+
+                            <!-- Voice Selection -->
+                            <div>
+                                <label class="block text-xs font-medium text-slate-400 mb-2">Select Speaker Voice</label>
+                                <select id="tts-voice" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none">
+                                    <option value="Zephyr">Zephyr (Bright & Clear)</option>
+                                    <option value="Puck">Puck (Upbeat & Energetic)</option>
+                                    <option value="Kore" selected>Kore (Firm & Authoritative)</option>
+                                    <option value="Fenrir">Fenrir (Excitable)</option>
+                                    <option value="Aoede">Aoede (Breezy & Casual)</option>
+                                    <option value="Charon">Charon (Informative Narrator)</option>
+                                    <option value="Sulafat">Sulafat (Warm & Friendly)</option>
+                                </select>
+                            </div>
+
+                            <!-- Expression / Steer Prompt -->
+                            <div>
+                                <label class="block text-xs font-medium text-slate-400 mb-2">Tone Guidance Prompt</label>
+                                <input type="text" id="tts-expression" placeholder="e.g. Say cheerfully with excitement:" value="Say clearly with a warm and expressive tone:"
+                                    class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none">
+                            </div>
+
+                            <!-- Quick Expression Buttons -->
+                            <div>
+                                <label class="block text-xs font-medium text-slate-400 mb-1.5">Style Presets</label>
+                                <div class="flex flex-wrap gap-1.5">
+                                    <button onclick="setTtsPreset('cheerful')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs">😊 Cheerful</button>
+                                    <button onclick="setTtsPreset('whisper')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs">🤫 Soft Whisper</button>
+                                    <button onclick="setTtsPreset('news')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs">🎙️ News Anchor</button>
+                                </div>
+                            </div>
+
+                            <button onclick="generateTTS()" id="tts-generate-btn" class="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition shadow-lg shadow-indigo-600/30 flex items-center justify-center space-x-2 text-sm">
+                                <i data-lucide="play-circle" class="w-4 h-4"></i>
+                                <span>Generate Speech</span>
+                            </button>
+                        </div>
+
+                        <!-- Script Content Area -->
+                        <div class="md:col-span-2 space-y-4 flex flex-col">
+                            <div class="glass-panel p-4 rounded-2xl border border-slate-800/80 flex-1 flex flex-col">
+                                <div class="flex justify-between items-center mb-2">
+                                    <label class="text-xs font-medium text-slate-400">Script Content</label>
+                                    <button onclick="document.getElementById('tts-text').value=''" class="text-xs text-slate-500 hover:text-slate-300">Clear</button>
+                                </div>
+                                <textarea id="tts-text" class="flex-1 w-full min-h-[200px] bg-slate-900/90 border border-slate-800 rounded-xl p-3 text-sm text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 resize-none font-sans leading-relaxed" placeholder="Enter text to convert into high quality spoken audio speech..."></textarea>
+                            </div>
+
+                            <!-- Audio Output Widget -->
+                            <div id="tts-audio-card" class="glass-panel p-4 rounded-2xl border border-slate-800/80 hidden">
+                                <div class="flex items-center justify-between mb-3">
+                                    <span class="text-xs font-semibold text-indigo-400 flex items-center gap-1.5">
+                                        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i> Audio Audio Generated
+                                    </span>
+                                    <a id="tts-download-btn" download="gemini-speech.wav" class="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1 bg-indigo-950/60 px-3 py-1 rounded-lg border border-indigo-800/40">
+                                        <i data-lucide="download" class="w-3.5 h-3.5"></i> Download WAV
+                                    </a>
+                                </div>
+                                <audio id="tts-audio-element" controls class="w-full rounded-lg bg-slate-900 border border-slate-800"></audio>
+                            </div>
+                        </div>
+
+                    </div>
+
+                </div>
+            </section>
+
+
+            <!-- ================= WORKSPACE TAB 4: IMAGE GENERATION ================= -->
+            <section id="view-image" class="view-panel hidden flex-1 p-4 md:p-8 overflow-y-auto">
+                <div class="max-w-5xl mx-auto space-y-6">
+
+                    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div>
+                            <h2 class="text-2xl font-bold flex items-center gap-2 text-white">
+                                <i data-lucide="wand-2" class="w-6 h-6 text-purple-400"></i> AI Image Generator & Restyler
+                            </h2>
+                            <p class="text-slate-400 text-sm mt-1">Generate original imagery or edit user uploaded images with <code class="text-purple-300 bg-purple-950/60 px-1.5 py-0.5 rounded border border-purple-800/50">gemini-3.1-flash-image</code>.</p>
+                        </div>
+
+                        <div class="flex p-1 bg-slate-900 rounded-xl border border-slate-800 w-fit">
+                            <button id="img-mode-gen" onclick="setImageMode('generate')" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-600 text-white shadow">Text to Image</button>
+                            <button id="img-mode-edit" onclick="setImageMode('edit')" class="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white">Image to Image / Edit</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+                        <!-- Controls -->
+                        <div class="lg:col-span-5 space-y-5 glass-panel p-5 rounded-2xl border border-slate-800/80">
+
+                            <!-- Source Image Upload for Edit Mode -->
+                            <div id="img-upload-container" class="hidden space-y-2">
+                                <label class="block text-xs font-medium text-slate-400">Source Image for Editing</label>
+                                <div class="border-2 border-dashed border-slate-700 hover:border-purple-500 rounded-xl p-4 text-center cursor-pointer transition bg-slate-900/50" onclick="document.getElementById('image-file-input').click()">
+                                    <input type="file" id="image-file-input" class="hidden" accept="image/*" onchange="previewSourceImage(event)">
+                                    <div id="upload-placeholder" class="space-y-1">
+                                        <i data-lucide="upload-cloud" class="w-8 h-8 text-slate-500 mx-auto"></i>
+                                        <p class="text-xs text-slate-300 font-medium">Click to upload photo</p>
+                                    </div>
+                                    <img id="upload-preview-img" class="hidden max-h-40 mx-auto rounded-lg object-contain shadow-md" alt="Source preview">
+                                </div>
+                            </div>
+
+                            <!-- Image Prompt -->
+                            <div>
+                                <label class="block text-xs font-medium text-slate-400 mb-2" id="img-prompt-label">Prompt Instructions</label>
+                                <textarea id="image-prompt" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 placeholder-slate-600 focus:ring-2 focus:ring-purple-500 outline-none resize-none" placeholder="A futuristic cybernetic city at twilight, neon reflections, cinematic 8k resolution..."></textarea>
+                            </div>
+
+                            <!-- Aspect Ratio Selector -->
+                            <div id="aspect-ratio-container">
+                                <label class="block text-xs font-medium text-slate-400 mb-2">Aspect Ratio</label>
+                                <div class="grid grid-cols-3 gap-2">
+                                    <button type="button" onclick="setAspectRatio('1:1')" class="ar-btn p-2 text-xs bg-purple-900/40 border border-purple-500 text-purple-200 rounded-xl font-medium text-center">1:1 Square</button>
+                                    <button type="button" onclick="setAspectRatio('16:9')" class="ar-btn p-2 text-xs bg-slate-900 border border-slate-800 text-slate-400 rounded-xl font-medium text-center hover:border-slate-700">16:9 Landscape</button>
+                                    <button type="button" onclick="setAspectRatio('9:16')" class="ar-btn p-2 text-xs bg-slate-900 border border-slate-800 text-slate-400 rounded-xl font-medium text-center hover:border-slate-700">9:16 Portrait</button>
+                                </div>
+                            </div>
+
+                            <!-- Grounding Toggle for Image -->
+                            <div class="flex items-center justify-between p-3 bg-slate-900/60 rounded-xl border border-slate-800">
+                                <div class="flex items-center space-x-2">
+                                    <i data-lucide="globe" class="w-4 h-4 text-purple-400"></i>
+                                    <span class="text-xs text-slate-300">Use Web Search Context</span>
+                                </div>
+                                <input type="checkbox" id="img-grounding-toggle" class="rounded border-slate-700 text-purple-600 focus:ring-0 bg-slate-900">
+                            </div>
+
+                            <button id="generate-img-btn" onclick="processImageAction()" class="w-full py-3.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold rounded-xl transition shadow-lg shadow-purple-600/25 flex items-center justify-center space-x-2 text-sm">
+                                <i data-lucide="sparkles" class="w-4 h-4"></i>
+                                <span id="img-btn-text">Generate Image</span>
+                            </button>
+                        </div>
+
+                        <!-- Image Display Canvas -->
+                        <div class="lg:col-span-7 glass-panel p-6 rounded-2xl border border-slate-800/80 flex flex-col justify-center items-center min-h-[420px] relative">
+
+                            <div id="image-loader" class="hidden absolute inset-0 bg-slate-950/80 backdrop-blur-md rounded-2xl flex flex-col items-center justify-center z-10 space-y-3">
+                                <div class="w-12 h-12 border-4 border-purple-500/30 border-t-purple-500 rounded-full animate-spin"></div>
+                                <p class="text-sm font-medium text-purple-200">Gemini is rendering artwork...</p>
+                            </div>
+
+                            <div id="image-placeholder" class="text-center space-y-3 p-8">
+                                <div class="w-16 h-16 bg-purple-500/10 text-purple-400 rounded-2xl flex items-center justify-center mx-auto border border-purple-500/20">
+                                    <i data-lucide="image" class="w-8 h-8"></i>
+                                </div>
+                                <p class="text-slate-300 font-medium text-sm">No Artwork Generated Yet</p>
+                            </div>
+
+                            <div id="image-result-container" class="hidden w-full flex flex-col items-center space-y-4">
+                                <img id="generated-image" class="max-h-[480px] w-auto rounded-xl shadow-2xl border border-slate-800 object-contain" alt="Generated Artwork">
+                                <div class="flex items-center space-x-3">
+                                    <a id="image-download-link" download="gemini-artwork.png" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 flex items-center gap-1.5 transition">
+                                        <i data-lucide="download" class="w-4 h-4"></i> Save Image
+                                    </a>
+                                    <button onclick="useGeneratedAsSource()" class="px-4 py-2 bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 text-xs font-semibold rounded-xl border border-purple-800/50 flex items-center gap-1.5 transition">
+                                        <i data-lucide="refresh-cw" class="w-4 h-4"></i> Edit Result
+                                    </button>
+                                </div>
+                            </div>
+
+                        </div>
+
+                    </div>
+
+                </div>
+            </section>
+
+
+            <!-- ================= WORKSPACE TAB 5: MEDIA & FILES LIBRARY ================= -->
+            <section id="view-library" class="view-panel hidden flex-1 p-4 md:p-8 overflow-y-auto">
+                <div class="max-w-5xl mx-auto space-y-6">
+
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-2xl font-bold flex items-center gap-2 text-white">
+                                <i data-lucide="folder-kanban" class="w-6 h-6 text-indigo-400"></i> Workspace File & Asset Library
+                            </h2>
+                            <p class="text-slate-400 text-sm mt-1">Review uploaded documents, audio recordings, and generated images stored in your local session library.</p>
+                        </div>
+                        <button onclick="clearLibrary()" class="px-3 py-1.5 bg-slate-900 hover:bg-red-950/50 text-slate-400 hover:text-red-300 border border-slate-800 hover:border-red-800/50 rounded-xl text-xs flex items-center gap-1.5 transition">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Clear Library
+                        </button>
+                    </div>
+
+                    <div id="library-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        <!-- Dynamically populated files -->
+                    </div>
+
+                </div>
+            </section>
+
+        </main>
+    </div>
+
+    <!-- AI CUSTOMIZATION & PARAMETERS MODAL -->
+    <div id="modal-customizer" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
+        <div class="glass-panel w-full max-w-xl rounded-2xl border border-slate-800/90 p-6 space-y-5 shadow-2xl overflow-y-auto max-h-[90vh]">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <i data-lucide="sliders" class="w-5 h-5 text-indigo-400"></i> AI Model & System Customizer
+                </h3>
+                <button onclick="closeCustomizer()" class="text-slate-400 hover:text-white p-1 rounded-lg">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <!-- Model Selection -->
+            <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-2">Gemini Model Choice</label>
+                <select id="setting-model" onchange="updateModelSelection(this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-slate-200 outline-none focus:border-indigo-500">
+                    <option value="gemini-3-flash-preview" selected>gemini-3-flash-preview (Recommended, Fast & Grounded)</option>
+                    <option value="gemini-3.1-flash-image">gemini-3.1-flash-image (Multimodal & Image generation)</option>
+                </select>
+            </div>
+
+            <!-- System Instructions -->
+            <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-2">System Instructions / Persona</label>
+                <textarea id="setting-system-instructions" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-xs text-slate-200 outline-none focus:border-indigo-500 resize-none font-mono" placeholder="Define how Gemini should act..."></textarea>
+            </div>
+
+            <!-- Hyperparameters -->
+            <div class="space-y-4 pt-2">
+                <div>
+                    <div class="flex justify-between text-xs font-medium text-slate-300 mb-1">
+                        <span>Temperature (Creativity)</span>
+                        <span id="val-temp" class="text-indigo-400 font-mono">0.7</span>
+                    </div>
+                    <input type="range" id="setting-temp" min="0" max="2" step="0.1" value="0.7" oninput="document.getElementById('val-temp').textContent=this.value" class="w-full accent-indigo-500">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-xs font-medium text-slate-300 mb-1">
+                        <span>Max Output Tokens</span>
+                        <span id="val-tokens" class="text-indigo-400 font-mono">8192</span>
+                    </div>
+                    <input type="range" id="setting-tokens" min="256" max="8192" step="256" value="8192" oninput="document.getElementById('val-tokens').textContent=this.value" class="w-full accent-indigo-500">
+                </div>
+            </div>
+
+            <div class="flex justify-end space-x-2 pt-3 border-t border-slate-800">
+                <button onclick="closeCustomizer()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition shadow">
+                    Save Preferences
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TOOLS WORKSHOP MODAL -->
+    <div id="modal-tools" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
+        <div class="glass-panel w-full max-w-2xl rounded-2xl border border-slate-800/90 p-6 space-y-5 shadow-2xl">
+            <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <i data-lucide="wrench" class="w-5 h-5 text-indigo-400"></i> Dynamic Function Tools Workshop
+                </h3>
+                <button onclick="closeToolsModal()" class="text-slate-400 hover:text-white p-1 rounded-lg">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <p class="text-xs text-slate-400">Register custom function tools that Gemini can call automatically during conversation turns.</p>
+
+            <div class="space-y-3">
+                <label class="block text-xs font-medium text-slate-300">Registered Declarations JSON</label>
+                <textarea id="tools-json-input" rows="8" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 font-mono text-xs text-indigo-300 focus:outline-none focus:border-indigo-500" placeholder='[
+  {
+    "name": "getWeather",
+    "description": "Fetch current temperature and weather forecast for a city",
+    "parameters": {
+      "type": "OBJECT",
+      "properties": { "location": { "type": "STRING" } },
+      "required": ["location"]
+    }
+  }
+]'></textarea>
+            </div>
+
+            <div class="flex justify-between items-center pt-2 border-t border-slate-800">
+                <button onclick="generateSampleTool()" class="text-xs text-indigo-400 hover:underline">Insert Sample Tool</button>
+                <button onclick="saveToolsConfig()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl shadow">
+                    Save Function Declarations
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- GLOBAL TOAST NOTIFICATION CONTAINER -->
+    <div id="toast-container" class="fixed bottom-5 right-5 z-50 space-y-2 pointer-events-none"></div>
+
+    <!-- JAVASCRIPT APP ARCHITECTURE -->
+    <script>
+        // API Configuration Constants
+        const API_KEY = ""; // Injected automatically at runtime
+        
+        // Application State Engine
+        let state = {
+            activeTab: 'chat',
+            model: 'gemini-3-flash-preview',
+            temperature: 0.7,
+            maxTokens: 8192,
+            systemInstruction: "You are a world-class AI assistant operating in Gemini Studio OS. You write HTML/JS mini-apps, answer questions with accuracy, support rich markdown, and process multimodal media.",
+            currentSessionId: null,
+            sessions: [], // [{ id, title, timestamp, messages: [] }]
+            attachedFiles: [], // [{ name, type, base64 }]
+            library: [], // [{ id, name, type, data, timestamp }]
+            tools: [],
+            selectedAspectRatio: "1:1",
+            currentImageMode: "generate",
+            uploadedBase64Image: null,
+            lastGeneratedBase64Image: null,
+            isRecording: false,
+            mediaRecorder: null,
+            audioChunks: []
+        };
+
+        // Initialize App Engine
+        window.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            loadStateFromStorage();
+            if (state.sessions.length === 0) {
+                createNewSession();
+            } else {
+                state.currentSessionId = state.sessions[0].id;
+                renderSessionList();
+                renderCurrentChatMessages();
+            }
+            renderLibraryItems();
+            loadAppTemplate('calculator');
+        });
+
+        // Toggle Sidebar
+        function toggleSidebar() {
+            const sidebar = document.getElementById('chat-sidebar');
+            const overlay = document.getElementById('sidebar-overlay');
+            sidebar.classList.toggle('-translate-x-full');
+            overlay.classList.toggle('hidden');
+        }
+
+        // Switch Workspace Tabs
+        function switchTab(tabId) {
+            state.activeTab = tabId;
+            document.querySelectorAll('.view-panel').forEach(panel => panel.classList.add('hidden'));
+            document.getElementById(`view-${tabId}`)?.classList.remove('hidden');
+
+            // Desktop Tab Button Styling
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                btn.classList.remove('bg-indigo-600', 'text-white', 'shadow');
+                btn.classList.add('text-slate-400');
+            });
+            const activeBtn = document.getElementById(`tab-${tabId}`);
+            if (activeBtn) {
+                activeBtn.classList.add('bg-indigo-600', 'text-white', 'shadow');
+                activeBtn.classList.remove('text-slate-400');
+            }
+
+            // Mobile Tab Button Styling
+            document.querySelectorAll('.mob-tab-btn').forEach(btn => {
+                btn.classList.remove('text-indigo-400', 'border-b-2', 'border-indigo-500');
+                btn.classList.add('text-slate-400');
+            });
+            const activeMobBtn = document.getElementById(`mob-tab-${tabId}`);
+            if (activeMobBtn) {
+                activeMobBtn.classList.add('text-indigo-400', 'border-b-2', 'border-indigo-500');
+                activeMobBtn.classList.remove('text-slate-400');
+            }
+
+            lucide.createIcons();
+        }
+
+        /* ==========================================================================
+           CHAT SESSION MANAGEMENT ENGINE
+           ========================================================================== */
+
+        function createNewSession() {
+            const newSession = {
+                id: 'session-' + Date.now(),
+                title: 'New Conversation',
+                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                messages: []
+            };
+            state.sessions.unshift(newSession);
+            state.currentSessionId = newSession.id;
+            saveStateToStorage();
+            renderSessionList();
+            renderCurrentChatMessages();
+            showToast('New chat session created.', 'info');
+        }
+
+        function getCurrentSession() {
+            return state.sessions.find(s => s.id === state.currentSessionId) || state.sessions[0];
+        }
+
+        function selectSession(sessionId) {
+            state.currentSessionId = sessionId;
+            renderSessionList();
+            renderCurrentChatMessages();
+            if (window.innerWidth < 1024) toggleSidebar();
+        }
+
+        function deleteSession(sessionId, e) {
+            e.stopPropagation();
+            state.sessions = state.sessions.filter(s => s.id !== sessionId);
+            if (state.sessions.length === 0) createNewSession();
+            else if (state.currentSessionId === sessionId) state.currentSessionId = state.sessions[0].id;
+            saveStateToStorage();
+            renderSessionList();
+            renderCurrentChatMessages();
+            showToast('Session deleted.', 'info');
+        }
+
+        function renderSessionList() {
+            const container = document.getElementById('sessions-list');
+            const searchQuery = document.getElementById('session-search')?.value.toLowerCase() || '';
+            const filtered = state.sessions.filter(s => s.title.toLowerCase().includes(searchQuery));
+
+            container.innerHTML = filtered.map(s => {
+                const isActive = s.id === state.currentSessionId;
+                return `
+                    <div onclick="selectSession('${s.id}')" class="group flex items-center justify-between p-2.5 rounded-xl cursor-pointer text-xs transition ${isActive ? 'bg-indigo-600/20 text-indigo-200 border border-indigo-500/30' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}">
+                        <div class="flex items-center space-x-2.5 truncate">
+                            <i data-lucide="message-square" class="w-3.5 h-3.5 shrink-0 ${isActive ? 'text-indigo-400' : 'text-slate-500'}"></i>
+                            <span class="truncate font-medium">${escapeHtml(s.title)}</span>
+                        </div>
+                        <button onclick="deleteSession('${s.id}', event)" class="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-red-400 transition">
+                            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            lucide.createIcons();
+        }
+
+
+        /* ==========================================================================
+           CHAT & SPEECH MESSAGING SYSTEM
+           ========================================================================== */
+
+        function handleChatKeyDown(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendChatMessage();
+            }
+        }
+
+        async function sendChatMessage() {
+            const inputEl = document.getElementById('chat-input');
+            const text = inputEl.value.trim();
+            if (!text && state.attachedFiles.length === 0) return;
+
+            inputEl.value = '';
+            inputEl.style.height = 'auto';
+
+            const session = getCurrentSession();
+            
+            // Auto update session title based on initial prompt
+            if (session.messages.length === 0 && text) {
+                session.title = text.slice(0, 28) + (text.length > 28 ? '...' : '');
+                renderSessionList();
+            }
+
+            // Construct User Parts
+            const userParts = [];
+            if (text) userParts.push({ text: text });
+
+            // Append File Attachments
+            state.attachedFiles.forEach(f => {
+                userParts.push({
+                    inlineData: {
+                        mimeType: f.type,
+                        data: f.base64
+                    }
+                });
+            });
+
+            // Save user message to session
+            session.messages.push({ role: 'user', parts: userParts });
+            
+            // Clear attachments bar
+            state.attachedFiles = [];
+            renderAttachmentBar();
+            
+            renderCurrentChatMessages();
+            saveStateToStorage();
+
+            // Query Gemini
+            await queryGeminiChat();
+        }
+
+        async function queryGeminiChat() {
+            const session = getCurrentSession();
+            const useGrounding = document.getElementById('grounding-toggle').checked;
+            const messagesContainer = document.getElementById('chat-messages');
+
+            // Render Loading Spinner
+            const loadingId = 'loading-' + Date.now();
+            const loadingHtml = `
+                <div id="${loadingId}" class="flex items-start space-x-3 max-w-3xl">
+                    <div class="w-8 h-8 rounded-xl bg-indigo-600/30 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shrink-0">
+                        <i data-lucide="bot" class="w-4 h-4"></i>
+                    </div>
+                    <div class="glass-panel p-4 rounded-2xl rounded-tl-none border border-slate-800 text-sm text-slate-300 flex items-center space-x-2">
+                        <div class="w-2 h-2 rounded-full bg-indigo-400 animate-bounce"></div>
+                        <div class="w-2 h-2 rounded-full bg-indigo-400 animate-bounce [animation-delay:0.2s]"></div>
+                        <div class="w-2 h-2 rounded-full bg-indigo-400 animate-bounce [animation-delay:0.4s]"></div>
+                        <span class="text-xs text-slate-400 ml-2">Gemini is processing...</span>
+                    </div>
+                </div>
+            `;
+            messagesContainer.insertAdjacentHTML('beforeend', loadingHtml);
+            messagesContainer.scrollTop = messagesContainer.scrollHeight;
+            lucide.createIcons();
+
+            // Payload assembly
+            const payload = {
+                contents: session.messages,
+                systemInstruction: {
+                    parts: [{ text: state.systemInstruction }]
+                },
+                generationConfig: {
+                    temperature: state.temperature,
+                    maxOutputTokens: state.maxTokens
+                }
+            };
+
+            if (useGrounding) payload.tools = [{ "google_search": {} }];
+            if (state.tools.length > 0) {
+                payload.tools = payload.tools || [];
+                payload.tools.push({ functionDeclarations: state.tools });
+            }
+
+            try {
+                const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${state.model}:generateContent?key=${API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                document.getElementById(loadingId)?.remove();
+
+                const candidate = result.candidates?.[0];
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const responseText = candidate.content.parts[0].text;
+                    
+                    // Extract Search Grounding metadata
+                    let sources = [];
+                    const groundingMetadata = candidate.groundingMetadata;
+                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                        sources = groundingMetadata.groundingAttributions
+                            .map(attr => ({ uri: attr.web?.uri, title: attr.web?.title }))
+                            .filter(s => s.uri && s.title);
+                    }
+
+                    // Check if AI generated code that can be sent to Mini-App Sandbox
+                    extractAndPrepareMiniApp(responseText);
+
+                    // Save Assistant turn
+                    session.messages.push({
+                        role: 'model',
+                        parts: [{ text: responseText }],
+                        sources: sources
+                    });
+
+                    saveStateToStorage();
+                    renderCurrentChatMessages();
+                } else {
+                    showToast('No content text returned from API.', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                document.getElementById(loadingId)?.remove();
+                showToast('Failed to reach Gemini API: ' + err.message, 'error');
+            }
+        }
+
+        function renderCurrentChatMessages() {
+            const container = document.getElementById('chat-messages');
+            const session = getCurrentSession();
+
+            if (session.messages.length === 0) {
+                container.innerHTML = `
+                    <div class="max-w-2xl mx-auto glass-panel rounded-2xl p-6 text-center border border-slate-800/80 my-8 shadow-xl space-y-4">
+                        <div class="w-14 h-14 bg-indigo-500/10 text-indigo-400 rounded-2xl flex items-center justify-center mx-auto border border-indigo-500/20">
+                            <i data-lucide="sparkles" class="w-7 h-7"></i>
+                        </div>
+                        <h2 class="text-xl font-bold text-white">How can Gemini Studio help you today?</h2>
+                        <p class="text-slate-400 text-xs max-w-md mx-auto leading-relaxed">
+                            Type a prompt, send voice audio notes, attach documents/photos, or request Gemini to write fully interactive Mini-Apps!
+                        </p>
+                        <div class="flex flex-wrap gap-2 justify-center pt-2">
+                            <button onclick="setPromptAndSend('Build an interactive HTML/JS Calculator app')" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 rounded-xl border border-slate-800 transition">⚡ Build Calculator App</button>
+                            <button onclick="setPromptAndSend('Summarize current news on artificial intelligence')" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 rounded-xl border border-slate-800 transition">🌐 AI News Search</button>
+                            <button onclick="setPromptAndSend('Write a Python script for binary search with comments')" class="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 rounded-xl border border-slate-800 transition">💻 Python Binary Search</button>
+                        </div>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            container.innerHTML = session.messages.map((msg, index) => {
+                const isUser = msg.role === 'user';
+                const textPart = msg.parts?.find(p => p.text)?.text || '';
+                const sources = msg.sources || [];
+
+                let sourcesHtml = '';
+                if (sources.length > 0) {
+                    sourcesHtml = `
+                        <div class="mt-3 pt-2 border-t border-slate-800/80 text-[11px]">
+                            <span class="text-slate-400 font-semibold block mb-1 flex items-center gap-1"><i data-lucide="globe" class="w-3 h-3 text-indigo-400"></i> Grounded Sources:</span>
+                            <div class="flex flex-wrap gap-1.5">
+                                ${sources.map(s => `<a href="${s.uri}" target="_blank" class="px-2 py-0.5 bg-slate-900 hover:bg-slate-800 text-indigo-300 rounded border border-slate-800 truncate max-w-[200px]">${escapeHtml(s.title)}</a>`).join('')}
+                            </div>
+                        </div>
+                    `;
+                }
+
+                // Render Markdown content safely
+                const parsedMarkdown = isUser ? escapeHtml(textPart) : renderMarkdown(textPart);
+
+                return `
+                    <div class="flex items-start space-x-3 max-w-4xl ${isUser ? 'ml-auto flex-row-reverse space-x-reverse' : ''}">
+                        <div class="w-8 h-8 rounded-xl ${isUser ? 'bg-indigo-600 text-white' : 'bg-slate-900 text-indigo-400 border border-slate-800'} flex items-center justify-center shrink-0 text-xs font-bold shadow">
+                            <i data-lucide="${isUser ? 'user' : 'bot'}" class="w-4 h-4"></i>
+                        </div>
+                        <div class="glass-panel p-4 rounded-2xl ${isUser ? 'bg-indigo-600/15 border-indigo-500/30 rounded-tr-none text-slate-100' : 'rounded-tl-none border-slate-800 text-slate-200'} text-sm leading-relaxed shadow-lg max-w-3xl overflow-hidden">
+                            <div class="prose-custom">${parsedMarkdown}</div>
+                            ${sourcesHtml}
+                            ${!isUser ? `
+                                <div class="mt-3 pt-2 border-t border-slate-800/60 flex items-center space-x-3 text-slate-500 text-xs">
+                                    <button onclick="readMessageTTS('${index}')" class="hover:text-indigo-400 flex items-center gap-1 transition">
+                                        <i data-lucide="volume-2" class="w-3.5 h-3.5"></i> Read Out Loud
+                                    </button>
+                                    <button onclick="copyTextToClipboard('${escapeJsString(textPart)}')" class="hover:text-indigo-400 flex items-center gap-1 transition">
+                                        <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copy Text
+                                    </button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            container.scrollTop = container.scrollHeight;
+            lucide.createIcons();
+            document.querySelectorAll('pre code').forEach((block) => hljs.highlightElement(block));
+        }
+
+        function setPromptAndSend(promptText) {
+            document.getElementById('chat-input').value = promptText;
+            sendChatMessage();
+        }
+
+        // Markdown Parsing Engine with Collapsible Codeblocks
+        function renderMarkdown(rawText) {
+            if (!rawText) return '';
+            
+            // Custom Renderer for Marked.js
+            const renderer = new marked.Renderer();
+            renderer.code = function(code, language) {
+                const lang = language || 'plaintext';
+                const blockId = 'code-' + Math.random().toString(36).substring(2, 9);
+                const isHtmlApp = lang === 'html' || code.includes('<!DOCTYPE html>') || code.includes('<html');
+
+                return `
+                    <div class="my-3 rounded-xl border border-slate-800 bg-slate-950 overflow-hidden font-mono text-xs">
+                        <div class="bg-slate-900/90 px-3 py-2 flex items-center justify-between border-b border-slate-800 text-slate-400">
+                            <span class="font-semibold text-indigo-300 uppercase text-[10px]">${lang}</span>
+                            <div class="flex items-center space-x-2">
+                                ${isHtmlApp ? `
+                                    <button onclick="launchMiniAppFromCode('${blockId}')" class="px-2 py-0.5 bg-purple-600 hover:bg-purple-500 text-white rounded text-[10px] font-semibold flex items-center gap-1">
+                                        <i data-lucide="play" class="w-3 h-3"></i> Run Mini-App
+                                    </button>
+                                ` : ''}
+                                <button onclick="toggleCodeBlock('${blockId}')" class="p-1 hover:text-white" title="Toggle Code Visibility">
+                                    <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+                                </button>
+                                <button onclick="copyCodeBlock('${blockId}')" class="p-1 hover:text-white" title="Copy Code">
+                                    <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="${blockId}" class="p-3 overflow-x-auto">
+                            <pre><code class="language-${lang} text-xs">${escapeHtml(code)}</code></pre>
+                        </div>
+                    </div>
+                `;
+            };
+
+            marked.setOptions({ renderer: renderer });
+            return marked.parse(rawText);
+        }
+
+        function toggleCodeBlock(blockId) {
+            const el = document.getElementById(blockId);
+            if (el) el.classList.toggle('hidden');
+        }
+
+        function copyCodeBlock(blockId) {
+            const el = document.getElementById(blockId);
+            if (el) {
+                const text = el.innerText;
+                copyTextToClipboard(text);
+            }
+        }
+
+
+        /* ==========================================================================
+           VOICE SPEECH-TO-TEXT (STT) RECORDING ENGINE
+           ========================================================================== */
+
+        async function toggleAudioRecording() {
+            if (!state.isRecording) startAudioRecording();
+            else stopAudioRecording();
+        }
+
+        async function startAudioRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                state.audioChunks = [];
+                state.mediaRecorder = new MediaRecorder(stream);
+
+                state.mediaRecorder.ondataavailable = event => {
+                    if (event.data.size > 0) state.audioChunks.push(event.data);
+                };
+
+                state.mediaRecorder.onstop = async () => {
+                    const audioBlob = new Blob(state.audioChunks, { type: 'audio/webm' });
+                    const reader = new FileReader();
+                    reader.readAsDataURL(audioBlob);
+                    reader.onloadend = async () => {
+                        const base64Audio = reader.result.split(',')[1];
+                        
+                        // Push directly to attached files
+                        state.attachedFiles.push({
+                            name: 'Voice_Note.webm',
+                            type: 'audio/webm',
+                            base64: base64Audio
+                        });
+                        renderAttachmentBar();
+                        showToast('Voice recording attached. Click send to transcribe & query.', 'success');
+                    };
+                };
+
+                state.mediaRecorder.start();
+                state.isRecording = true;
+
+                document.getElementById('mic-btn').classList.add('bg-red-600', 'text-white', 'pulse-ring');
+                document.getElementById('recording-status').classList.remove('hidden');
+
+            } catch (err) {
+                console.error(err);
+                showToast('Mic permission error: ' + err.message, 'error');
+            }
+        }
+
+        function stopAudioRecording() {
+            if (state.mediaRecorder && state.isRecording) {
+                state.mediaRecorder.stop();
+                state.mediaRecorder.stream.getTracks().forEach(track => track.stop());
+                state.isRecording = false;
+
+                document.getElementById('mic-btn').classList.remove('bg-red-600', 'text-white', 'pulse-ring');
+                document.getElementById('recording-status').classList.add('hidden');
+            }
+        }
+
+
+        /* ==========================================================================
+           FILE ATTACHMENT & MEDIA HANDLING
+           ========================================================================== */
+
+        function handleFileAttachment(e) {
+            const files = Array.from(e.target.files);
+            files.forEach(file => {
+                const reader = new FileReader();
+                reader.onload = function(event) {
+                    const base64 = event.target.result.split(',')[1];
+                    const item = {
+                        id: 'file-' + Date.now(),
+                        name: file.name,
+                        type: file.type || 'application/octet-stream',
+                        base64: base64,
+                        timestamp: new Date().toLocaleTimeString()
+                    };
+                    state.attachedFiles.push(item);
+                    
+                    // Add to global file library
+                    state.library.unshift(item);
+                    saveStateToStorage();
+                    renderLibraryItems();
+                    renderAttachmentBar();
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        function renderAttachmentBar() {
+            const bar = document.getElementById('attachment-bar');
+            if (state.attachedFiles.length === 0) {
+                bar.classList.add('hidden');
+                return;
+            }
+            bar.classList.remove('hidden');
+            bar.innerHTML = state.attachedFiles.map((f, i) => `
+                <div class="flex items-center space-x-1.5 px-2.5 py-1 bg-slate-800 border border-slate-700 rounded-xl text-xs text-indigo-300 shrink-0">
+                    <i data-lucide="file" class="w-3.5 h-3.5"></i>
+                    <span class="truncate max-w-[120px]">${escapeHtml(f.name)}</span>
+                    <button onclick="removeAttachment(${i})" class="text-slate-400 hover:text-red-400 ml-1">
+                        <i data-lucide="x" class="w-3 h-3"></i>
+                    </button>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function removeAttachment(index) {
+            state.attachedFiles.splice(index, 1);
+            renderAttachmentBar();
+        }
+
+
+        /* ==========================================================================
+           MINI-APP SANDBOX ENGINE & LIVE PREVIEW
+           ========================================================================== */
+
+        function runCustomMiniApp() {
+            const code = document.getElementById('app-code-editor').value;
+            const iframe = document.getElementById('app-sandbox-iframe');
+            iframe.srcdoc = code;
+            showToast('Loaded app into Live Sandbox!', 'success');
+        }
+
+        function launchMiniAppFromCode(blockId) {
+            const codeEl = document.getElementById(blockId);
+            if (!codeEl) return;
+            const code = codeEl.innerText;
+            
+            switchTab('apps');
+            document.getElementById('app-code-editor').value = code;
+            runCustomMiniApp();
+        }
+
+        function extractAndPrepareMiniApp(responseText) {
+            if (responseText.includes('<!DOCTYPE html>') || responseText.includes('<html')) {
+                const match = responseText.match(/```html([\s\S]*?)```/);
+                if (match && match[1]) {
+                    document.getElementById('app-code-editor').value = match[1].trim();
+                }
+            }
+        }
+
+        function askAIToBuildApp() {
+            switchTab('chat');
+            setPromptAndSend('Build a single-file interactive HTML/CSS/JS Mini-App for a task tracker with charts.');
+        }
+
+        function openSandboxInNewTab() {
+            const code = document.getElementById('app-code-editor').value;
+            const win = window.open();
+            win.document.write(code);
+            win.document.close();
+        }
+
+        function loadAppTemplate(type) {
+            const editor = document.getElementById('app-code-editor');
+            if (type === 'calculator') {
+                editor.value = `<!DOCTYPE html>
+<html>
+<head>
+    <script src="https://cdn.tailwindcss.com"><\/script>
+</head>
+<body class="bg-slate-900 text-white flex items-center justify-center min-h-screen p-4">
+    <div class="bg-slate-800 p-6 rounded-2xl border border-slate-700 w-full max-w-xs space-y-4">
+        <input id="res" readonly class="w-full bg-slate-900 p-3 text-right text-2xl font-mono rounded-xl border border-slate-700">
+        <div class="grid grid-cols-4 gap-2 text-sm font-bold">
+            <button onclick="c('')" class="p-3 bg-red-600 rounded-xl">C</button>
+            <button onclick="a('/')" class="p-3 bg-indigo-600 rounded-xl">/</button>
+            <button onclick="a('*')" class="p-3 bg-indigo-600 rounded-xl">*</button>
+            <button onclick="a('-')" class="p-3 bg-indigo-600 rounded-xl">-</button>
+            <button onclick="a('7')" class="p-3 bg-slate-700 rounded-xl">7</button>
+            <button onclick="a('8')" class="p-3 bg-slate-700 rounded-xl">8</button>
+            <button onclick="a('9')" class="p-3 bg-slate-700 rounded-xl">9</button>
+            <button onclick="a('+')" class="p-3 bg-indigo-600 rounded-xl">+</button>
+            <button onclick="a('4')" class="p-3 bg-slate-700 rounded-xl">4</button>
+            <button onclick="a('5')" class="p-3 bg-slate-700 rounded-xl">5</button>
+            <button onclick="a('6')" class="p-3 bg-slate-700 rounded-xl">6</button>
+            <button onclick="e()" class="p-3 bg-emerald-600 rounded-xl row-span-2">=</button>
+            <button onclick="a('1')" class="p-3 bg-slate-700 rounded-xl">1</button>
+            <button onclick="a('2')" class="p-3 bg-slate-700 rounded-xl">2</button>
+            <button onclick="a('3')" class="p-3 bg-slate-700 rounded-xl">3</button>
+            <button onclick="a('0')" class="p-3 bg-slate-700 rounded-xl col-span-2">0</button>
+            <button onclick="a('.')" class="p-3 bg-slate-700 rounded-xl">.</button>
+        </div>
+    </div>
+    <script>
+        const r = document.getElementById('res');
+        function a(v) { r.value += v; }
+        function c() { r.value = ''; }
+        function e() { try { r.value = eval(r.value); } catch { r.value = 'Error'; } }
+    <\/script>
+</body>
+</html>`;
+            } else if (type === 'paint') {
+                editor.value = `<!DOCTYPE html>
+<html>
+<head>
+    <script src="https://cdn.tailwindcss.com"><\/script>
+</head>
+<body class="bg-slate-900 text-white p-4 flex flex-col items-center">
+    <div class="mb-4 flex gap-2">
+        <input type="color" id="col" value="#6366f1" class="w-10 h-10 rounded cursor-pointer">
+        <button onclick="ctx.clearRect(0,0,c.width,c.height)" class="px-3 py-1 bg-red-600 rounded-lg text-xs font-semibold">Clear</button>
+    </div>
+    <canvas id="c" width="400" height="300" class="bg-white rounded-xl cursor-crosshair"></canvas>
+    <script>
+        const c = document.getElementById('c'), ctx = c.getContext('2d');
+        let d = false;
+        c.onmousedown = () => d = true;
+        c.onmouseup = () => { d = false; ctx.beginPath(); };
+        c.onmousemove = (e) => {
+            if(!d) return;
+            const r = c.getBoundingClientRect();
+            ctx.lineWidth = 4; ctx.lineCap = 'round';
+            ctx.strokeStyle = document.getElementById('col').value;
+            ctx.lineTo(e.clientX - r.left, e.clientY - r.top);
+            ctx.stroke(); ctx.beginPath();
+            ctx.moveTo(e.clientX - r.left, e.clientY - r.top);
+        }
+    <\/script>
+</body>
+</html>`;
+            } else if (type === 'tasks') {
+                editor.value = `<!DOCTYPE html>
+<html>
+<head>
+    <script src="https://cdn.tailwindcss.com"><\/script>
+</head>
+<body class="bg-slate-950 text-white p-6">
+    <div class="max-w-md mx-auto space-y-4">
+        <h2 class="text-xl font-bold text-indigo-400">Task Tracker</h2>
+        <div class="flex gap-2">
+            <input id="inp" type="text" placeholder="Add new task..." class="flex-1 bg-slate-900 border border-slate-800 p-2 rounded-xl text-sm">
+            <button onclick="add()" class="px-4 py-2 bg-indigo-600 rounded-xl text-sm font-bold">+</button>
+        </div>
+        <ul id="list" class="space-y-2"></ul>
+    </div>
+    <script>
+        function add() {
+            const i = document.getElementById('inp');
+            if(!i.value) return;
+            const li = document.createElement('li');
+            li.className = 'p-3 bg-slate-900 border border-slate-800 rounded-xl text-sm flex justify-between items-center';
+            li.innerHTML = \`<span>\${i.value}</span><button onclick="this.parentElement.remove()" class="text-red-400">✕</button>\`;
+            document.getElementById('list').appendChild(li);
+            i.value = '';
+        }
+    <\/script>
+</body>
+</html>`;
+            }
+            runCustomMiniApp();
+        }
+
+
+        /* ==========================================================================
+           TEXT TO SPEECH (TTS) LOGIC
+           ========================================================================== */
+
+        function setTtsPreset(preset) {
+            const exprInput = document.getElementById('tts-expression');
+            if (preset === 'cheerful') exprInput.value = 'Say cheerfully with an energetic tone:';
+            if (preset === 'whisper') exprInput.value = 'Say in a soft whisper tone:';
+            if (preset === 'news') exprInput.value = 'Say in a professional news anchor voice:';
+        }
+
+        function readMessageTTS(msgIndex) {
+            const session = getCurrentSession();
+            const msg = session.messages[msgIndex];
+            const text = msg?.parts?.find(p => p.text)?.text;
+            if (text) {
+                switchTab('tts');
+                document.getElementById('tts-text').value = text;
+                generateTTS();
+            }
+        }
+
+        async function generateTTS() {
+            const text = document.getElementById('tts-text').value.trim();
+            const voice = document.getElementById('tts-voice').value;
+            const expression = document.getElementById('tts-expression').value.trim();
+
+            if (!text) {
+                showToast('Please enter text for TTS.', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('tts-generate-btn');
+            btn.disabled = true;
+            btn.innerHTML = `<span class="animate-spin">⏳</span> Synthesizing...`;
+
+            const fullPrompt = expression ? `${expression} ${text}` : text;
+
+            const payload = {
+                contents: [{ parts: [{ text: fullPrompt }] }],
+                generationConfig: {
+                    responseModalities: ["AUDIO"],
+                    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
+                }
+            };
+
+            try {
+                const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const part = result?.candidates?.[0]?.content?.parts?.[0];
+                const audioData = part?.inlineData?.data;
+
+                if (audioData) {
+                    const pcm16 = new Int16Array(base64ToArrayBuffer(audioData));
+                    const wavBlob = pcmToWav(pcm16, 24000);
+                    const audioUrl = URL.createObjectURL(wavBlob);
+
+                    const audioElement = document.getElementById('tts-audio-element');
+                    audioElement.src = audioUrl;
+                    audioElement.play();
+
+                    document.getElementById('tts-download-btn').href = audioUrl;
+                    document.getElementById('tts-audio-card').classList.remove('hidden');
+
+                    // Add generated audio to library
+                    state.library.unshift({
+                        id: 'audio-' + Date.now(),
+                        name: 'Generated_Speech_' + voice + '.wav',
+                        type: 'audio/wav',
+                        url: audioUrl,
+                        timestamp: new Date().toLocaleTimeString()
+                    });
+                    saveStateToStorage();
+                    renderLibraryItems();
+
+                    showToast('TTS synthesized successfully!', 'success');
+                } else {
+                    showToast('No audio payload returned from TTS API.', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('TTS Error: ' + err.message, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="play-circle" class="w-4 h-4"></i><span>Generate Speech</span>`;
+                lucide.createIcons();
+            }
+        }
+
+
+        /* ==========================================================================
+           IMAGE GENERATION & EDITING LOGIC
+           ========================================================================== */
+
+        function setImageMode(mode) {
+            state.currentImageMode = mode;
+            const genBtn = document.getElementById('img-mode-gen');
+            const editBtn = document.getElementById('img-mode-edit');
+            const uploadBox = document.getElementById('img-upload-container');
+            const arContainer = document.getElementById('aspect-ratio-container');
+
+            if (mode === 'generate') {
+                genBtn.className = "px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-600 text-white shadow";
+                editBtn.className = "px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white";
+                uploadBox.classList.add('hidden');
+                arContainer.classList.remove('hidden');
+            } else {
+                editBtn.className = "px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-600 text-white shadow";
+                genBtn.className = "px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-white";
+                uploadBox.classList.remove('hidden');
+                arContainer.classList.add('hidden');
+            }
+        }
+
+        function setAspectRatio(ar) {
+            state.selectedAspectRatio = ar;
+            document.querySelectorAll('.ar-btn').forEach(btn => {
+                btn.className = "ar-btn p-2 text-xs bg-slate-900 border border-slate-800 text-slate-400 rounded-xl font-medium text-center hover:border-slate-700";
+            });
+            event.target.className = "ar-btn p-2 text-xs bg-purple-900/40 border border-purple-500 text-purple-200 rounded-xl font-medium text-center";
+        }
+
+        function previewSourceImage(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                state.uploadedBase64Image = event.target.result.split(',')[1];
+                const previewImg = document.getElementById('upload-preview-img');
+                previewImg.src = event.target.result;
+                previewImg.classList.remove('hidden');
+                document.getElementById('upload-placeholder').classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function useGeneratedAsSource() {
+            if (!state.lastGeneratedBase64Image) return;
+            state.uploadedBase64Image = state.lastGeneratedBase64Image;
+            setImageMode('edit');
+            const previewImg = document.getElementById('upload-preview-img');
+            previewImg.src = `data:image/png;base64,${state.uploadedBase64Image}`;
+            previewImg.classList.remove('hidden');
+            document.getElementById('upload-placeholder').classList.add('hidden');
+            showToast('Loaded image into editor!', 'info');
+        }
+
+        async function processImageAction() {
+            const promptText = document.getElementById('image-prompt').value.trim();
+            if (!promptText) {
+                showToast('Enter an image prompt instruction.', 'error');
+                return;
+            }
+
+            const loader = document.getElementById('image-loader');
+            const placeholder = document.getElementById('image-placeholder');
+            const resultContainer = document.getElementById('image-result-container');
+            const useGrounding = document.getElementById('img-grounding-toggle').checked;
+
+            loader.classList.remove('hidden');
+
+            let payloadParts = [{ text: promptText }];
+            if (state.currentImageMode === 'edit') {
+                if (!state.uploadedBase64Image) {
+                    showToast('Upload a source image to edit.', 'error');
+                    loader.classList.add('hidden');
+                    return;
+                }
+                payloadParts.push({ inlineData: { mimeType: "image/png", data: state.uploadedBase64Image } });
+            }
+
+            const payload = {
+                contents: [{ role: 'user', parts: payloadParts }],
+                generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+            };
+
+            if (state.currentImageMode === 'generate') {
+                payload.generationConfig.imageConfig = { aspectRatio: state.selectedAspectRatio };
+            }
+
+            if (useGrounding) payload.tools = [{ "google_search": {} }];
+
+            try {
+                const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${API_KEY}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+                const imagePart = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+
+                if (imagePart && imagePart.inlineData?.data) {
+                    state.lastGeneratedBase64Image = imagePart.inlineData.data;
+                    const fullUrl = `data:${imagePart.inlineData.mimeType || 'image/png'};base64,${imagePart.inlineData.data}`;
+
+                    document.getElementById('generated-image').src = fullUrl;
+                    document.getElementById('image-download-link').href = fullUrl;
+
+                    placeholder.classList.add('hidden');
+                    resultContainer.classList.remove('hidden');
+
+                    // Add to File Library
+                    state.library.unshift({
+                        id: 'img-' + Date.now(),
+                        name: 'Artwork_' + Date.now() + '.png',
+                        type: 'image/png',
+                        url: fullUrl,
+                        timestamp: new Date().toLocaleTimeString()
+                    });
+                    saveStateToStorage();
+                    renderLibraryItems();
+
+                    showToast('Image rendered successfully!', 'success');
+                } else {
+                    showToast('No image data returned.', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Image Error: ' + err.message, 'error');
+            } finally {
+                loader.classList.add('hidden');
+            }
+        }
+
+
+        /* ==========================================================================
+           FILE & ASSET LIBRARY MANAGEMENT
+           ========================================================================== */
+
+        function renderLibraryItems() {
+            const container = document.getElementById('library-grid');
+            if (!container) return;
+
+            if (state.library.length === 0) {
+                container.innerHTML = `
+                    <div class="col-span-full py-12 text-center text-slate-500 space-y-2">
+                        <i data-lucide="folder-open" class="w-10 h-10 mx-auto"></i>
+                        <p class="text-xs">No media or assets saved in library yet.</p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            container.innerHTML = state.library.map((item, index) => `
+                <div class="glass-panel p-3 rounded-2xl border border-slate-800 flex flex-col justify-between space-y-2 relative group">
+                    <div class="h-28 bg-slate-900 rounded-xl flex items-center justify-center overflow-hidden">
+                        ${item.type.startsWith('image/') ? `<img src="${item.url || 'data:'+item.type+';base64,'+item.base64}" class="w-full h-full object-cover rounded-xl">` :
+                          item.type.startsWith('audio/') ? `<i data-lucide="music" class="w-8 h-8 text-indigo-400"></i>` :
+                          `<i data-lucide="file-text" class="w-8 h-8 text-slate-400"></i>`}
+                    </div>
+                    <div>
+                        <p class="text-xs font-semibold text-slate-200 truncate">${escapeHtml(item.name)}</p>
+                        <p class="text-[10px] text-slate-500">${item.timestamp}</p>
+                    </div>
+                    <button onclick="deleteLibraryItem(${index})" class="absolute top-2 right-2 p-1 bg-slate-950/80 hover:bg-red-600 text-slate-400 hover:text-white rounded-lg opacity-0 group-hover:opacity-100 transition">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function deleteLibraryItem(index) {
+            state.library.splice(index, 1);
+            saveStateToStorage();
+            renderLibraryItems();
+            showToast('Asset removed from library.', 'info');
+        }
+
+        function clearLibrary() {
+            state.library = [];
+            saveStateToStorage();
+            renderLibraryItems();
+            showToast('Library cleared.', 'info');
+        }
+
+
+        /* ==========================================================================
+           CUSTOMIZER & TOOLS MODALS
+           ========================================================================== */
+
+        function openCustomizer() {
+            document.getElementById('setting-system-instructions').value = state.systemInstruction;
+            document.getElementById('setting-temp').value = state.temperature;
+            document.getElementById('val-temp').textContent = state.temperature;
+            document.getElementById('setting-tokens').value = state.maxTokens;
+            document.getElementById('val-tokens').textContent = state.maxTokens;
+            document.getElementById('modal-customizer').classList.remove('hidden');
+        }
+
+        function closeCustomizer() {
+            state.systemInstruction = document.getElementById('setting-system-instructions').value;
+            state.temperature = parseFloat(document.getElementById('setting-temp').value);
+            state.maxTokens = parseInt(document.getElementById('setting-tokens').value, 10);
+            saveStateToStorage();
+            document.getElementById('modal-customizer').classList.add('hidden');
+            showToast('Customizer preferences saved.', 'success');
+        }
+
+        function updateModelSelection(val) {
+            state.model = val;
+            document.getElementById('current-model-tag').textContent = val;
+        }
+
+        function openToolsModal() {
+            document.getElementById('tools-json-input').value = JSON.stringify(state.tools, null, 2);
+            document.getElementById('modal-tools').classList.remove('hidden');
+        }
+
+        function closeToolsModal() {
+            document.getElementById('modal-tools').classList.add('hidden');
+        }
+
+        function saveToolsConfig() {
+            try {
+                const parsed = JSON.parse(document.getElementById('tools-json-input').value);
+                state.tools = Array.isArray(parsed) ? parsed : [];
+                saveStateToStorage();
+                closeToolsModal();
+                showToast('Dynamic Function declarations saved!', 'success');
+            } catch (err) {
+                showToast('Invalid JSON schema format.', 'error');
+            }
+        }
+
+        function generateSampleTool() {
+            document.getElementById('tools-json-input').value = JSON.stringify([
+                {
+                    "name": "lookupStockPrice",
+                    "description": "Fetch real-time stock ticker prices",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": { "ticker": { "type": "STRING" } },
+                        "required": ["ticker"]
+                    }
+                }
+            ], null, 2);
+        }
+
+
+        /* ==========================================================================
+           PERSISTENCE & EXPORT / IMPORT ENGINE
+           ========================================================================== */
+
+        function saveStateToStorage() {
+            try {
+                localStorage.setItem('gemini_studio_sessions', JSON.stringify(state.sessions));
+                localStorage.setItem('gemini_studio_config', JSON.stringify({
+                    model: state.model,
+                    temperature: state.temperature,
+                    maxTokens: state.maxTokens,
+                    systemInstruction: state.systemInstruction,
+                    tools: state.tools
+                }));
+            } catch (e) {
+                console.warn('LocalStorage limit reached', e);
+            }
+        }
+
+        function loadStateFromStorage() {
+            try {
+                const savedSessions = localStorage.getItem('gemini_studio_sessions');
+                if (savedSessions) state.sessions = JSON.parse(savedSessions);
+
+                const savedConfig = localStorage.getItem('gemini_studio_config');
+                if (savedConfig) {
+                    const cfg = JSON.parse(savedConfig);
+                    state.model = cfg.model || state.model;
+                    state.temperature = cfg.temperature || state.temperature;
+                    state.maxTokens = cfg.maxTokens || state.maxTokens;
+                    state.systemInstruction = cfg.systemInstruction || state.systemInstruction;
+                    state.tools = cfg.tools || [];
+                }
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        function exportChatSessions() {
+            const blob = new Blob([JSON.stringify(state.sessions, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Gemini_Studio_Backup_${Date.now()}.json`;
+            a.click();
+            showToast('Chat sessions backup exported!', 'success');
+        }
+
+        function importChatSessions(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const imported = JSON.parse(event.target.result);
+                    if (Array.isArray(imported)) {
+                        state.sessions = imported.concat(state.sessions);
+                        state.currentSessionId = state.sessions[0].id;
+                        saveStateToStorage();
+                        renderSessionList();
+                        renderCurrentChatMessages();
+                        showToast('Sessions imported successfully!', 'success');
+                    }
+                } catch {
+                    showToast('Failed to parse backup JSON file.', 'error');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function clearAllSessions() {
+            if (confirm('Are you sure you want to clear all chat histories?')) {
+                state.sessions = [];
+                createNewSession();
+                showToast('All chat history cleared.', 'info');
+            }
+        }
+
+
+        /* ==========================================================================
+           UTILITY FUNCTIONS (PCM-to-WAV, Exponential Retry, Toast, Helpers)
+           ========================================================================== */
+
+        async function fetchWithRetry(url, options, maxRetries = 3) {
+            let delay = 1000;
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.status === 429) {
+                        await new Promise(res => setTimeout(res, delay));
+                        delay *= 2;
+                        continue;
+                    }
+                    return response;
+                } catch (err) {
+                    if (i === maxRetries - 1) throw err;
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                }
+            }
+            return fetch(url, options);
+        }
+
+        function base64ToArrayBuffer(base64) {
+            const binaryString = atob(base64);
+            const bytes = new Uint8Array(binaryString.length);
+            for (let i = 0; i < binaryString.length; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        function pcmToWav(pcm16Array, sampleRate) {
+            const buffer = new ArrayBuffer(44 + pcm16Array.length * 2);
+            const view = new DataView(buffer);
+
+            writeString(view, 0, 'RIFF');
+            view.setUint32(4, 36 + pcm16Array.length * 2, true);
+            writeString(view, 8, 'WAVE');
+            writeString(view, 12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeString(view, 36, 'data');
+            view.setUint32(40, pcm16Array.length * 2, true);
+
+            let offset = 44;
+            for (let i = 0; i < pcm16Array.length; i++, offset += 2) {
+                view.setInt16(offset, pcm16Array[i], true);
+            }
+            return new Blob([buffer], { type: 'audio/wav' });
+        }
+
+        function writeString(view, offset, string) {
+            for (let i = 0; i < string.length; i++) {
+                view.setUint8(offset + i, string.charCodeAt(i));
+            }
+        }
+
+        function copyTextToClipboard(text) {
+            const textArea = document.createElement("textarea");
+            textArea.value = text;
+            document.body.appendChild(textArea);
+            textArea.select();
+            document.execCommand('copy');
+            document.body.removeChild(textArea);
+            showToast('Copied to clipboard!', 'info');
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function escapeJsString(str) {
+            if (!str) return '';
+            return str.replace(/'/g, "\\'").replace(/\n/g, ' ');
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+
+            const bgClass = type === 'error' ? 'bg-red-950/90 border-red-500/50 text-red-200' :
+                            type === 'success' ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200' :
+                            'bg-slate-900/90 border-slate-700 text-slate-200';
+
+            const iconName = type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle-2' : 'info';
+
+            toast.className = `glass-panel px-4 py-3 rounded-xl border text-xs shadow-2xl flex items-center space-x-2.5 transition-all duration-300 transform translate-y-2 opacity-0 pointer-events-auto ${bgClass}`;
+            toast.innerHTML = `<i data-lucide="${iconName}" class="w-4 h-4 shrink-0"></i><span>${escapeHtml(message)}</span>`;
+
+            container.appendChild(toast);
+            lucide.createIcons();
+
+            setTimeout(() => toast.classList.remove('translate-y-2', 'opacity-0'), 10);
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+    </script>
+</body>
+</html>

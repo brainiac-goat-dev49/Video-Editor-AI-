@@ -1,0 +1,509 @@
+package com.example.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class PersistedStudioState(
+    val projects: List<VideoProject> = emptyList(),
+    val folders: List<String> = listOf("General"),
+    val filterFolder: String = "",
+    val sortMode: ProjectSort = ProjectSort.RECENT,
+    val isLightTheme: Boolean = false,
+    val globalAiConfig: GlobalAiConfig = GlobalAiConfig(),
+)
+
+/**
+ * 100% local on-device storage mirroring index.html localStorage ("aiveditor.theme" and "DB").
+ */
+class StudioStorage(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(): PersistedStudioState {
+        val isLight = prefs.getString(KEY_THEME, "dark") == "light"
+        val raw = prefs.getString(KEY_DB, null) ?: return PersistedStudioState(isLightTheme = isLight)
+        return try {
+            val root = JSONObject(raw)
+            val foldersArr = root.optJSONArray("folders")
+            val folders = buildList {
+                if (foldersArr != null) {
+                    for (i in 0 until foldersArr.length()) {
+                        val f = foldersArr.optString(i).trim()
+                        if (f.isNotEmpty() && f !in this) add(f)
+                    }
+                }
+            }.ifEmpty { listOf("General") }
+
+            val projectsArr = root.optJSONArray("projects")
+            val projects = buildList {
+                if (projectsArr != null) {
+                    for (i in 0 until projectsArr.length()) {
+                        val obj = projectsArr.optJSONObject(i) ?: continue
+                        val clipsArr = obj.optJSONArray("clips")
+                        val clips = buildList {
+                            if (clipsArr != null) {
+                                for (j in 0 until clipsArr.length()) {
+                                    val c = clipsArr.optJSONObject(j) ?: continue
+                                    val type = runCatching {
+                                        TrackType.valueOf(c.optString("trackType", "VIDEO"))
+                                    }.getOrDefault(TrackType.VIDEO)
+                                    add(
+                                        TimelineClip(
+                                            id = c.optString("id", "c_$j"),
+                                            trackType = type,
+                                            trackId = c.optString("trackId", type.laneId),
+                                            name = c.optString("name", "Clip"),
+                                            startTimeMs = c.optLong("startTimeMs", 0L),
+                                            durationMs = c.optLong("durationMs", 4000L),
+                                            colorHex = c.optString("colorHex", "#3b82f6"),
+                                            gradientEndHex = c.optString("gradientEndHex", "").ifBlank { null },
+                                            volume = c.optDouble("volume", 1.0).toFloat(),
+                                            speed = c.optDouble("speed", 1.0).toFloat(),
+                                            pitch = c.optBoolean("pitch", false),
+                                            opacity = c.optDouble("opacity", 1.0).toFloat(),
+                                            fadeIn = c.optDouble("fadeIn", 0.0).toFloat(),
+                                            fadeOut = c.optDouble("fadeOut", 0.0).toFloat(),
+                                            visible = c.optBoolean("visible", true),
+                                            x = c.optDouble("x", 50.0).toFloat(),
+                                            y = c.optDouble("y", 50.0).toFloat(),
+                                            scale = c.optDouble("scale", 100.0).toFloat(),
+                                            rotation = c.optDouble("rotation", 0.0).toFloat(),
+                                            flipH = c.optBoolean("flipH", false),
+                                            flipV = c.optBoolean("flipV", false),
+                                            cropL = c.optDouble("cropL", 0.0).toFloat(),
+                                            cropT = c.optDouble("cropT", 0.0).toFloat(),
+                                            cropR = c.optDouble("cropR", 0.0).toFloat(),
+                                            cropB = c.optDouble("cropB", 0.0).toFloat(),
+                                            cropAspect = c.optString("cropAspect", "custom"),
+                                            fx = c.optString("fx", "none"),
+                                            fxSpeed = c.optDouble("fxSpeed", 1.0).toFloat(),
+                                            fxRange = c.optDouble("fxRange", 100.0).toFloat(),
+                                            brightness = c.optInt("brightness", 100),
+                                            contrast = c.optInt("contrast", 100),
+                                            saturate = c.optInt("saturate", 100),
+                                            brilliance = c.optInt("brilliance", 0),
+                                            sharpen = c.optInt("sharpen", 0),
+                                            clarity = c.optInt("clarity", 0),
+                                            graphs = c.optInt("graphs", 0),
+                                            highlights = c.optInt("highlights", 0),
+                                            shadows = c.optInt("shadows", 0),
+                                            whites = c.optInt("whites", 0),
+                                            blacks = c.optInt("blacks", 0),
+                                            temp = c.optInt("temp", 0),
+                                            hueAdj = c.optInt("hueAdj", 0),
+                                            fadeAdj = c.optInt("fadeAdj", 0),
+                                            vignette = c.optInt("vignette", 0),
+                                            grainAdj = c.optInt("grainAdj", 0),
+                                            hslH = c.optInt("hslH", 0),
+                                            hslS = c.optInt("hslS", 0),
+                                            hslL = c.optInt("hslL", 0),
+                                            textColor = c.optString("textColor", "#ffffff"),
+                                            textBg = c.optString("textBg", ""),
+                                            textAlign = c.optString("textAlign", "center"),
+                                            fontSize = c.optInt("fontSize", 28),
+                                            animation = c.optString("animation", "none"),
+                                            maskShape = c.optString("maskShape", "none"),
+                                            qualityPreset = c.optString("qualityPreset", "Full HD (1080p)"),
+                                            reversed = c.optBoolean("reversed", false),
+                                            frozen = c.optBoolean("frozen", false),
+                                            linkedGroupId = c.optString("linkedGroupId", "").ifBlank { null },
+                                            filterName = c.optString("filterName", "Normal"),
+                                            mediaUri = c.optString("mediaUri", "").ifBlank { null },
+                                            textContent = c.optString("textContent", "").ifBlank { null },
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        val msgsArr = obj.optJSONArray("messages")
+                        val messages = buildList {
+                            if (msgsArr != null) {
+                                for (j in 0 until msgsArr.length()) {
+                                    val m = msgsArr.optJSONObject(j) ?: continue
+                                    val role = if (m.optString("role") == "user") ChatRole.USER else ChatRole.AI
+                                    val srcArr = m.optJSONArray("sources")
+                                    val sources = buildList {
+                                        if (srcArr != null) {
+                                            for (k in 0 until srcArr.length()) {
+                                                val s = srcArr.optJSONObject(k) ?: continue
+                                                val u = s.optString("url")
+                                                if (u.isNotBlank()) {
+                                                    add(GroundingSource(s.optString("title", u), u))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    add(
+                                        ChatMessage(
+                                            id = m.optString("id", "m_$j"),
+                                            role = role,
+                                            text = m.optString("text", ""),
+                                            timestamp = m.optLong("timestamp", System.currentTimeMillis()),
+                                            seconds = m.optDouble("seconds", 0.0).toFloat(),
+                                            error = m.optBoolean("error", false),
+                                            sources = sources,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        val scriptsArr = obj.optJSONArray("scripts")
+                        val scripts = buildList {
+                            if (scriptsArr != null) {
+                                for (j in 0 until scriptsArr.length()) {
+                                    val sc = scriptsArr.optJSONObject(j) ?: continue
+                                    add(
+                                        ScriptNote(
+                                            id = sc.optString("id", "s_$j"),
+                                            title = sc.optString("title", "Untitled note"),
+                                            kind = sc.optString("kind", "script"),
+                                            body = sc.optString("body", ""),
+                                            updatedAt = sc.optLong("updatedAt", System.currentTimeMillis()),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        val aiOvObj = obj.optJSONObject("aiOverride")
+                        val aiOverride = if (aiOvObj != null) {
+                            ProjectAiOverride(
+                                model = aiOvObj.optString("model", "").ifBlank { null },
+                                imageModel = aiOvObj.optString("imageModel", "").ifBlank { null },
+                                ttsModel = aiOvObj.optString("ttsModel", "").ifBlank { null },
+                                voice = aiOvObj.optString("voice", "").ifBlank { null },
+                                maxTokens = if (aiOvObj.has("maxTokens")) aiOvObj.optInt("maxTokens").coerceIn(128, 8192) else null,
+                                temperature = if (aiOvObj.has("temperature")) aiOvObj.optDouble("temperature").toFloat().coerceIn(0f, 1.5f) else null,
+                                confirmManual = if (aiOvObj.has("confirmManual")) aiOvObj.optBoolean("confirmManual") else null,
+                                systemInstruction = aiOvObj.optString("systemInstruction", "").ifBlank { null },
+                                apiKey = aiOvObj.optString("apiKey", "").ifBlank { null },
+                            )
+                        } else {
+                            null
+                        }
+
+                        val extraVtArr = obj.optJSONArray("extraVideoTracks")
+                        val extraVideoTracks = buildList {
+                            if (extraVtArr != null) {
+                                for (j in 0 until extraVtArr.length()) {
+                                    val tid = extraVtArr.optString(j).trim()
+                                    if (tid.isNotEmpty() && tid !in this) add(tid)
+                                }
+                            }
+                        }
+                        val laneMetaObj = obj.optJSONObject("laneMeta")
+                        val laneMeta = buildMap {
+                            if (laneMetaObj != null) {
+                                val keys = laneMetaObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val lm = laneMetaObj.optJSONObject(k) ?: continue
+                                    put(
+                                        k,
+                                        LaneMeta(
+                                            label = lm.optString("label", ""),
+                                            locked = lm.optBoolean("locked", false),
+                                            muted = lm.optBoolean("muted", false),
+                                            hidden = lm.optBoolean("hidden", false),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        val mediaLibArr = obj.optJSONArray("mediaLibrary")
+                        val mediaLibrary = buildList {
+                            if (mediaLibArr != null) {
+                                for (j in 0 until mediaLibArr.length()) {
+                                    val mm = mediaLibArr.optJSONObject(j) ?: continue
+                                    add(
+                                        ProjectMediaItem(
+                                            id = mm.optString("id", "med_$j"),
+                                            name = mm.optString("name", "Media"),
+                                            kind = mm.optString("kind", "image"),
+                                            uri = mm.optString("uri", "").ifBlank { null },
+                                            gradientStartHex = mm.optString("gradientStartHex", "").ifBlank { null },
+                                            gradientEndHex = mm.optString("gradientEndHex", "").ifBlank { null },
+                                            durationMs = mm.optLong("durationMs", 4000L),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        add(
+                            VideoProject(
+                                id = obj.optString("id", "p_$i"),
+                                title = obj.optString("title", "Untitled"),
+                                folder = obj.optString("folder", "General").ifBlank { "General" },
+                                durationMs = obj.optLong("durationMs", 0L),
+                                aspectRatio = obj.optString("aspectRatio", "16:9"),
+                                mediaCount = obj.optInt("mediaCount", clips.size),
+                                messageCount = messages.size.takeIf { it > 0 } ?: obj.optInt("messageCount", 0),
+                                trashed = obj.optBoolean("trashed", false),
+                                webSearch = obj.optBoolean("webSearch", false),
+                                clips = clips,
+                                extraVideoTracks = extraVideoTracks,
+                                laneMeta = laneMeta,
+                                mediaLibrary = mediaLibrary,
+                                messages = messages,
+                                scripts = scripts,
+                                aiOverride = aiOverride,
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                            ),
+                        )
+                    }
+                }
+            }
+
+            val sortKey = root.optString("sort", ProjectSort.RECENT.key)
+            val sort = ProjectSort.entries.firstOrNull { it.key == sortKey } ?: ProjectSort.RECENT
+            val filter = root.optString("filter", "")
+            val gObj = root.optJSONObject("global")
+            val global = if (gObj != null) {
+                val rawModel = gObj.optString("model", "default")
+                val validModel = if (TEXT_MODELS.any { it.id == rawModel }) rawModel else "default"
+                val rawImageModel = gObj.optString("imageModel", "default")
+                val validImageModel = if (IMAGE_MODEL_OPTIONS.any { it.first == rawImageModel }) rawImageModel else "default"
+                val rawTtsModel = gObj.optString("ttsModel", "default")
+                val validTtsModel = if (TTS_MODEL_OPTIONS.any { it.first == rawTtsModel }) rawTtsModel else "default"
+                val rawVoice = gObj.optString("voice", "default")
+                val validVoice = if (VOICE_PERSONA_OPTIONS.any { it.first == rawVoice }) rawVoice else "default"
+                GlobalAiConfig(
+                    model = validModel,
+                    imageModel = validImageModel,
+                    ttsModel = validTtsModel,
+                    voice = validVoice,
+                    maxTokens = gObj.optInt("maxTokens", 4096).coerceIn(128, 8192),
+                    temperature = gObj.optDouble("temperature", 0.7).toFloat().coerceIn(0f, 1.5f),
+                    confirmManual = gObj.optBoolean("confirmManual", false),
+                    systemInstruction = gObj.optString("systemInstruction", DEFAULT_SYSTEM_INSTRUCTION),
+                    apiKey = gObj.optString("apiKey", ""),
+                )
+            } else {
+                GlobalAiConfig()
+            }
+
+            PersistedStudioState(
+                projects = projects,
+                folders = folders,
+                filterFolder = filter,
+                sortMode = sort,
+                isLightTheme = isLight,
+                globalAiConfig = global,
+            )
+        } catch (_: Exception) {
+            PersistedStudioState(isLightTheme = isLight)
+        }
+    }
+
+    fun save(state: PersistedStudioState) {
+        val foldersArr = JSONArray().apply { state.folders.forEach { put(it) } }
+        val projectsArr = JSONArray().apply {
+            state.projects.forEach { p ->
+                val clipsArr = JSONArray().apply {
+                    p.clips.forEach { c ->
+                        put(
+                            JSONObject().apply {
+                                put("id", c.id)
+                                put("trackType", c.trackType.name)
+                                put("trackId", c.trackId)
+                                put("name", c.name)
+                                put("startTimeMs", c.startTimeMs)
+                                put("durationMs", c.durationMs)
+                                put("colorHex", c.colorHex)
+                                c.gradientEndHex?.let { put("gradientEndHex", it) }
+                                put("volume", c.volume.toDouble())
+                                put("speed", c.speed.toDouble())
+                                put("pitch", c.pitch)
+                                put("opacity", c.opacity.toDouble())
+                                put("fadeIn", c.fadeIn.toDouble())
+                                put("fadeOut", c.fadeOut.toDouble())
+                                put("visible", c.visible)
+                                put("x", c.x.toDouble())
+                                put("y", c.y.toDouble())
+                                put("scale", c.scale.toDouble())
+                                put("rotation", c.rotation.toDouble())
+                                put("flipH", c.flipH)
+                                put("flipV", c.flipV)
+                                put("cropL", c.cropL.toDouble())
+                                put("cropT", c.cropT.toDouble())
+                                put("cropR", c.cropR.toDouble())
+                                put("cropB", c.cropB.toDouble())
+                                put("cropAspect", c.cropAspect)
+                                put("fx", c.fx)
+                                put("fxSpeed", c.fxSpeed.toDouble())
+                                put("fxRange", c.fxRange.toDouble())
+                                put("brightness", c.brightness)
+                                put("contrast", c.contrast)
+                                put("saturate", c.saturate)
+                                put("brilliance", c.brilliance)
+                                put("sharpen", c.sharpen)
+                                put("clarity", c.clarity)
+                                put("graphs", c.graphs)
+                                put("highlights", c.highlights)
+                                put("shadows", c.shadows)
+                                put("whites", c.whites)
+                                put("blacks", c.blacks)
+                                put("temp", c.temp)
+                                put("hueAdj", c.hueAdj)
+                                put("fadeAdj", c.fadeAdj)
+                                put("vignette", c.vignette)
+                                put("grainAdj", c.grainAdj)
+                                put("hslH", c.hslH)
+                                put("hslS", c.hslS)
+                                put("hslL", c.hslL)
+                                put("textColor", c.textColor)
+                                put("textBg", c.textBg)
+                                put("textAlign", c.textAlign)
+                                put("fontSize", c.fontSize)
+                                put("animation", c.animation)
+                                put("maskShape", c.maskShape)
+                                put("qualityPreset", c.qualityPreset)
+                                put("reversed", c.reversed)
+                                put("frozen", c.frozen)
+                                c.linkedGroupId?.let { put("linkedGroupId", it) }
+                                put("filterName", c.filterName)
+                                c.mediaUri?.let { put("mediaUri", it) }
+                                c.textContent?.let { put("textContent", it) }
+                            },
+                        )
+                    }
+                }
+                val msgsArr = JSONArray().apply {
+                    p.messages.forEach { m ->
+                        val srcArr = JSONArray().apply {
+                            m.sources.forEach { s ->
+                                put(JSONObject().put("title", s.title).put("url", s.url))
+                            }
+                        }
+                        put(
+                            JSONObject().apply {
+                                put("id", m.id)
+                                put("role", if (m.role == ChatRole.USER) "user" else "ai")
+                                put("text", m.text)
+                                put("timestamp", m.timestamp)
+                                put("seconds", m.seconds.toDouble())
+                                put("error", m.error)
+                                put("sources", srcArr)
+                            },
+                        )
+                    }
+                }
+                val scriptsArr = JSONArray().apply {
+                    p.scripts.forEach { sc ->
+                        put(
+                            JSONObject().apply {
+                                put("id", sc.id)
+                                put("title", sc.title)
+                                put("kind", sc.kind)
+                                put("body", sc.body)
+                                put("updatedAt", sc.updatedAt)
+                            },
+                        )
+                    }
+                }
+                put(
+                    JSONObject().apply {
+                        put("id", p.id)
+                        put("title", p.title)
+                        put("folder", p.folder)
+                        put("durationMs", p.durationMs)
+                        put("aspectRatio", p.aspectRatio)
+                        put("mediaCount", p.mediaCount)
+                        put("messageCount", p.messages.size)
+                        put("trashed", p.trashed)
+                        put("webSearch", p.webSearch)
+                        put("clips", clipsArr)
+                        put("extraVideoTracks", JSONArray().apply { p.extraVideoTracks.forEach { put(it) } })
+                        put(
+                            "laneMeta",
+                            JSONObject().apply {
+                                p.laneMeta.forEach { (k, lm) ->
+                                    put(
+                                        k,
+                                        JSONObject()
+                                            .put("label", lm.label)
+                                            .put("locked", lm.locked)
+                                            .put("muted", lm.muted)
+                                            .put("hidden", lm.hidden),
+                                    )
+                                }
+                            },
+                        )
+                        put(
+                            "mediaLibrary",
+                            JSONArray().apply {
+                                p.mediaLibrary.forEach { mm ->
+                                    put(
+                                        JSONObject().apply {
+                                            put("id", mm.id)
+                                            put("name", mm.name)
+                                            put("kind", mm.kind)
+                                            mm.uri?.let { put("uri", it) }
+                                            mm.gradientStartHex?.let { put("gradientStartHex", it) }
+                                            mm.gradientEndHex?.let { put("gradientEndHex", it) }
+                                            put("durationMs", mm.durationMs)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                        put("messages", msgsArr)
+                        put("scripts", scriptsArr)
+                        p.aiOverride?.let { ov ->
+                            put(
+                                "aiOverride",
+                                JSONObject().apply {
+                                    ov.model?.let { put("model", it) }
+                                    ov.imageModel?.let { put("imageModel", it) }
+                                    ov.ttsModel?.let { put("ttsModel", it) }
+                                    ov.voice?.let { put("voice", it) }
+                                    ov.maxTokens?.let { put("maxTokens", it) }
+                                    ov.temperature?.let { put("temperature", it.toDouble()) }
+                                    ov.confirmManual?.let { put("confirmManual", it) }
+                                    ov.systemInstruction?.let { put("systemInstruction", it) }
+                                    ov.apiKey?.let { put("apiKey", it) }
+                                },
+                            )
+                        }
+                        put("createdAt", p.createdAt)
+                        put("updatedAt", p.updatedAt)
+                    },
+                )
+            }
+        }
+        val gObj = JSONObject().apply {
+            put("model", state.globalAiConfig.model)
+            put("imageModel", state.globalAiConfig.imageModel)
+            put("ttsModel", state.globalAiConfig.ttsModel)
+            put("voice", state.globalAiConfig.voice)
+            put("maxTokens", state.globalAiConfig.maxTokens)
+            put("temperature", state.globalAiConfig.temperature.toDouble())
+            put("confirmManual", state.globalAiConfig.confirmManual)
+            put("systemInstruction", state.globalAiConfig.systemInstruction)
+            put("apiKey", state.globalAiConfig.apiKey)
+        }
+        val root = JSONObject().apply {
+            put("folders", foldersArr)
+            put("projects", projectsArr)
+            put("filter", state.filterFolder)
+            put("sort", state.sortMode.key)
+            put("global", gObj)
+        }
+        prefs.edit()
+            .putString(KEY_THEME, if (state.isLightTheme) "light" else "dark")
+            .putString(KEY_DB, root.toString())
+            .apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "aiveditor.studio.prefs"
+        const val KEY_THEME = "aiveditor.theme"
+        const val KEY_DB = "aiveditor.db.v1"
+    }
+}

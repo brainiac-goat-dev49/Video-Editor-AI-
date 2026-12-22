@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// Firestore rules for the AI Video Editor cloud sync.
+// Firebase console → Firestore Database → Rules tab → paste, then Publish.
+//
+// Data layout (see Cloud module in index.html):
+//   videostudio/{uid}            – the user's whole projects JSON (or chunk 0 meta)
+//   videostudio/{uid}/chunks/{c}  – overflow chunks when the JSON exceeds ~700KB
+//
+// Every signed-in user can only read/write their OWN uid subtree.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /videostudio/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      match /chunks/{chunkId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+  }
+}
