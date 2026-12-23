@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,9 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -37,6 +35,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,21 +50,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.example.data.OPEN_VOICE_MODEL_CATALOG
+import com.example.data.AppPermissionsHelper
+import com.example.data.OFFLINE_MODEL_LIBRARY
+import com.example.data.OfflineModelStatus
 import com.example.data.TrackType
 import com.example.data.VoiceAndSpeechEngine
 import com.example.data.VoiceCloneProfile
+import com.example.ui.components.MicrophoneRationaleDialog
 import com.example.ui.components.StudioGhostButton
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioInputField
 import com.example.ui.components.StudioPrimaryButton
 import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
 private val VOICE_TEAL = Color(0xFF14B8A6)
+
+private fun fmtBytesMb(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,16 +87,33 @@ fun EditorVoiceOverlayPanel(
     val scope = rememberCoroutineScope()
 
     val engine = remember { VoiceAndSpeechEngine(context) }
-    DisposableEffect(Unit) {
-        engine.ensureTtsReady {}
-        onDispose { engine.release() }
+    var offlineVoiceCount by remember { mutableIntStateOf(0) }
+    val modelStatuses = remember { mutableStateMapOf<String, OfflineModelStatus>() }
+    val downloadProgress = remember { mutableStateMapOf<String, Int>() }
+    val downloadJobs = remember { mutableStateMapOf<String, Job>() }
+
+    fun refreshModelStatuses() {
+        OFFLINE_MODEL_LIBRARY.forEach { spec ->
+            modelStatuses[spec.id] = engine.modelStatus(spec)
+        }
+        offlineVoiceCount = engine.installedOfflineVoiceCount()
     }
 
-    var tab by remember { mutableIntStateOf(0) } // 0 Speak/TTS, 1 Clone Profiles, 2 Open Models (Kokoro/HF)
+    DisposableEffect(Unit) {
+        engine.ensureTtsReady {
+            offlineVoiceCount = engine.installedOfflineVoiceCount()
+        }
+        refreshModelStatuses()
+        onDispose {
+            downloadJobs.values.forEach { it.cancel() }
+            engine.release()
+        }
+    }
+
+    var tab by remember { mutableIntStateOf(0) } // 0 TTS & Dictate, 1 Voice Profiles, 2 Offline Models
     var scriptText by remember { mutableStateOf("") }
     var profiles by remember { mutableStateOf(engine.loadProfiles()) }
     var activeProfileId by remember { mutableStateOf(profiles.firstOrNull()?.id ?: "kore") }
-    var endpointCfg by remember { mutableStateOf(engine.loadEndpointConfig()) }
 
     val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
     var editPitch by remember(activeProfile.id) { mutableFloatStateOf(activeProfile.pitch) }
@@ -97,8 +123,8 @@ fun EditorVoiceOverlayPanel(
 
     var isBusy by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
+    var showMicRationale by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("") }
-    var testResult by remember { mutableStateOf("") }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -152,7 +178,7 @@ fun EditorVoiceOverlayPanel(
                 },
             )
         } else {
-            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            showMicRationale = true
         }
     }
 
@@ -169,8 +195,11 @@ fun EditorVoiceOverlayPanel(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf("TTS & Dictate", "Voice Profiles", "Kokoro / HF Models").forEachIndexed { idx, label ->
-                OverlayPillChip(label, tab == idx) { tab = idx }
+            listOf("TTS & Dictate", "Voice Profiles", "Offline Models").forEachIndexed { idx, label ->
+                OverlayPillChip(label, tab == idx) {
+                    tab = idx
+                    if (idx == 2) refreshModelStatuses()
+                }
             }
         }
 
@@ -184,7 +213,6 @@ fun EditorVoiceOverlayPanel(
                     minLines = 2,
                 )
 
-                // Voice profile strip
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -196,7 +224,6 @@ fun EditorVoiceOverlayPanel(
                     }
                 }
 
-                // Quick actions
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -211,10 +238,10 @@ fun EditorVoiceOverlayPanel(
                                 return@StudioPrimaryButton
                             }
                             isBusy = true
-                            statusMsg = "Synthesizing audio..."
+                            statusMsg = "Synthesizing offline audio..."
                             val chosen = activeProfile.copy(pitch = editPitch, rate = editRate, languageTag = editLang)
                             scope.launch {
-                                val res = engine.synthesizeToTimelineWav(scriptText, chosen, endpointCfg)
+                                val res = engine.synthesizeToTimelineWav(scriptText, chosen)
                                 isBusy = false
                                 if (res.ok) {
                                     viewModel.addClipToCurrentProject(
@@ -223,6 +250,7 @@ fun EditorVoiceOverlayPanel(
                                         durationMs = res.estimatedDurationMs,
                                         colorHex = "#0e7490",
                                         mediaUri = res.localUri,
+                                        mediaKind = "audio",
                                         textContent = scriptText.trim(),
                                         targetTrackId = "A1",
                                     )
@@ -272,7 +300,7 @@ fun EditorVoiceOverlayPanel(
 
             1 -> {
                 Text(
-                    "Customize speaker pitch, pace, and language tag, then save as a reusable voice profile.",
+                    "Customize speaker pitch, pace, and language tag, then save as a reusable offline voice profile.",
                     fontSize = 11.sp,
                     color = palette.mut,
                     lineHeight = 15.sp,
@@ -311,7 +339,7 @@ fun EditorVoiceOverlayPanel(
                     StudioInputField(
                         value = newProfileName,
                         onValueChange = { newProfileName = it },
-                        placeholder = "Clone profile name (e.g. Studio Host)",
+                        placeholder = "Voice profile name (e.g. Studio Host)",
                         modifier = Modifier.weight(1f),
                     )
                     StudioPrimaryButton(
@@ -325,11 +353,7 @@ fun EditorVoiceOverlayPanel(
                                 pitch = editPitch,
                                 rate = editRate,
                                 styleHint = "Custom Profile",
-                                engineId = when {
-                                    endpointCfg.kokoroBaseUrl.startsWith("http") -> "kokoro_endpoint"
-                                    endpointCfg.hfApiToken.isNotBlank() -> "hf_inference"
-                                    else -> "android_tts"
-                                },
+                                engineId = "android_tts",
                             )
                             val updated = profiles + created
                             profiles = updated
@@ -371,68 +395,204 @@ fun EditorVoiceOverlayPanel(
             }
 
             2 -> {
+                // Zero endpoint URLs or API tokens — pure one-tap offline downloads!
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = VOICE_TEAL.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, VOICE_TEAL.copy(alpha = 0.4f)),
+                ) {
+                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(VOICE_TEAL))
+                            Text(
+                                "Built-in Offline Voice & Speech",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.txt,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "$offlineVoiceCount offline voices",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = VOICE_TEAL,
+                            )
+                        }
+                        Text(
+                            "No URL or API key needed. Download additional system voice & speech language packs once to synthesize real WAV voiceovers and dictate captions 100% offline.",
+                            fontSize = 10.sp,
+                            color = palette.mut,
+                            lineHeight = 14.sp,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudioPrimaryButton(
+                                label = "Download Voice Packs",
+                                icon = StudioIcons.Download,
+                                onClick = {
+                                    runCatching { context.startActivity(engine.buildInstallTtsVoicesIntent()) }
+                                        .onFailure {
+                                            runCatching { context.startActivity(engine.buildSpeechSettingsIntent()) }
+                                                .onFailure { viewModel.showToast("Open Android Settings → Text-to-speech") }
+                                        }
+                                },
+                            )
+                            StudioGhostButton(
+                                label = "Speech Settings",
+                                compact = true,
+                                onClick = {
+                                    runCatching { context.startActivity(engine.buildVoiceInputSettingsIntent()) }
+                                        .onFailure { viewModel.showToast("Open Android Settings → Languages") }
+                                },
+                            )
+                        }
+                    }
+                }
+
                 Text(
-                    "Built-in offline Android TTS/STT work immediately with zero APK bloat. Optionally attach your self-hosted Kokoro-FastAPI URL or HuggingFace token for neural cloning.",
+                    "Downloadable Open Models (stored privately on device — no server URL required)",
                     fontSize = 10.5.sp,
-                    color = palette.mut,
-                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.txt,
                 )
-                StudioInputField(
-                    value = endpointCfg.kokoroBaseUrl,
-                    onValueChange = { endpointCfg = endpointCfg.copy(kokoroBaseUrl = it) },
-                    placeholder = "Self-hosted Kokoro URL (optional, e.g. http://192.168.1.5:8880)",
-                )
-                StudioInputField(
-                    value = endpointCfg.hfApiToken,
-                    onValueChange = { endpointCfg = endpointCfg.copy(hfApiToken = it) },
-                    placeholder = "HuggingFace token (optional, for Whisper / Kokoro Inference)",
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StudioPrimaryButton(
-                        label = "Save Config",
-                        onClick = {
-                            engine.saveEndpointConfig(endpointCfg)
-                            viewModel.showToast("Open voice config saved locally")
-                        },
-                    )
-                    StudioGhostButton(
-                        label = "Test Endpoint",
-                        compact = true,
-                        onClick = {
-                            scope.launch {
-                                testResult = engine.testOpenEndpoint(endpointCfg)
-                            }
-                        },
-                    )
-                }
-                if (testResult.isNotBlank()) {
-                    Text(testResult, fontSize = 11.sp, color = VOICE_TEAL, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                OPEN_VOICE_MODEL_CATALOG.forEach { m ->
+
+                OFFLINE_MODEL_LIBRARY.forEach { spec ->
+                    val status = modelStatuses[spec.id] ?: OfflineModelStatus(false)
+                    val prog = downloadProgress[spec.id]
+                    val isDownloading = downloadJobs[spec.id]?.isActive == true
+
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(9.dp),
                         color = palette.card,
-                        border = BorderStroke(1.dp, palette.line),
+                        border = BorderStroke(1.dp, if (status.installed) VOICE_TEAL.copy(alpha = 0.5f) else palette.line),
                     ) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (m.provider == "Local Device") VOICE_TEAL else palette.acc),
+                                        .background(if (status.installed) VOICE_TEAL else palette.acc),
                                 )
-                                Text(m.name, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.weight(1f))
-                                Text("${m.task} · ${m.sizeLabel}", fontSize = 9.5.sp, color = palette.mut)
+                                Text(
+                                    spec.name,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.txt,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    if (status.installed) "Ready · ${fmtBytesMb(status.bytesOnDisk)}" else "${spec.task} · ${spec.sizeLabel}",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = if (status.installed) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (status.installed) VOICE_TEAL else palette.mut,
+                                )
                             }
-                            Text(m.languages, fontSize = 10.sp, color = palette.acc, fontWeight = FontWeight.SemiBold)
-                            Text(m.notes, fontSize = 10.sp, color = palette.mut, lineHeight = 14.sp)
+                            Text(spec.languages, fontSize = 10.sp, color = palette.acc, fontWeight = FontWeight.SemiBold)
+                            Text(spec.notes, fontSize = 10.sp, color = palette.mut, lineHeight = 14.sp)
+
+                            if (isDownloading) {
+                                if (prog != null && prog >= 0) {
+                                    LinearProgressIndicator(
+                                        progress = { prog / 100f },
+                                        color = VOICE_TEAL,
+                                        trackColor = palette.line,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        color = VOICE_TEAL,
+                                        trackColor = palette.line,
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(99.dp)),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (isDownloading) {
+                                    Text(
+                                        if (prog != null && prog >= 0) "Downloading $prog%..." else "Downloading...",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VOICE_TEAL,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StudioGhostButton(
+                                        label = "Cancel",
+                                        compact = true,
+                                        onClick = {
+                                            downloadJobs[spec.id]?.cancel()
+                                            downloadJobs.remove(spec.id)
+                                            downloadProgress.remove(spec.id)
+                                            viewModel.showToast("Download cancelled")
+                                        },
+                                    )
+                                } else if (status.installed) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(StudioIcons.Check, contentDescription = null, tint = VOICE_TEAL, modifier = Modifier.size(13.dp))
+                                        Text("Saved offline on device", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = VOICE_TEAL)
+                                    }
+                                    StudioGhostButton(
+                                        label = "Delete",
+                                        icon = StudioIcons.Trash,
+                                        compact = true,
+                                        onClick = {
+                                            engine.deleteOfflineModel(spec)
+                                            refreshModelStatuses()
+                                            viewModel.showToast("Removed ${spec.name}")
+                                        },
+                                    )
+                                } else {
+                                    StudioPrimaryButton(
+                                        label = "Download",
+                                        icon = StudioIcons.Download,
+                                        onClick = {
+                                            if (downloadJobs[spec.id]?.isActive == true) return@StudioPrimaryButton
+                                            downloadProgress[spec.id] = 0
+                                            downloadJobs[spec.id] = scope.launch {
+                                                val res = engine.downloadOfflineModel(spec) { pct, _, _ ->
+                                                    downloadProgress[spec.id] = pct
+                                                }
+                                                downloadJobs.remove(spec.id)
+                                                downloadProgress.remove(spec.id)
+                                                res.onSuccess {
+                                                    refreshModelStatuses()
+                                                    viewModel.showToast("${spec.name} ready offline!")
+                                                }.onFailure { err ->
+                                                    viewModel.showToast(err.message ?: "Download failed")
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showMicRationale) {
+        MicrophoneRationaleDialog(
+            featureName = "Voiceover Dictation",
+            onAllow = {
+                showMicRationale = false
+                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onOpenSettings = {
+                showMicRationale = false
+                AppPermissionsHelper.openAppSettings(context)
+            },
+            onDismiss = { showMicRationale = false },
+        )
     }
 }

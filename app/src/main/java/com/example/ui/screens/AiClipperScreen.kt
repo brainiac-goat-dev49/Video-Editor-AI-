@@ -24,16 +24,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +90,7 @@ import com.example.data.ClipperSnapshot
 import com.example.data.ClipperSource
 import com.example.data.ClipperStage
 import com.example.data.GeminiByokClient
+import com.example.data.LocalMediaHelper
 import com.example.data.WebAndMediaTools
 import com.example.data.buildLocalClipperSequence
 import com.example.data.formatClipperMmSs
@@ -220,23 +226,22 @@ fun AiClipperScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            uris.forEachIndexed { i, uri ->
-                val mime = context.contentResolver.getType(uri).orEmpty()
-                val isVideo = mime.startsWith("video/")
-                val name = "Media ${sources.size + 1}${if (isVideo) ".mp4" else ".jpg"}"
-                val cached = WebAndMediaTools.copyUriToOfflineCache(context, uri.toString(), name)
-                val dur = if (isVideo) {
-                    withContext(Dispatchers.IO) { probeMediaDurationSec(context, uri, fallback = 8f) }
-                } else {
-                    4f
-                }
+            uris.forEachIndexed { _, uri ->
+                val cached = WebAndMediaTools.copyUriToOfflineCache(context, uri.toString(), "clip_${sources.size + 1}")
+                val info = LocalMediaHelper.inspectAndThumbnail(
+                    context = context,
+                    uriString = cached,
+                    fallbackName = "Media ${sources.size + 1}",
+                    fallbackKind = if (context.contentResolver.getType(uri).orEmpty().startsWith("video/")) "video" else "image",
+                    fallbackDurationMs = 8000L,
+                )
                 sources.add(
                     ClipperSource(
-                        name = name,
-                        kind = if (isVideo) "video" else "image",
-                        durationSec = dur,
+                        name = info.displayName,
+                        kind = info.kind,
+                        durationSec = (info.durationMs / 1000f).coerceAtLeast(1f),
                         uri = cached,
-                        thumbUri = cached,
+                        thumbUri = info.thumbUri ?: "",
                     ),
                 )
             }
@@ -360,7 +365,7 @@ fun AiClipperScreen(
                     .fillMaxSize()
                     .background(ClDarkBg)
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
                 // Top Bar (.clTopBar)
                 Row(

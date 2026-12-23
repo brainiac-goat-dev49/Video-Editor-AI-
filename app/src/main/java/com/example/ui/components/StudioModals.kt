@@ -7,16 +7,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -66,21 +74,30 @@ fun StudioModalShell(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Brush.verticalGradient(listOf(palette.modalBgTop, palette.modalBgBot)))
-                .border(1.dp, palette.line2, RoundedCornerShape(20.dp))
-                .padding(18.dp),
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
+            val modalMaxH = (maxHeight * 0.9f).coerceIn(240.dp, 600.dp)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .widthIn(max = 560.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.verticalGradient(listOf(palette.modalBgTop, palette.modalBgBot)))
+                    .border(1.dp, palette.line2, RoundedCornerShape(20.dp))
+                    .padding(18.dp),
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = modalMaxH)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -105,7 +122,8 @@ fun StudioModalShell(
                         }
                     }
                 }
-                content()
+                    content()
+                }
             }
         }
     }
@@ -119,6 +137,7 @@ fun StudioInputField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     isMonospace: Boolean = false,
 ) {
@@ -137,7 +156,7 @@ fun StudioInputField(
                 color = palette.mut,
                 fontSize = if (isMonospace) 13.sp else 14.sp,
                 fontFamily = if (isMonospace) FontFamily.Monospace else FontFamily.Default,
-                maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                maxLines = if (singleLine) 1 else maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -146,6 +165,7 @@ fun StudioInputField(
             onValueChange = onValueChange,
             singleLine = singleLine,
             minLines = minLines,
+            maxLines = maxLines,
             visualTransformation = visualTransformation,
             textStyle = TextStyle(
                 color = palette.txt,

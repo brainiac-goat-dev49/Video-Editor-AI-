@@ -132,36 +132,45 @@ object WebAndMediaTools {
         uriString: String,
         nameHint: String = "media",
     ): String = withContext(Dispatchers.IO) {
-        if (uriString.startsWith("file://")) return@withContext uriString
+        if (uriString.startsWith("file://") && uriString.contains("offline_media")) {
+            val f = runCatching { Uri.parse(uriString).path?.let(::File) }.getOrNull()
+            if (f != null && f.exists() && f.length() > 0L) return@withContext uriString
+        }
+        val localCapBytes = 120L * 1024L * 1024L // 120 MB cap for imported local videos
         runCatching {
             val uri = Uri.parse(uriString)
-            val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-            val ext = when {
-                mime.contains("video/webm") -> "webm"
-                mime.contains("video/") -> "mp4"
-                mime.contains("audio/mpeg") || mime.contains("mp3") -> "mp3"
-                mime.contains("audio/wav") -> "wav"
-                mime.contains("audio/") -> "m4a"
-                mime.contains("png") -> "png"
-                mime.contains("webp") -> "webp"
-                else -> "jpg"
-            }
-            val safeName = nameHint.replace(Regex("[^a-zA-Z0-9_-]+"), "_").take(24).ifBlank { "media" }
+            val resolvedName = LocalMediaHelper.resolveDisplayName(context, uriString, nameHint)
+            val ext = LocalMediaHelper.resolveExtension(context, uri, resolvedName)
+            val safeName = resolvedName
+                .substringBeforeLast('.')
+                .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
+                .take(24)
+                .ifBlank { "media" }
             val dest = File(offlineDir(context), "${safeName}_${System.currentTimeMillis()}.$ext")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val inputStream = if (uri.scheme == "file" && uri.path != null) {
+                File(uri.path!!).takeIf { it.exists() }?.inputStream()
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+            var copied = 0L
+            inputStream?.use { input ->
                 FileOutputStream(dest).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0L
+                    val buf = ByteArray(32 * 1024)
                     while (true) {
                         val read = input.read(buf)
                         if (read <= 0) break
-                        total += read
-                        if (total > MAX_DOWNLOAD_BYTES) break
+                        copied += read
+                        if (copied > localCapBytes) break
                         output.write(buf, 0, read)
                     }
                 }
             }
-            if (dest.exists() && dest.length() > 0L) Uri.fromFile(dest).toString() else uriString
+            if (dest.exists() && copied > 0L && copied <= localCapBytes) {
+                Uri.fromFile(dest).toString()
+            } else {
+                runCatching { dest.delete() }
+                uriString
+            }
         }.getOrDefault(uriString)
     }
 

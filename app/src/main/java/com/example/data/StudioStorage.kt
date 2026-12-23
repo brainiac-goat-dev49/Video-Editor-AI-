@@ -104,6 +104,8 @@ class StudioStorage(context: Context) {
                                             textAlign = c.optString("textAlign", "center"),
                                             fontSize = c.optInt("fontSize", 28),
                                             animation = c.optString("animation", "none"),
+                                            animMode = c.optString("animMode", "in"),
+                                            animDuration = c.optDouble("animDuration", 0.55).toFloat(),
                                             maskShape = c.optString("maskShape", "none"),
                                             qualityPreset = c.optString("qualityPreset", "Full HD (1080p)"),
                                             reversed = c.optBoolean("reversed", false),
@@ -111,6 +113,8 @@ class StudioStorage(context: Context) {
                                             linkedGroupId = c.optString("linkedGroupId", "").ifBlank { null },
                                             filterName = c.optString("filterName", "Normal"),
                                             mediaUri = c.optString("mediaUri", "").ifBlank { null },
+                                            mediaKind = c.optString("mediaKind", ""),
+                                            thumbUri = c.optString("thumbUri", "").ifBlank { null },
                                             textContent = c.optString("textContent", "").ifBlank { null },
                                         ),
                                     )
@@ -136,6 +140,54 @@ class StudioStorage(context: Context) {
                                             }
                                         }
                                     }
+                                    val attArr = m.optJSONArray("attachments")
+                                    val attachments = buildList {
+                                        if (attArr != null) {
+                                            for (k in 0 until attArr.length()) {
+                                                val a = attArr.optJSONObject(k) ?: continue
+                                                add(
+                                                    ChatAttachment(
+                                                        name = a.optString("name", "Media"),
+                                                        kind = a.optString("kind", "link"),
+                                                        uri = a.optString("uri", "").ifBlank { null },
+                                                        durationLabel = a.optString("durationLabel", "").ifBlank { null },
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val toolsArr = m.optJSONArray("tools")
+                                    val tools = buildList {
+                                        if (toolsArr != null) {
+                                            for (k in 0 until toolsArr.length()) {
+                                                val t = toolsArr.optJSONObject(k) ?: continue
+                                                add(
+                                                    ChatToolChip(
+                                                        name = t.optString("name", "tool"),
+                                                        label = t.optString("label", "Step"),
+                                                        status = t.optString("status", "done"),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val artArr = m.optJSONArray("artifacts")
+                                    val artifacts = buildList {
+                                        if (artArr != null) {
+                                            for (k in 0 until artArr.length()) {
+                                                val a = artArr.optJSONObject(k) ?: continue
+                                                add(
+                                                    ChatArtifact(
+                                                        title = a.optString("title", "Cut"),
+                                                        kind = a.optString("kind", "clip"),
+                                                        trackType = a.optString("trackType", "VIDEO"),
+                                                        durationMs = a.optLong("durationMs", 3500L),
+                                                        summary = a.optString("summary", ""),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
                                     add(
                                         ChatMessage(
                                             id = m.optString("id", "m_$j"),
@@ -144,6 +196,10 @@ class StudioStorage(context: Context) {
                                             timestamp = m.optLong("timestamp", System.currentTimeMillis()),
                                             seconds = m.optDouble("seconds", 0.0).toFloat(),
                                             error = m.optBoolean("error", false),
+                                            thoughtText = m.optString("thoughtText", ""),
+                                            attachments = attachments,
+                                            tools = tools,
+                                            artifacts = artifacts,
                                             sources = sources,
                                         ),
                                     )
@@ -225,6 +281,7 @@ class StudioStorage(context: Context) {
                                             name = mm.optString("name", "Media"),
                                             kind = mm.optString("kind", "image"),
                                             uri = mm.optString("uri", "").ifBlank { null },
+                                            thumbUri = mm.optString("thumbUri", "").ifBlank { null },
                                             gradientStartHex = mm.optString("gradientStartHex", "").ifBlank { null },
                                             gradientEndHex = mm.optString("gradientEndHex", "").ifBlank { null },
                                             durationMs = mm.optLong("durationMs", 4000L),
@@ -362,6 +419,8 @@ class StudioStorage(context: Context) {
                                 put("textAlign", c.textAlign)
                                 put("fontSize", c.fontSize)
                                 put("animation", c.animation)
+                                put("animMode", c.animMode)
+                                put("animDuration", c.animDuration.toDouble())
                                 put("maskShape", c.maskShape)
                                 put("qualityPreset", c.qualityPreset)
                                 put("reversed", c.reversed)
@@ -369,6 +428,8 @@ class StudioStorage(context: Context) {
                                 c.linkedGroupId?.let { put("linkedGroupId", it) }
                                 put("filterName", c.filterName)
                                 c.mediaUri?.let { put("mediaUri", it) }
+                                if (c.mediaKind.isNotBlank()) put("mediaKind", c.mediaKind)
+                                c.thumbUri?.let { put("thumbUri", it) }
                                 c.textContent?.let { put("textContent", it) }
                             },
                         )
@@ -381,6 +442,35 @@ class StudioStorage(context: Context) {
                                 put(JSONObject().put("title", s.title).put("url", s.url))
                             }
                         }
+                        val attArr = JSONArray().apply {
+                            m.attachments.forEach { a ->
+                                put(
+                                    JSONObject().apply {
+                                        put("name", a.name)
+                                        put("kind", a.kind)
+                                        a.uri?.let { put("uri", it) }
+                                        a.durationLabel?.let { put("durationLabel", it) }
+                                    },
+                                )
+                            }
+                        }
+                        val toolsArr = JSONArray().apply {
+                            m.tools.forEach { t ->
+                                put(JSONObject().put("name", t.name).put("label", t.label).put("status", t.status))
+                            }
+                        }
+                        val artArr = JSONArray().apply {
+                            m.artifacts.forEach { a ->
+                                put(
+                                    JSONObject()
+                                        .put("title", a.title)
+                                        .put("kind", a.kind)
+                                        .put("trackType", a.trackType)
+                                        .put("durationMs", a.durationMs)
+                                        .put("summary", a.summary),
+                                )
+                            }
+                        }
                         put(
                             JSONObject().apply {
                                 put("id", m.id)
@@ -389,6 +479,10 @@ class StudioStorage(context: Context) {
                                 put("timestamp", m.timestamp)
                                 put("seconds", m.seconds.toDouble())
                                 put("error", m.error)
+                                if (m.thoughtText.isNotBlank()) put("thoughtText", m.thoughtText)
+                                if (attArr.length() > 0) put("attachments", attArr)
+                                if (toolsArr.length() > 0) put("tools", toolsArr)
+                                if (artArr.length() > 0) put("artifacts", artArr)
                                 put("sources", srcArr)
                             },
                         )
@@ -445,6 +539,7 @@ class StudioStorage(context: Context) {
                                             put("name", mm.name)
                                             put("kind", mm.kind)
                                             mm.uri?.let { put("uri", it) }
+                                            mm.thumbUri?.let { put("thumbUri", it) }
                                             mm.gradientStartHex?.let { put("gradientStartHex", it) }
                                             mm.gradientEndHex?.let { put("gradientEndHex", it) }
                                             put("durationMs", mm.durationMs)

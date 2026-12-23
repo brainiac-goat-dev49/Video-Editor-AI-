@@ -14,19 +14,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +64,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -68,9 +77,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppPage
+import com.example.data.AppPermissionsHelper
 import com.example.data.ProjectSort
 import com.example.data.VideoProject
 import com.example.ui.components.FilterModal
+import com.example.ui.components.PermissionsConsentModal
 import com.example.ui.components.RenameProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.VideoGeneratorModal
@@ -82,6 +93,7 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: EditorViewModel,
@@ -100,11 +112,19 @@ fun HomeScreen(
     val sortMode by viewModel.sortMode.collectAsStateWithLifecycle()
     val recentExpanded by viewModel.recentExpanded.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    var permTick by remember { mutableIntStateOf(0) }
+    val permStatus = remember(permTick) { AppPermissionsHelper.getStatus(context) }
 
     var showBellMenu by remember { mutableStateOf(false) }
     var showMoreToolsMenu by remember { mutableStateOf(false) }
     var showFilterModal by remember { mutableStateOf(false) }
     var showVideoGenModal by remember { mutableStateOf(false) }
+    var showPermissionsModal by remember {
+        mutableStateOf(!permStatus.hasReviewedConsent && permStatus.pendingRuntimeCount > 0)
+    }
     var renamingProject by remember { mutableStateOf<VideoProject?>(null) }
 
     val activeProjects = remember(projects) { projects.filter { !it.trashed } }
@@ -148,10 +168,18 @@ fun HomeScreen(
         Modifier.background(palette.hmBg)
     }
 
+    val imeVisible = WindowInsets.isImeVisible
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(pageBackground),
+            .then(pageBackground)
+            .then(
+                if (imeVisible) {
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         LazyColumn(
             modifier = Modifier
@@ -163,7 +191,7 @@ fun HomeScreen(
                 start = if (isWideScreen) 24.dp else 16.dp,
                 end = if (isWideScreen) 24.dp else 16.dp,
                 top = 14.dp,
-                bottom = if (isWideScreen) 44.dp else 110.dp,
+                bottom = if (isWideScreen || imeVisible) 24.dp else 110.dp,
             ),
         ) {
             // 1. .hmHead (Welcome Back! + 4 circular icon buttons)
@@ -230,14 +258,14 @@ fun HomeScreen(
                                 icon = StudioIcons.Bell,
                                 contentDescription = "Updates",
                                 onClick = { showBellMenu = true },
-                                badgeCount = recentUpdated.size,
+                                badgeCount = recentUpdated.size + if (updateState.hasUpdate) 1 else 0,
                                 modifier = Modifier.testTag("hm_bell_btn"),
                             )
                             DropdownMenu(
                                 expanded = showBellMenu,
                                 onDismissRequest = { showBellMenu = false },
                                 modifier = Modifier
-                                    .width(230.dp)
+                                    .width(238.dp)
                                     .background(palette.menuBg),
                             ) {
                                 Text(
@@ -248,6 +276,58 @@ fun HomeScreen(
                                     color = palette.mut,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (updateState.hasUpdate) {
+                                                "App Update Available (${updateState.latestRelease?.versionTag.orEmpty()})"
+                                            } else {
+                                                "Check for App Updates (v${updateState.installedVersion})"
+                                            },
+                                            fontSize = 13.sp,
+                                            fontWeight = if (updateState.hasUpdate) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (updateState.hasUpdate) Color(0xFF10B981) else palette.txt,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            StudioIcons.Download,
+                                            null,
+                                            tint = if (updateState.hasUpdate) Color(0xFF10B981) else palette.acc,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showBellMenu = false
+                                        onOpenPage(AppPage.UPDATES)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (permStatus.allRuntimeGranted) {
+                                                "Permissions & Privacy (Granted)"
+                                            } else {
+                                                "Permissions & Data Access (${permStatus.pendingRuntimeCount} needed)"
+                                            },
+                                            fontSize = 13.sp,
+                                            color = if (permStatus.allRuntimeGranted) palette.txt else Color(0xFFF59E0B),
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            StudioIcons.Lock,
+                                            null,
+                                            tint = if (permStatus.allRuntimeGranted) palette.acc else Color(0xFFF59E0B),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        showBellMenu = false
+                                        showPermissionsModal = true
+                                    },
+                                )
+                                HorizontalDivider(color = palette.line, modifier = Modifier.padding(vertical = 4.dp))
                                 if (recentUpdated.isEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("Nothing new today", fontSize = 13.sp, color = palette.txt) },
@@ -301,6 +381,78 @@ fun HomeScreen(
                             showAmberDot = true,
                             modifier = Modifier.testTag("hm_profile_btn"),
                         )
+                    }
+                }
+            }
+
+            // 1b. In-App Update Notification Card (when a new GitHub release arrives)
+            if (updateState.hasUpdate && !updateState.bannerDismissed && updateState.latestRelease != null) {
+                val rel = updateState.latestRelease!!
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 2.dp, bottom = 12.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0x1A10B981))
+                            .border(1.dp, Color(0x5510B981), RoundedCornerShape(16.dp))
+                            .clickable { onOpenPage(AppPage.UPDATES) }
+                            .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)
+                            .testTag("hm_update_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0xFF10B981)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(StudioIcons.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "New Version Available · ${rel.versionTag}",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.txt,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "Tap to open Updates & install v${rel.versionTag.removePrefix("v")}",
+                                fontSize = 12.sp,
+                                color = palette.mut,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF10B981),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { viewModel.openReleaseUpdate() }
+                                .testTag("hm_update_install_btn"),
+                        ) {
+                            Text(
+                                "Install",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { viewModel.dismissUpdateBanner() }
+                                .testTag("hm_update_dismiss_btn"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(StudioIcons.X, contentDescription = "Dismiss update", tint = palette.mut, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -622,6 +774,16 @@ fun HomeScreen(
             currentName = targetRename.title,
             onRename = { newName -> viewModel.renameProject(targetRename.id, newName) },
             onDismiss = { renamingProject = null },
+        )
+    }
+
+    if (showPermissionsModal) {
+        PermissionsConsentModal(
+            onStatusUpdated = { permTick++ },
+            onDismiss = {
+                permTick++
+                showPermissionsModal = false
+            },
         )
     }
 }

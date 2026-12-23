@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -90,12 +96,14 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PageBackgroundContainer(
     isWideScreen: Boolean,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val palette = LocalStudioPalette.current
+    val imeVisible = WindowInsets.isImeVisible
     val bgMod = if (palette.isLight) {
         Modifier.background(
             Brush.verticalGradient(
@@ -111,7 +119,14 @@ private fun PageBackgroundContainer(
         modifier = Modifier
             .fillMaxSize()
             .then(bgMod)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .then(
+                if (imeVisible) {
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -124,7 +139,7 @@ private fun PageBackgroundContainer(
                     start = if (isWideScreen) 24.dp else 18.dp,
                     end = if (isWideScreen) 24.dp else 18.dp,
                     top = 18.dp,
-                    bottom = if (isWideScreen) 40.dp else 108.dp,
+                    bottom = if (isWideScreen || imeVisible) 24.dp else 108.dp,
                 ),
             )
         }

@@ -11,12 +11,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,12 +67,14 @@ import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ProfilePage
 import com.example.ui.screens.TrashPage
+import com.example.ui.screens.UpdatesPage
 import com.example.ui.theme.AccentGradient
 import com.example.ui.theme.CineAiStudioTheme
 import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CineAiApp(
     editorViewModel: EditorViewModel = viewModel(),
@@ -81,6 +87,8 @@ fun CineAiApp(
         val activePage by editorViewModel.activePage.collectAsStateWithLifecycle()
         val folders by editorViewModel.folders.collectAsStateWithLifecycle()
         val toastMessage by editorViewModel.toastMessage.collectAsStateWithLifecycle()
+        val updateState by editorViewModel.updateState.collectAsStateWithLifecycle()
+        val imeVisible = WindowInsets.isImeVisible
 
         var showNewProjectModal by remember { mutableStateOf(false) }
         var showDocsVideoGenModal by remember { mutableStateOf(false) }
@@ -148,8 +156,17 @@ fun CineAiApp(
                                 )
                                 AppPage.ABOUT -> AboutPage(
                                     isWideScreen = isWideScreen,
+                                    updateState = updateState,
+                                    onCheckUpdates = { editorViewModel.checkForUpdates(manual = true) },
+                                    onOpenUpdatesPage = { editorViewModel.openPage(AppPage.UPDATES) },
+                                    onInstallUpdate = { editorViewModel.openReleaseUpdate() },
                                     onBack = { editorViewModel.openPage(AppPage.HOME) },
                                     onOpenDocs = { editorViewModel.openPage(AppPage.DOCS) },
+                                )
+                                AppPage.UPDATES -> UpdatesPage(
+                                    viewModel = editorViewModel,
+                                    isWideScreen = isWideScreen,
+                                    onBack = { editorViewModel.openPage(AppPage.ABOUT) },
                                 )
                                 AppPage.PROFILE -> ProfilePage(
                                     viewModel = editorViewModel,
@@ -184,8 +201,8 @@ fun CineAiApp(
                                 )
                             }
 
-                            // Compact bottom navigation bar (#mobileTabsEl) — hidden in full-bleed AI Clipper
-                            if (!isWideScreen && !inClipper) {
+                            // Compact bottom navigation bar (#mobileTabsEl) — hidden in full-bleed AI Clipper or while IME keyboard is open
+                            if (!isWideScreen && !inClipper && !imeVisible) {
                                 StudioBottomTabs(
                                     activePage = activePage,
                                     onSelectPage = { editorViewModel.openPage(it) },
@@ -217,7 +234,8 @@ fun CineAiApp(
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 86.dp),
+                    .imePadding()
+                    .padding(bottom = if (imeVisible) 18.dp else 86.dp),
             ) {
                 Surface(
                     shape = RoundedCornerShape(13.dp),
@@ -361,7 +379,7 @@ private fun StudioBottomTabs(
             MobileTabItem(
                 label = "About",
                 icon = StudioIcons.Info,
-                active = activePage == AppPage.ABOUT,
+                active = activePage == AppPage.ABOUT || activePage == AppPage.UPDATES,
                 onClick = { onSelectPage(AppPage.ABOUT) },
                 modifier = Modifier
                     .weight(1f)
@@ -427,7 +445,7 @@ private fun StudioSideBar(
             SideBarItem("AI", StudioIcons.Sliders, activePage == AppPage.AI) { onSelectPage(AppPage.AI) }
             SideBarItem("Docs", StudioIcons.File, activePage == AppPage.DOCS) { onSelectPage(AppPage.DOCS) }
             SideBarItem("Trash", StudioIcons.Trash, activePage == AppPage.TRASH) { onSelectPage(AppPage.TRASH) }
-            SideBarItem("About", StudioIcons.Info, activePage == AppPage.ABOUT) { onSelectPage(AppPage.ABOUT) }
+            SideBarItem("About", StudioIcons.Info, activePage == AppPage.ABOUT || activePage == AppPage.UPDATES) { onSelectPage(AppPage.ABOUT) }
         }
         Box(
             modifier = Modifier

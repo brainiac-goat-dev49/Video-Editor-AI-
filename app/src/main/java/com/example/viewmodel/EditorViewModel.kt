@@ -1,15 +1,22 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppPage
+import com.example.data.AppReleaseInfo
+import com.example.data.AppUpdateManager
+import com.example.data.AppUpdateState
+import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
 import com.example.data.ChatRole
+import com.example.data.ChatToolChip
 import com.example.data.GeminiByokClient
 import com.example.data.GeminiConnectionStatus
 import com.example.data.GlobalAiConfig
 import com.example.data.LaneMeta
+import com.example.data.LocalMediaHelper
 import com.example.data.NetworkMonitor
 import com.example.data.PersistedStudioState
 import com.example.data.ProjectAiOverride
@@ -21,6 +28,7 @@ import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
 import com.example.data.WebAndMediaTools
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,9 +132,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
 
+    private val _updateState = MutableStateFlow(AppUpdateManager.loadInitialState(application))
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
     private var statusJob: Job? = null
     private var chatJob: Job? = null
     private var playJob: Job? = null
+    private var updateJob: Job? = null
 
     init {
         if (networkMonitor.checkCurrentlyOnline()) {
@@ -134,9 +146,93 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 apiKey = initial.globalAiConfig.apiKey,
                 modelId = initial.globalAiConfig.model,
             )
+            if (_updateState.value.autoCheckEnabled) {
+                checkForUpdates(manual = false)
+            }
         } else {
             _geminiStatus.value = GeminiConnectionStatus.Error("Offline mode — local projects & editing remain available.")
         }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (!networkMonitor.checkCurrentlyOnline()) {
+            if (manual) {
+                _updateState.update { it.copy(isChecking = false, errorMessage = "Offline — connect to internet to check GitHub releases.") }
+                showToast("Offline — cannot check updates right now")
+            }
+            return
+        }
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _updateState.update { it.copy(isChecking = true, errorMessage = null) }
+            val result = AppUpdateManager.checkLatestRelease(
+                context = getApplication(),
+                notifyIfNew = true,
+                forceNotification = manual,
+            )
+            result.onSuccess { release ->
+                val installed = _updateState.value.installedVersion
+                val hasNew = release != null && AppUpdateManager.isVersionNewer(release.versionTag, installed)
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        hasChecked = true,
+                        hasUpdate = hasNew,
+                        bannerDismissed = if (hasNew) false else it.bannerDismissed,
+                        latestRelease = release,
+                        lastCheckedAt = System.currentTimeMillis(),
+                        errorMessage = if (release == null) "No published GitHub releases yet." else null,
+                    )
+                }
+                if (manual) {
+                    if (hasNew && release != null) {
+                        showToast("Update available: ${release.versionTag}")
+                    } else if (release != null) {
+                        showToast("You're on the latest version ($installed)")
+                    } else {
+                        showToast("No published releases found")
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to check releases"
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        hasChecked = true,
+                        errorMessage = msg,
+                    )
+                }
+                if (manual) showToast("Update check failed: $msg")
+            }
+        }
+    }
+
+    fun setAutoUpdateCheck(enabled: Boolean) {
+        AppUpdateManager.setAutoCheck(getApplication(), enabled)
+        _updateState.update { it.copy(autoCheckEnabled = enabled) }
+    }
+
+    fun setUpdateNotificationsEnabled(enabled: Boolean) {
+        AppUpdateManager.setNotificationsEnabled(getApplication(), enabled)
+        _updateState.update { it.copy(notificationsEnabled = enabled) }
+        if (enabled && _updateState.value.hasUpdate) {
+            _updateState.value.latestRelease?.let { rel ->
+                AppUpdateManager.postUpdateNotification(getApplication(), rel)
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        val tag = _updateState.value.latestRelease?.versionTag.orEmpty()
+        if (tag.isNotBlank()) {
+            AppUpdateManager.dismissBannerForVersion(getApplication(), tag)
+        }
+        _updateState.update { it.copy(bannerDismissed = true) }
+    }
+
+    fun openReleaseUpdate() {
+        val ok = AppUpdateManager.openReleaseInBrowser(getApplication(), _updateState.value.latestRelease)
+        if (!ok) showToast("Unable to open browser")
     }
 
     override fun onCleared() {
@@ -377,7 +473,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     fx = cc.fx,
                     maskShape = cc.mask,
                     animation = cc.transition,
-                    mediaUri = src?.thumbUri ?: src?.uri,
+                    mediaUri = src?.uri ?: src?.thumbUri,
+                    mediaKind = src?.kind.orEmpty(),
+                    thumbUri = src?.thumbUri?.takeIf { it.isNotBlank() },
                 ),
             )
             cursorMs += durMs
@@ -594,12 +692,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 maxTokens = eff.maxTokens,
                 temperature = eff.temperature,
             )
+            val toolChips = buildList {
+                if (webOn) {
+                    add(
+                        ChatToolChip(
+                            name = "web_search",
+                            label = if (result.sources.isNotEmpty()) "Searched web (${result.sources.size})" else "Web grounding",
+                            status = if (result.ok) "done" else "err",
+                        ),
+                    )
+                }
+                add(
+                    ChatToolChip(
+                        name = "gemini",
+                        label = result.modelUsed.ifBlank { eff.model },
+                        status = if (result.ok) "done" else "err",
+                    ),
+                )
+            }
             val aiMsg = ChatMessage(
                 id = "a_${System.currentTimeMillis()}",
                 role = ChatRole.AI,
                 text = result.text,
                 seconds = result.elapsedSeconds,
                 error = !result.ok,
+                tools = toolChips,
                 sources = result.sources,
             )
             updateCurrentProjectAndList { p ->
@@ -610,8 +727,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun regenerateLastAiMessage() {
+        if (_isChatGenerating.value) return
+        val msgs = _currentProject.value.messages
+        val lastUser = msgs.lastOrNull { it.role == ChatRole.USER } ?: return
+        val trimmed = if (msgs.lastOrNull()?.role == ChatRole.AI) msgs.dropLast(1) else msgs
+        updateCurrentProjectAndList { p -> p.copy(messages = trimmed, messageCount = trimmed.size) }
+        val eff = effectiveAiConfigForCurrentProject()
+        val webOn = _currentProject.value.webSearch
+        if (!isOnline.value) {
+            showToast("Reconnect to regenerate response")
+            return
+        }
+        _isChatGenerating.value = true
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
+            val result = GeminiByokClient.generateChatReply(
+                apiKey = eff.apiKey,
+                selectedModelId = eff.model,
+                systemInstruction = eff.systemInstruction,
+                history = trimmed,
+                webSearch = webOn,
+                maxTokens = eff.maxTokens,
+                temperature = eff.temperature,
+            )
+            val aiMsg = ChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                role = ChatRole.AI,
+                text = result.text,
+                seconds = result.elapsedSeconds,
+                error = !result.ok,
+                tools = listOf(
+                    ChatToolChip(
+                        name = "regen",
+                        label = result.modelUsed.ifBlank { eff.model },
+                        status = if (result.ok) "done" else "err",
+                    ),
+                ),
+                sources = result.sources,
+            )
+            updateCurrentProjectAndList { p ->
+                val next = trimmed + aiMsg
+                p.copy(messages = next, messageCount = next.size)
+            }
+            _isChatGenerating.value = false
+        }
+        if (lastUser.text.isBlank()) showToast("Regenerated")
+    }
+
     fun addScrapedContextToChat(title: String, url: String, content: String) {
         val excerpt = content.trim().take(4500)
+        val kind = if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) "youtube" else "link"
         val body = buildString {
             appendLine("[Web / YouTube Context] $title")
             appendLine("Source: $url")
@@ -624,6 +790,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             id = "web_${System.currentTimeMillis()}",
             role = ChatRole.USER,
             text = body,
+            attachments = listOf(ChatAttachment(name = title.take(44), kind = kind, uri = url)),
             sources = listOf(com.example.data.GroundingSource(title = title.take(40), url = url)),
         )
         updateCurrentProjectAndList { p ->
@@ -643,15 +810,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             val cachedUri = WebAndMediaTools.copyUriToOfflineCache(getApplication(), sourceUri, name)
-            addClipToCurrentProject(
-                trackType = trackType,
-                name = name,
-                durationMs = durationMs,
-                colorHex = colorHex,
-                mediaUri = cachedUri,
-                targetTrackId = targetTrackId,
+            val fallbackKind = when (trackType) {
+                TrackType.AUDIO -> "audio"
+                else -> "image"
+            }
+            val info = LocalMediaHelper.inspectAndThumbnail(
+                context = getApplication(),
+                uriString = cachedUri,
+                fallbackName = name,
+                fallbackKind = fallbackKind,
+                fallbackDurationMs = durationMs,
             )
-            showToast("Saved locally & added to timeline")
+            val resolvedType = when {
+                info.kind == "audio" -> TrackType.AUDIO
+                trackType == TrackType.OVERLAY || targetTrackId == "OV" -> TrackType.OVERLAY
+                else -> TrackType.VIDEO
+            }
+            val resolvedLane = when {
+                resolvedType == TrackType.AUDIO -> "A1"
+                resolvedType == TrackType.OVERLAY -> "OV"
+                !targetTrackId.isNullOrBlank() && targetTrackId.matches(Regex("^V\\d+$")) -> targetTrackId
+                else -> "V1"
+            }
+            val resolvedColor = when {
+                resolvedType == TrackType.AUDIO -> "#0f766e"
+                info.kind == "video" -> "#2563eb"
+                else -> colorHex
+            }
+            val startAt = freeSpotOnLane(_currentProject.value.clips, resolvedLane, _playheadPositionMs.value, info.durationMs)
+            addClipToCurrentProject(
+                trackType = resolvedType,
+                name = info.displayName,
+                durationMs = info.durationMs,
+                colorHex = resolvedColor,
+                mediaUri = cachedUri,
+                mediaKind = info.kind,
+                thumbUri = info.thumbUri,
+                targetTrackId = resolvedLane,
+            )
+            _playheadPositionMs.value = startAt
+            val kindLbl = when (info.kind) {
+                "video" -> "Video"
+                "audio" -> "Audio"
+                else -> "Image"
+            }
+            showToast("$kindLbl saved offline & added to ${laneDisplayName(_currentProject.value, resolvedLane)}")
         }
     }
 
@@ -661,19 +864,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         localUri: String,
         durationMs: Long,
     ) {
-        val (type, color, target) = when (kind) {
-            "audio" -> Triple(TrackType.AUDIO, "#0f766e", "A1")
-            "video" -> Triple(TrackType.VIDEO, "#2563eb", _uploadTargetTrack.value.ifBlank { "V1" })
-            else -> Triple(TrackType.VIDEO, "#4f46e5", _uploadTargetTrack.value.ifBlank { "V1" })
+        viewModelScope.launch {
+            val info = LocalMediaHelper.inspectAndThumbnail(
+                context = getApplication(),
+                uriString = localUri,
+                fallbackName = name.take(28),
+                fallbackKind = kind,
+                fallbackDurationMs = durationMs,
+            )
+            val (type, color, target) = when (info.kind) {
+                "audio" -> Triple(TrackType.AUDIO, "#0f766e", "A1")
+                "video" -> Triple(TrackType.VIDEO, "#2563eb", _uploadTargetTrack.value.ifBlank { "V1" })
+                else -> Triple(TrackType.VIDEO, "#4f46e5", _uploadTargetTrack.value.ifBlank { "V1" })
+            }
+            addClipToCurrentProject(
+                trackType = type,
+                name = info.displayName,
+                durationMs = info.durationMs,
+                colorHex = color,
+                mediaUri = localUri,
+                mediaKind = info.kind,
+                thumbUri = info.thumbUri,
+                targetTrackId = target,
+            )
         }
-        addClipToCurrentProject(
-            trackType = type,
-            name = name.take(28),
-            durationMs = durationMs,
-            colorHex = color,
-            mediaUri = localUri,
-            targetTrackId = target,
-        )
     }
 
     fun stopChatGeneration() {
@@ -689,21 +903,31 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Chat cleared")
     }
 
-    fun addOrUpdateScript(title: String, kind: String, body: String, existingId: String? = null) {
-        val cleanTitle = title.trim().ifEmpty { "Untitled note" }
+    fun addOrUpdateScript(title: String, kind: String, body: String, existingId: String? = null): String {
+        val cleanTitle = title.trim().ifEmpty { "Untitled note" }.take(120)
+        val cleanBody = if (body.length > 60_000) {
+            body.take(60_000) + "\n\n…(truncated for storage)"
+        } else {
+            body
+        }
+        val now = System.currentTimeMillis()
+        val resolvedId = if (existingId != null && _currentProject.value.scripts.any { it.id == existingId }) {
+            existingId
+        } else {
+            "sc_$now"
+        }
         updateCurrentProjectAndList { p ->
-            val now = System.currentTimeMillis()
             val updatedScripts = if (existingId != null && p.scripts.any { it.id == existingId }) {
                 p.scripts.map {
-                    if (it.id == existingId) it.copy(title = cleanTitle, kind = kind, body = body, updatedAt = now) else it
+                    if (it.id == existingId) it.copy(title = cleanTitle, kind = kind, body = cleanBody, updatedAt = now) else it
                 }
             } else {
                 listOf(
                     ScriptNote(
-                        id = "sc_${now}",
+                        id = resolvedId,
                         title = cleanTitle,
                         kind = kind,
-                        body = body,
+                        body = cleanBody,
                         updatedAt = now,
                     ),
                 ) + p.scripts
@@ -711,6 +935,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(scripts = updatedScripts)
         }
         showToast("Script saved")
+        return resolvedId
     }
 
     fun deleteScript(scriptId: String) {
@@ -718,6 +943,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(scripts = p.scripts.filterNot { it.id == scriptId })
         }
         showToast("Script deleted")
+    }
+
+    fun importCaptionsFromScriptBody(body: String): Int {
+        val tsRegex = Regex("\\[(\\d+\\.?\\d*)s\\s*[→>\\-]+\\s*(\\d+\\.?\\d*)s\\]")
+        val numPrefixRegex = Regex("^\\d+\\.\\s*")
+        val bracketRegex = Regex("\\[.*?\\]\\s*")
+        var cursorSec = 0.0
+        val clips = mutableListOf<TimelineClip>()
+        var idx = 0
+        for (rawLine in body.lines()) {
+            val ln = rawLine.trim()
+            if (ln.isEmpty()) continue
+            val m = tsRegex.find(ln)
+            var durSec = 2.5
+            var txt = ln
+            if (m != null) {
+                val a = m.groupValues[1].toDoubleOrNull() ?: cursorSec
+                val b = m.groupValues[2].toDoubleOrNull() ?: (a + 2.5)
+                if (b > a) {
+                    cursorSec = maxOf(cursorSec, a)
+                    durSec = maxOf(0.8, b - a)
+                }
+                txt = ln.replaceFirst(numPrefixRegex, "").replaceFirst(bracketRegex, "").trim().ifEmpty { ln }
+            } else {
+                txt = ln.replaceFirst(numPrefixRegex, "").trim()
+            }
+            if (txt.isEmpty()) continue
+            val startMs = (cursorSec * 1000.0).toLong().coerceAtLeast(0L)
+            val durMs = (durSec * 1000.0).toLong().coerceAtLeast(800L)
+            clips.add(
+                TimelineClip(
+                    id = "clip_sc_cap_${System.currentTimeMillis()}_$idx",
+                    trackType = TrackType.TEXT,
+                    trackId = "T1",
+                    name = "caption",
+                    startTimeMs = startMs,
+                    durationMs = durMs,
+                    colorHex = "#9333ea",
+                    textContent = txt.take(300),
+                    fontSize = 28,
+                    textColor = "#ffffff",
+                    textBg = "rgba(2,6,23,.72)",
+                    y = 82f,
+                ),
+            )
+            cursorSec += durSec + 0.2
+            idx++
+            if (clips.size >= 80) break
+        }
+        if (clips.isEmpty()) {
+            showToast("No caption lines found")
+            return 0
+        }
+        pushUndoSnapshot()
+        updateCurrentProjectAndList { p ->
+            val all = p.clips + clips
+            val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+            p.copy(clips = all, durationMs = maxDur, mediaCount = all.size)
+        }
+        _selectedClipId.value = clips.last().id
+        _activeLane.value = TrackType.TEXT
+        _activeLaneId.value = "T1"
+        showToast("${clips.size} caption(s) on timeline")
+        return clips.size
     }
 
     // ==================== Timeline / Editor Controls ====================
@@ -964,6 +1253,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         durationMs: Long,
         colorHex: String,
         mediaUri: String? = null,
+        mediaKind: String = "",
+        thumbUri: String? = null,
         textContent: String? = null,
         targetTrackId: String? = null,
         gradientEndHex: String? = null,
@@ -979,6 +1270,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val proj = _currentProject.value
         pushUndoSnapshot()
+        val resolvedKind = mediaKind.ifBlank {
+            when (trackType) {
+                TrackType.AUDIO -> "audio"
+                TrackType.VIDEO, TrackType.OVERLAY -> if (mediaUri != null) "image" else ""
+                else -> ""
+            }
+        }
         val startMs = freeSpotOnLane(proj.clips, laneId, _playheadPositionMs.value, durationMs)
         val newClip = TimelineClip(
             id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
@@ -994,6 +1292,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             fontSize = fontSize,
             y = yPos,
             mediaUri = mediaUri,
+            mediaKind = resolvedKind,
+            thumbUri = thumbUri,
             textContent = textContent,
         )
         val updatedClips = proj.clips + newClip
@@ -1003,8 +1303,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 ProjectMediaItem(
                     id = "med_${System.currentTimeMillis()}",
                     name = name,
-                    kind = if (trackType == TrackType.AUDIO) "audio" else "image",
+                    kind = resolvedKind.ifBlank { if (trackType == TrackType.AUDIO) "audio" else "image" },
                     uri = mediaUri,
+                    thumbUri = thumbUri,
                     durationMs = durationMs,
                 ),
             ) + proj.mediaLibrary
@@ -1064,12 +1365,64 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             trackType = type,
             name = item.name,
             durationMs = item.durationMs.coerceAtLeast(1000L),
-            colorHex = item.gradientStartHex ?: if (type == TrackType.OVERLAY) "#7c3aed" else "#4f46e5",
+            colorHex = item.gradientStartHex ?: if (type == TrackType.OVERLAY) "#7c3aed" else if (item.kind == "video") "#2563eb" else "#4f46e5",
             gradientEndHex = item.gradientEndHex,
             mediaUri = item.uri,
+            mediaKind = item.kind,
+            thumbUri = item.thumbUri,
             targetTrackId = laneId,
         )
         showToast("Layer added to ${laneDisplayName(_currentProject.value, laneId)}")
+    }
+
+    fun deleteMediaItem(mediaId: String) {
+        val proj = _currentProject.value
+        val target = proj.mediaLibrary.firstOrNull { it.id == mediaId } ?: return
+        val updatedLibrary = proj.mediaLibrary.filterNot { it.id == mediaId }
+        val targetUri = target.uri
+        val updatedClips = if (!targetUri.isNullOrBlank()) {
+            proj.clips.filterNot { it.mediaUri == targetUri }
+        } else {
+            proj.clips
+        }
+        val maxDur = updatedClips.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+        updateCurrentProjectAndList { p ->
+            p.copy(
+                mediaLibrary = updatedLibrary,
+                clips = updatedClips,
+                durationMs = maxDur,
+                mediaCount = updatedClips.size,
+            )
+        }
+        if (_selectedClipId.value != null && updatedClips.none { it.id == _selectedClipId.value }) {
+            _selectedClipId.value = null
+        }
+        val appCtx = getApplication<Application>()
+        if (!targetUri.isNullOrBlank()) {
+            runCatching {
+                val parsed = Uri.parse(targetUri)
+                val path = parsed.path
+                if (parsed.scheme == "file" && !path.isNullOrBlank()) {
+                    val file = File(path)
+                    if (file.canonicalPath.startsWith(appCtx.filesDir.canonicalPath) && file.exists()) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+        target.thumbUri?.let { tUri ->
+            runCatching {
+                val parsed = Uri.parse(tUri)
+                val path = parsed.path
+                if (parsed.scheme == "file" && !path.isNullOrBlank()) {
+                    val file = File(path)
+                    if (file.canonicalPath.startsWith(appCtx.filesDir.canonicalPath) && file.exists()) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+        showToast("Deleted ${target.name}")
     }
 
     fun quickAddText(text: String = "New caption") {
@@ -1105,13 +1458,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Layer is locked")
             return
         }
-        pushUndoSnapshot()
-        updateCurrentProjectAndList { p ->
-            p.copy(
-                clips = p.clips.map { if (it.id == target.id) it.copy(mediaUri = uri, name = name, gradientEndHex = null) else it },
+        viewModelScope.launch {
+            val cachedUri = WebAndMediaTools.copyUriToOfflineCache(getApplication(), uri, name)
+            val info = LocalMediaHelper.inspectAndThumbnail(
+                context = getApplication(),
+                uriString = cachedUri,
+                fallbackName = name,
+                fallbackKind = target.mediaKind.ifBlank { if (target.trackType == TrackType.AUDIO) "audio" else "image" },
+                fallbackDurationMs = target.durationMs,
             )
+            pushUndoSnapshot()
+            updateCurrentProjectAndList { p ->
+                val updatedClips = p.clips.map {
+                    if (it.id == target.id) {
+                        it.copy(
+                            mediaUri = cachedUri,
+                            mediaKind = info.kind,
+                            thumbUri = info.thumbUri,
+                            name = info.displayName,
+                            durationMs = if (info.kind == "video" || info.kind == "audio") info.durationMs else it.durationMs,
+                            gradientEndHex = null,
+                        )
+                    } else it
+                }
+                val maxDur = updatedClips.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+                p.copy(clips = updatedClips, durationMs = maxDur)
+            }
+            showToast("Clip media replaced")
         }
-        showToast("Clip media replaced")
     }
 
     fun splitAtPlayhead() {

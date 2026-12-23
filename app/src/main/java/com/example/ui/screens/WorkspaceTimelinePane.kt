@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
+import android.os.Build
+import android.view.Surface as AndroidSurface
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -56,17 +67,22 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
+import com.example.data.displayThumbUri
+import com.example.data.isAudioMedia
+import com.example.data.isVideoMedia
 import com.example.ui.components.RenameProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.UrlImportModal
@@ -222,6 +238,63 @@ fun WorkspaceTimelinePane(
         }
     }
 
+    // Real A1 audio clip playback synced with timeline playhead, volume & mute
+    val ctx = LocalContext.current
+    val audioPlayer = remember { MediaPlayer() }
+    var loadedAudioUri by remember { mutableStateOf<String?>(null) }
+    var audioPrepared by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                audioPlayer.stop()
+                audioPlayer.release()
+            }
+        }
+    }
+
+    LaunchedEffect(activeAudioClip?.mediaUri, activeAudioClip?.id, isPlaying, playheadMs / 120L) {
+        val clip = activeAudioClip
+        val uriStr = clip?.mediaUri?.takeIf { clip.isAudioMedia() && it.isNotBlank() }
+        if (uriStr == null || !isPlaying) {
+            if (audioPrepared && runCatching { audioPlayer.isPlaying }.getOrDefault(false)) {
+                runCatching { audioPlayer.pause() }
+            }
+            return@LaunchedEffect
+        }
+        val relMs = (playheadMs - clip.startTimeMs).coerceAtLeast(0L).toInt()
+        val vol = clip.volume.coerceIn(0f, 1f)
+        if (loadedAudioUri != uriStr) {
+            loadedAudioUri = uriStr
+            audioPrepared = false
+            runCatching {
+                audioPlayer.reset()
+                audioPlayer.setDataSource(ctx, Uri.parse(uriStr))
+                audioPlayer.setOnPreparedListener { mp ->
+                    audioPrepared = true
+                    runCatching {
+                        mp.setVolume(vol, vol)
+                        mp.seekTo(relMs.coerceAtMost(mp.duration.coerceAtLeast(0)))
+                        mp.start()
+                    }
+                }
+                audioPlayer.setOnErrorListener { _, _, _ ->
+                    audioPrepared = false
+                    true
+                }
+                audioPlayer.prepareAsync()
+            }
+        } else if (audioPrepared) {
+            runCatching {
+                audioPlayer.setVolume(vol, vol)
+                if (abs(audioPlayer.currentPosition - relMs) > 380) {
+                    audioPlayer.seekTo(relMs.coerceAtMost(audioPlayer.duration.coerceAtLeast(0)))
+                }
+                if (!audioPlayer.isPlaying) audioPlayer.start()
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -310,79 +383,40 @@ fun WorkspaceTimelinePane(
         }
         HorizontalDivider(thickness = 1.dp, color = palette.line)
 
-        // #edStageWrap (live preview stage)
-        Box(
+        // #edStageWrap (100% full-bleed borderless preview stage matching index.html)
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color(0xFF04060B))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .background(Color.Black),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = if (holdOriginal) "ORIGINAL (Unedited)" else "Preview · ${project.aspectRatio}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (holdOriginal) Color(0xFFFACC15) else Color(0xFF94A3B8),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (activeVideoClip != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (holdOriginal) Color(0x44FACC15) else Color(0x22FFFFFF))
-                            .border(1.dp, if (holdOriginal) Color(0xFFFACC15) else Color(0x33FFFFFF), RoundedCornerShape(8.dp))
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        holdOriginal = true
-                                        tryAwaitRelease()
-                                        holdOriginal = false
-                                    },
-                                )
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = if (holdOriginal) "Original" else "Compare",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = { viewModel.toggleSafeArea() },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (safeArea) Color(0x336366F1) else Color(0x22FFFFFF),
-                    border = BorderStroke(1.dp, if (safeArea) Color(0xFF6366F1) else Color(0x33FFFFFF)),
-                ) {
-                    Text(
-                        text = if (safeArea) "Safe: On" else "Safe: Off",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
+            val boxW = maxWidth
+            val boxH = maxHeight
+            val stagePair = if (boxH > 0.dp && (boxW / boxH) > aspectFloat) {
+                (boxH * aspectFloat) to boxH
+            } else {
+                boxW to (boxW / aspectFloat)
             }
+            val stageW = stagePair.first
+            val stageH = stagePair.second
 
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(top = 24.dp, bottom = 6.dp)
-                    .aspectRatio(aspectFloat)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(width = stageW, height = stageH)
+                    .clipToBounds()
                     .background(Brush.linearGradient(listOf(Color(0xFF141B38), Color(0xFF1E1038))))
-                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)),
+                    .pointerInput(activeVideoClip?.id) {
+                        if (activeVideoClip != null) {
+                            detectTapGestures(
+                                onPress = {
+                                    holdOriginal = true
+                                    tryAwaitRelease()
+                                    holdOriginal = false
+                                },
+                            )
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (activeVideoClip != null) {
@@ -484,9 +518,34 @@ fun WorkspaceTimelinePane(
                             .then(if (fxBlurDp > 0.dp) Modifier.blur(fxBlurDp) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (activeVideoClip.mediaUri != null) {
+                        val clipMediaUri = activeVideoClip.mediaUri
+                        val isVideo = activeVideoClip.isVideoMedia() && !clipMediaUri.isNullOrBlank()
+                        val posterUri = activeVideoClip.displayThumbUri()
+                        if (isVideo && clipMediaUri != null) {
+                            val relMs = (playheadMs - activeVideoClip.startTimeMs).coerceAtLeast(0L)
+                            val videoVol = if (project.laneMeta[activeVideoClip.trackId]?.muted == true) 0f else activeVideoClip.volume.coerceIn(0f, 1f)
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (posterUri != null) {
+                                    AsyncImage(
+                                        model = posterUri,
+                                        contentDescription = activeVideoClip.name,
+                                        contentScale = ContentScale.Crop,
+                                        colorFilter = colorFilter,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                TimelineVideoSurface(
+                                    uriString = clipMediaUri,
+                                    positionMs = relMs,
+                                    isPlaying = isPlaying && !activeVideoClip.frozen,
+                                    speed = activeVideoClip.speed,
+                                    volume = videoVol,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        } else if (posterUri != null) {
                             AsyncImage(
-                                model = activeVideoClip.mediaUri,
+                                model = posterUri,
                                 contentDescription = activeVideoClip.name,
                                 contentScale = ContentScale.Crop,
                                 colorFilter = colorFilter,
@@ -711,6 +770,90 @@ fun WorkspaceTimelinePane(
                         drawLine(strokeColor, Offset(size.width * 0.1f, size.height * 0.1f), Offset(size.width * 0.1f, size.height * 0.9f), 1.5f, pathEffect = dash)
                         drawLine(strokeColor, Offset(size.width * 0.9f, size.height * 0.1f), Offset(size.width * 0.9f, size.height * 0.9f), 1.5f, pathEffect = dash)
                     }
+                }
+            }
+
+            // Overlaid .edPrevBar with subtle scrim so controls float cleanly over 100% full-bleed preview
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x99000000), Color.Transparent),
+                        ),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (holdOriginal) "ORIGINAL (Unedited)" else "Preview · ${project.aspectRatio}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (holdOriginal) Color(0xFFFACC15) else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (activeVideoClip != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (holdOriginal) Color(0x66FACC15) else Color(0x55000000))
+                            .border(1.dp, if (holdOriginal) Color(0xFFFACC15) else Color(0x44FFFFFF), RoundedCornerShape(8.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        holdOriginal = true
+                                        tryAwaitRelease()
+                                        holdOriginal = false
+                                    },
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (holdOriginal) "Original" else "Compare",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { viewModel.toggleSafeArea() },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (safeArea) Color(0x666366F1) else Color(0x55000000),
+                    border = BorderStroke(1.dp, if (safeArea) Color(0xFF818CF8) else Color(0x44FFFFFF)),
+                ) {
+                    Text(
+                        text = if (safeArea) "Safe: On" else "Safe: Off",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            // #edHoldHint matching index.html when FX / Filter / Adjust / Quality is active
+            if (activeVideoClip != null && activeSubId in listOf("fx_presets", "filter_presets", "adjust_all", "quality")) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xAA000000),
+                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                ) {
+                    Text(
+                        text = if (holdOriginal) "Showing original clip" else "Press and hold to see original version",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
                 }
             }
         }
@@ -1077,3 +1220,115 @@ fun formatTimecode(ms: Long): String {
     val centis = (ms % 1000L) / 10L
     return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
 }
+
+/**
+ * Renders real local/cached video frames inside a TextureView so Compose clip(), mask shapes,
+ * crop, scale, rotation, opacity, vignette, and caption overlays all composite cleanly on top.
+ */
+@Composable
+private fun TimelineVideoSurface(
+    uriString: String,
+    positionMs: Long,
+    isPlaying: Boolean,
+    speed: Float,
+    volume: Float,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val player = remember { MediaPlayer() }
+    var prepared by remember { mutableStateOf(false) }
+    var loadedUri by remember { mutableStateOf<String?>(null) }
+    var surfaceReady by remember { mutableStateOf(false) }
+
+    fun applyPlaybackState(mp: MediaPlayer, targetPosMs: Long, play: Boolean, spd: Float, vol: Float) {
+        runCatching {
+            val safeVol = vol.coerceIn(0f, 1f)
+            mp.setVolume(safeVol, safeVol)
+            val dur = mp.duration.coerceAtLeast(0)
+            val clampedTarget = targetPosMs.coerceAtLeast(0L).toInt().let { if (dur > 0) it.coerceAtMost(dur) else it }
+            if (abs(mp.currentPosition - clampedTarget) > if (play) 420 else 120) {
+                mp.seekTo(clampedTarget)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && play) {
+                val safeSpd = spd.coerceIn(0.25f, 4.0f)
+                val params = mp.playbackParams ?: PlaybackParams()
+                if (abs(params.speed - safeSpd) > 0.05f) {
+                    params.speed = safeSpd
+                    mp.playbackParams = params
+                }
+            }
+            if (play && !mp.isPlaying) {
+                mp.start()
+            } else if (!play && mp.isPlaying) {
+                mp.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(uriString, surfaceReady) {
+        if (!surfaceReady) return@LaunchedEffect
+        if (loadedUri != uriString) {
+            loadedUri = uriString
+            prepared = false
+            runCatching {
+                player.reset()
+                val uri = Uri.parse(uriString)
+                if (uri.scheme == "file" && uri.path != null) {
+                    player.setDataSource(uri.path)
+                } else {
+                    player.setDataSource(context, uri)
+                }
+                player.setOnPreparedListener { mp ->
+                    prepared = true
+                    applyPlaybackState(mp, positionMs, isPlaying, speed, volume)
+                }
+                player.setOnErrorListener { _, _, _ ->
+                    prepared = false
+                    true
+                }
+                player.prepareAsync()
+            }
+        }
+    }
+
+    LaunchedEffect(prepared, positionMs / 100L, isPlaying, speed, volume) {
+        if (prepared) {
+            applyPlaybackState(player, positionMs, isPlaying, speed, volume)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                player.stop()
+                player.release()
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                        runCatching { player.setSurface(AndroidSurface(surface)) }
+                        surfaceReady = true
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+
+                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                        surfaceReady = false
+                        runCatching { player.setSurface(null) }
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+                }
+            }
+        },
+        modifier = modifier,
+    )
+}
+

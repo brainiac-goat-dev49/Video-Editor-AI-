@@ -19,15 +19,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,8 +73,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.AppPermissionsHelper
 import com.example.data.GeminiByokClient
+import com.example.data.LocalMediaHelper
 import com.example.data.VoiceAndSpeechEngine
+import com.example.data.WebAndMediaTools
+import com.example.ui.components.MicrophoneRationaleDialog
 import com.example.ui.components.StudioGhostButton
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioInputField
@@ -108,6 +118,7 @@ fun AutoCaptionsScreen(
     DisposableEffect(Unit) { onDispose { voiceEngine.release() } }
 
     var mediaUri by remember { mutableStateOf<String?>(null) }
+    var mediaThumbUri by remember { mutableStateOf<String?>(null) }
     var mediaTitle by remember { mutableStateOf("Import Video, Audio, or Text to begin") }
     var selectedLangLabel by remember { mutableStateOf(CAP_LANGUAGES.first().first) }
     var selectedLangTag by remember { mutableStateOf(CAP_LANGUAGES.first().second) }
@@ -128,6 +139,7 @@ fun AutoCaptionsScreen(
 
     var isBusy by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
+    var showMicRationale by remember { mutableStateOf(false) }
     var statusTxt by remember { mutableStateOf("") }
 
     LaunchedEffect(isPlaying, totalDurSec) {
@@ -143,9 +155,15 @@ fun AutoCaptionsScreen(
 
     val visualPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            mediaUri = uri.toString()
-            mediaTitle = uri.lastPathSegment?.substringAfterLast('/') ?: "Imported media"
-            statusTxt = "Visual media ready — run AI Auto-Caption or Dictate"
+            statusTxt = "Caching media offline..."
+            scope.launch {
+                val cached = WebAndMediaTools.copyUriToOfflineCache(context, uri.toString(), "caption_media")
+                val info = LocalMediaHelper.inspectAndThumbnail(context, cached, "Imported media")
+                mediaUri = cached
+                mediaThumbUri = info.thumbUri
+                mediaTitle = info.displayName
+                statusTxt = "${info.kind.replaceFirstChar { it.uppercase() }} ready offline — run AI Auto-Caption or Dictate"
+            }
         }
     }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -213,7 +231,20 @@ fun AutoCaptionsScreen(
         Modifier.background(palette.bg)
     }
 
-    Box(modifier = Modifier.fillMaxSize().then(bgMod).statusBarsPadding()) {
+    val imeVisible = WindowInsets.isImeVisible
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(bgMod)
+            .statusBarsPadding()
+            .then(
+                if (imeVisible) {
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -221,7 +252,7 @@ fun AutoCaptionsScreen(
                 .align(Alignment.TopCenter)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = if (isWideScreen) 24.dp else 16.dp, vertical = 14.dp)
-                .padding(bottom = if (isWideScreen) 32.dp else 96.dp),
+                .padding(bottom = if (isWideScreen || imeVisible) 24.dp else 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Top bar
@@ -318,7 +349,7 @@ fun AutoCaptionsScreen(
                                         onError = { err -> isDictating = false; statusTxt = err },
                                     )
                                 } else {
-                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    showMicRationale = true
                                 }
                             }
                         })
@@ -383,9 +414,10 @@ fun AutoCaptionsScreen(
                             .background(Color(0xFF070A14)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (mediaUri != null) {
+                        val previewModel = mediaThumbUri ?: mediaUri
+                        if (previewModel != null) {
                             AsyncImage(
-                                model = mediaUri,
+                                model = previewModel,
                                 contentDescription = mediaTitle,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -576,6 +608,21 @@ fun AutoCaptionsScreen(
                 }
             }
         }
+    }
+
+    if (showMicRationale) {
+        MicrophoneRationaleDialog(
+            featureName = "Live Speech-to-Text Captions",
+            onAllow = {
+                showMicRationale = false
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onOpenSettings = {
+                showMicRationale = false
+                AppPermissionsHelper.openAppSettings(context)
+            },
+            onDismiss = { showMicRationale = false },
+        )
     }
 }
 

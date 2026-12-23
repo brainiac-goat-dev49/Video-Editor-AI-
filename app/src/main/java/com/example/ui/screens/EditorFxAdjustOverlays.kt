@@ -1,18 +1,23 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,10 +29,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,21 +41,154 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.ui.components.StudioIcons
 import com.example.ui.theme.LocalStudioPalette
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val TEAL_ACCENT = Color(0xFF14B8A6)
+private val TEAL_ACCENT = Color(0xFF2DD4BF)
+
+/**
+ * Exact port of edMakeRuler() from index.html (lines 8127-8149):
+ * 40 vertical ticks (major every 5th, teal center tick if symmetric -N..+N),
+ * white vertical pill thumb, drag anywhere on ruler to scrub, double-tap to reset.
+ */
+@Composable
+fun StudioTickRuler(
+    label: String,
+    valueText: String,
+    value: Float,
+    min: Float,
+    max: Float,
+    defaultValue: Float = 0f,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalStudioPalette.current
+    val density = LocalDensity.current
+    val span = (max - min).coerceAtLeast(0.0001f)
+    val frac = ((value - min) / span).coerceIn(0f, 1f)
+    val hasZeroCenter = min < 0f && max > 0f
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.mut,
+                maxLines = 1,
+            )
+            Text(
+                text = valueText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (abs(value - defaultValue) > span * 0.01f) TEAL_ACCENT else palette.txt,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF131722))
+                .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+                .pointerInput(min, max, defaultValue) {
+                    detectTapGestures(
+                        onDoubleTap = { onValueChange(defaultValue) },
+                        onTap = { pos ->
+                            val f = (pos.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                            onValueChange(min + f * span)
+                        },
+                    )
+                }
+                .pointerInput(min, max) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val f = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onValueChange(min + f * span)
+                    }
+                }
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val ticks = 40
+                val padX = 2.dp.toPx()
+                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val zeroIdx = if (hasZeroCenter) (((0f - min) / span) * ticks).roundToInt() else -1
+
+                for (i in 0..ticks) {
+                    val x = padX + (i / ticks.toFloat()) * usableW
+                    val isMaj = i % 5 == 0
+                    val isZero = hasZeroCenter && abs(i - zeroIdx) == 0
+                    val h = when {
+                        isZero -> 18.dp.toPx()
+                        isMaj -> 14.dp.toPx()
+                        else -> 8.dp.toPx()
+                    }
+                    val tickCol = when {
+                        isZero -> TEAL_ACCENT
+                        isMaj -> if (palette.isLight) Color(0xFF475569) else Color(0xFF94A3B8)
+                        else -> if (palette.isLight) Color(0xFF94A3B8) else Color(0xFF475569)
+                    }
+                    drawLine(
+                        color = tickCol,
+                        start = Offset(x, centerY - h / 2f),
+                        end = Offset(x, centerY + h / 2f),
+                        strokeWidth = if (isZero) 2.2.dp.toPx() else if (isMaj) 1.5.dp.toPx() else 1.dp.toPx(),
+                    )
+                }
+
+                // Active vertical white pill thumb (.edRulerThumb)
+                val thumbX = padX + frac * usableW
+                val thumbW = 6.dp.toPx()
+                val thumbH = 22.dp.toPx()
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
+                    size = Size(thumbW, thumbH),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                )
+                drawRoundRect(
+                    color = TEAL_ACCENT,
+                    topLeft = Offset(thumbX - thumbW / 2f + 1.5f, centerY - thumbH / 2f + 3f),
+                    size = Size((thumbW - 3f).coerceAtLeast(1.5f), (thumbH - 6f).coerceAtLeast(4f)),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun FxOrFilterGridOverlay(
@@ -61,6 +198,8 @@ fun FxOrFilterGridOverlay(
     onChangeFxSpeed: (Float) -> Unit,
     onChangeFxRange: (Float) -> Unit,
     onResetSheet: () -> Unit,
+    onOpenSub: ((String, String) -> Unit)? = null,
+    onApplyToAll: (() -> Unit)? = null,
     onDone: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
@@ -85,7 +224,34 @@ fun FxOrFilterGridOverlay(
             .fillMaxWidth()
             .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xFF0A0D16)),
     ) {
-        // Search row + Done checkmark
+        // Optional Top Tabs for Filter suite (.edFxTopTabs) matching Screenshot_20261119-151052.png
+        if (isFilter && onOpenSub != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (palette.isLight) Color.White else Color(0xFF0E1320))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OverlayHeaderTab("Presets", active = false, dot = true) { curTab = "Trending" }
+                    OverlayHeaderTab("Filters", active = true, dot = false) {}
+                    OverlayHeaderTab("Adjust", active = false, dot = false) { onOpenSub("adjust", "adjust_all") }
+                    OverlayHeaderTab("Video quality", active = false, dot = false) { onOpenSub("edit", "quality") }
+                }
+                IconButton(onClick = onDone) {
+                    Icon(StudioIcons.Check, contentDescription = "Done", tint = TEAL_ACCENT, modifier = Modifier.size(19.dp))
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = palette.line)
+        }
+
+        // Search row (+ Done check for Effects; + Apply to all for Filters)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -107,7 +273,7 @@ fun FxOrFilterGridOverlay(
                 Box(modifier = Modifier.weight(1f)) {
                     if (search.isEmpty()) {
                         Text(
-                            text = if (isFilter) "Search filters" else "Search effects",
+                            text = if (isFilter) "Search filters" else "People are searching blur",
                             fontSize = 12.sp,
                             color = palette.mut,
                         )
@@ -117,17 +283,35 @@ fun FxOrFilterGridOverlay(
                         onValueChange = { search = it },
                         singleLine = true,
                         textStyle = TextStyle(color = palette.txt, fontSize = 12.sp),
-                        cursorBrush = SolidColor(palette.acc),
+                        cursorBrush = SolidColor(TEAL_ACCENT),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
-            IconButton(onClick = onDone) {
-                Icon(StudioIcons.Check, contentDescription = "Done", tint = palette.txt, modifier = Modifier.size(20.dp))
+            if (isFilter && onApplyToAll != null) {
+                Surface(
+                    onClick = onApplyToAll,
+                    shape = RoundedCornerShape(9.dp),
+                    color = if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF1A1F2E),
+                    border = BorderStroke(1.dp, palette.line),
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Text(
+                        text = "Apply to all",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.txt,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            } else {
+                IconButton(onClick = onDone) {
+                    Icon(StudioIcons.Check, contentDescription = "Done", tint = TEAL_ACCENT, modifier = Modifier.size(20.dp))
+                }
             }
         }
 
-        // Category tabs
+        // Category tabs with teal underline & optional active dot
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -144,24 +328,38 @@ fun FxOrFilterGridOverlay(
                         .padding(vertical = 4.dp, horizontal = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = tab,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color = if (on) palette.txt else palette.mut,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = tab,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (on) palette.txt else palette.mut,
+                        )
+                        if (tab == "Trending") {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(TEAL_ACCENT),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(3.dp))
                     Box(
                         modifier = Modifier
-                            .width(18.dp)
-                            .height(2.dp)
+                            .width(20.dp)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
                             .background(if (on) TEAL_ACCENT else Color.Transparent),
                     )
                 }
             }
         }
 
-        // Grid of thumbnails
+        // 4-Column Grid of FX / Filter Thumbnails
         if (filtered.isEmpty()) {
             EmptyOverlayNote("No matches")
         } else {
@@ -170,7 +368,7 @@ fun FxOrFilterGridOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 172.dp)
+                    .heightIn(max = 176.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -198,8 +396,8 @@ fun FxOrFilterGridOverlay(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(54.dp)
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .height(58.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(
                                             if (item.key == "none") {
                                                 Brush.linearGradient(listOf(Color(0xFF1F2937), Color(0xFF111827)))
@@ -210,10 +408,21 @@ fun FxOrFilterGridOverlay(
                                         .border(
                                             width = if (isOn) 2.dp else 1.dp,
                                             color = if (isOn) TEAL_ACCENT else Color.White.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(9.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
+                                    if (item.key != "none") {
+                                        // Top-right pro/badge indicator dot mirroring CapCut/HTML tile badge
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isOn) TEAL_ACCENT else Color.White.copy(alpha = 0.35f)),
+                                        )
+                                    }
                                     if (item.key == "none") {
                                         Text("⊘", fontSize = 18.sp, color = Color(0xFFCBD5E1))
                                     } else if (isOn) {
@@ -250,7 +459,7 @@ fun FxOrFilterGridOverlay(
             }
         }
 
-        // Bottom Speed / Range adjust sheet
+        // Bottom Adjust Sheet (Reset | Effect Name | Check + StudioTickRuler)
         if (showAdjustSheet && activeKey != "none") {
             HorizontalDivider(thickness = 1.dp, color = palette.line)
             val activeLabel = items.firstOrNull { it.key == activeKey }?.label ?: "Adjust"
@@ -258,8 +467,8 @@ fun FxOrFilterGridOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(if (palette.isLight) Color.White else Color(0xFF101524))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -268,9 +477,10 @@ fun FxOrFilterGridOverlay(
                 ) {
                     Row(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onResetSheet)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -279,33 +489,29 @@ fun FxOrFilterGridOverlay(
                     }
                     Text(activeLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.txt)
                     IconButton(onClick = { showAdjustSheet = false }) {
-                        Icon(StudioIcons.Check, contentDescription = "Close adjust", tint = palette.txt, modifier = Modifier.size(16.dp))
+                        Icon(StudioIcons.Check, contentDescription = "Close adjust", tint = TEAL_ACCENT, modifier = Modifier.size(17.dp))
                     }
                 }
                 if (!isFilter) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Speed", fontSize = 11.sp, color = palette.mut, modifier = Modifier.width(44.dp))
-                        Slider(
-                            value = clip.fxSpeed,
-                            onValueChange = onChangeFxSpeed,
-                            valueRange = 0f..2f,
-                            colors = SliderDefaults.colors(thumbColor = TEAL_ACCENT, activeTrackColor = TEAL_ACCENT),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("${"%.2f".format(clip.fxSpeed)}x", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.width(40.dp))
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Range", fontSize = 11.sp, color = palette.mut, modifier = Modifier.width(44.dp))
-                    Slider(
-                        value = clip.fxRange,
-                        onValueChange = onChangeFxRange,
-                        valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(thumbColor = TEAL_ACCENT, activeTrackColor = TEAL_ACCENT),
-                        modifier = Modifier.weight(1f),
+                    StudioTickRuler(
+                        label = "Speed",
+                        valueText = "${"%.2f".format(clip.fxSpeed)}x",
+                        value = clip.fxSpeed,
+                        min = 0f,
+                        max = 2f,
+                        defaultValue = 1f,
+                        onValueChange = { onChangeFxSpeed((it * 20f).roundToInt() / 20f) },
                     )
-                    Text("${clip.fxRange.roundToInt()}%", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.width(40.dp))
                 }
+                StudioTickRuler(
+                    label = if (isFilter) "Intensity" else "Range",
+                    valueText = "${clip.fxRange.roundToInt()}%",
+                    value = clip.fxRange,
+                    min = 0f,
+                    max = 100f,
+                    defaultValue = 100f,
+                    onValueChange = { onChangeFxRange(it.roundToInt().toFloat()) },
+                )
             }
         }
     }
@@ -332,10 +538,11 @@ fun AdjustColorOverlay(
             .fillMaxWidth()
             .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xFF0A0D16)),
     ) {
-        // Top Tabs: Presets | Filters | Adjust | Video quality | Check
+        // Top Tabs: Presets • | Filters | Adjust | Video quality | Check
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(if (palette.isLight) Color.White else Color(0xFF0E1320))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -351,7 +558,7 @@ fun AdjustColorOverlay(
                 OverlayHeaderTab("Video quality", active = false, dot = false) { onOpenSub("edit", "quality") }
             }
             IconButton(onClick = onDone) {
-                Icon(StudioIcons.Check, contentDescription = "Done", tint = palette.txt, modifier = Modifier.size(19.dp))
+                Icon(StudioIcons.Check, contentDescription = "Done", tint = TEAL_ACCENT, modifier = Modifier.size(19.dp))
             }
         }
 
@@ -364,16 +571,27 @@ fun AdjustColorOverlay(
         ) {
             listOf("smart" to "Smart", "customize" to "Customize").forEach { (id, label) ->
                 val on = mode == id
-                Text(
-                    text = label,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    color = if (on) TEAL_ACCENT else palette.mut,
+                Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { mode = id }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
-                )
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (on) TEAL_ACCENT else palette.mut,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(20.dp)
+                            .height(2.dp)
+                            .background(if (on) TEAL_ACCENT else Color.Transparent),
+                    )
+                }
             }
         }
 
@@ -404,8 +622,8 @@ fun AdjustColorOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(StudioIcons.Spark, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Text("Apply Smart look", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Icon(StudioIcons.Spark, contentDescription = null, tint = Color(0xFF042F2E), modifier = Modifier.size(14.dp))
+                            Text("Apply Smart look", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF042F2E))
                         }
                     }
                 }
@@ -413,12 +631,12 @@ fun AdjustColorOverlay(
         } else if (!kindOk || clip == null) {
             EmptyOverlayNote("Adjust applies to video and image clips — select one on the timeline (or an effect/filter clip).")
         } else {
-            // 17 parameter horizontal strip
+            // 17 parameter horizontal strip (with Free badge on Clarity + cyan pdot)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ED_ADJ_PARAMS.forEach { p ->
@@ -426,9 +644,9 @@ fun AdjustColorOverlay(
                     val mod = adjIsModified(clip, p.id)
                     Column(
                         modifier = Modifier
-                            .width(60.dp)
+                            .width(62.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSel) palette.acc.copy(alpha = 0.2f) else Color.Transparent)
+                            .background(if (isSel) TEAL_ACCENT.copy(alpha = 0.14f) else Color.Transparent)
                             .border(1.dp, if (isSel) TEAL_ACCENT else Color.Transparent, RoundedCornerShape(10.dp))
                             .clickable { selectedParamId = p.id }
                             .padding(vertical = 6.dp, horizontal = 4.dp),
@@ -436,7 +654,18 @@ fun AdjustColorOverlay(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (p.tag != null) {
-                            Text(p.tag, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = TEAL_ACCENT)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = TEAL_ACCENT.copy(alpha = 0.2f),
+                            ) {
+                                Text(
+                                    p.tag,
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = TEAL_ACCENT,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
                         }
                         if (p.id == "hsl") {
                             Text("HSL", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = if (isSel) TEAL_ACCENT else palette.txt)
@@ -459,22 +688,53 @@ fun AdjustColorOverlay(
                 }
             }
 
-            // Active slider(s)
+            // Active tick ruler(s) (matching StudioTickRuler in index.html lines 8879-8916)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (selectedParamId == "hsl") {
-                    LabeledIntSlider("Hue", clip.hslH, -180, 180, "°") { onChangeHsl(it, clip.hslS, clip.hslL) }
-                    LabeledIntSlider("Saturation", clip.hslS, -100, 100, "") { onChangeHsl(clip.hslH, it, clip.hslL) }
-                    LabeledIntSlider("Luminance", clip.hslL, -100, 100, "") { onChangeHsl(clip.hslH, clip.hslS, it) }
+                    StudioTickRuler(
+                        label = "Hue",
+                        valueText = "${clip.hslH}°",
+                        value = clip.hslH.toFloat(),
+                        min = -180f,
+                        max = 180f,
+                        defaultValue = 0f,
+                        onValueChange = { onChangeHsl(it.roundToInt(), clip.hslS, clip.hslL) },
+                    )
+                    StudioTickRuler(
+                        label = "Saturation",
+                        valueText = "${clip.hslS}",
+                        value = clip.hslS.toFloat(),
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        onValueChange = { onChangeHsl(clip.hslH, it.roundToInt(), clip.hslL) },
+                    )
+                    StudioTickRuler(
+                        label = "Luminance",
+                        valueText = "${clip.hslL}",
+                        value = clip.hslL.toFloat(),
+                        min = -100f,
+                        max = 100f,
+                        defaultValue = 0f,
+                        onValueChange = { onChangeHsl(clip.hslH, clip.hslS, it.roundToInt()) },
+                    )
                 } else {
                     val def = ED_ADJ_PARAMS.firstOrNull { it.id == selectedParamId } ?: ED_ADJ_PARAMS.first()
                     val v = adjGetValue(clip, def.id)
-                    LabeledIntSlider(def.label, v, def.min, def.max, if (def.id == "hue") "°" else "") {
-                        onChangeParam(def.id, it)
-                    }
+                    StudioTickRuler(
+                        label = def.label,
+                        valueText = if (def.id == "hue") "${v}°" else "$v",
+                        value = v.toFloat(),
+                        min = def.min.toFloat(),
+                        max = def.max.toFloat(),
+                        defaultValue = 0f,
+                        onValueChange = { onChangeParam(def.id, it.roundToInt()) },
+                    )
                 }
             }
         }
@@ -532,28 +792,39 @@ private fun OverlayHeaderTab(
     onClick: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
-    Row(
+    Column(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-            color = if (active) palette.txt else palette.mut,
-        )
-        if (dot) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(TEAL_ACCENT),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (active) palette.txt else palette.mut,
             )
+            if (dot) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(TEAL_ACCENT),
+                )
+            }
         }
+        Spacer(modifier = Modifier.height(2.dp))
+        Box(
+            modifier = Modifier
+                .width(18.dp)
+                .height(2.dp)
+                .background(if (active) TEAL_ACCENT else Color.Transparent),
+        )
     }
 }
 
@@ -566,22 +837,16 @@ fun LabeledIntSlider(
     unit: String,
     onValueChange: (Int) -> Unit,
 ) {
-    val palette = LocalStudioPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(label, fontSize = 11.sp, color = palette.mut, modifier = Modifier.width(68.dp), maxLines = 1)
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { onValueChange(it.roundToInt()) },
-            valueRange = min.toFloat()..max.toFloat(),
-            colors = SliderDefaults.colors(thumbColor = TEAL_ACCENT, activeTrackColor = TEAL_ACCENT),
-            modifier = Modifier.weight(1f),
-        )
-        Text("$value$unit", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.width(42.dp))
-    }
+    val defVal = remember(min, max) { if (min == 0) 0 else if (min < 0 && max > 0) 0 else ((min + max) / 2) }
+    StudioTickRuler(
+        label = label,
+        valueText = "$value$unit",
+        value = value.toFloat(),
+        min = min.toFloat(),
+        max = max.toFloat(),
+        defaultValue = defVal.toFloat(),
+        onValueChange = { onValueChange(it.roundToInt()) },
+    )
 }
 
 @Composable

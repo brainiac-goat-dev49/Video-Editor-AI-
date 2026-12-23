@@ -17,15 +17,21 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -212,7 +218,20 @@ fun AiPosterScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().then(bgMod).statusBarsPadding()) {
+    val imeVisible = WindowInsets.isImeVisible
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(bgMod)
+            .statusBarsPadding()
+            .then(
+                if (imeVisible) {
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -220,7 +239,7 @@ fun AiPosterScreen(
                 .align(Alignment.TopCenter)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = if (isWideScreen) 24.dp else 16.dp, vertical = 14.dp)
-                .padding(bottom = if (isWideScreen) 32.dp else 96.dp),
+                .padding(bottom = if (isWideScreen || imeVisible) 24.dp else 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Header (.stTopBar)

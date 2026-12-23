@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,14 +9,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.AppPage
+import com.example.data.AppUpdateManager
 import com.example.ui.CineAiApp
 import com.example.viewmodel.EditorViewModel
 
 class MainActivity : ComponentActivity() {
+    private val openUpdatesSignal = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATES, false) == true) {
+            openUpdatesSignal.intValue += 1
+        }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -24,6 +33,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val editorViewModel: EditorViewModel = viewModel()
             val isLight by editorViewModel.isLightTheme.collectAsStateWithLifecycle()
+            val updatesTrigger by openUpdatesSignal
+
+            LaunchedEffect(updatesTrigger) {
+                if (updatesTrigger > 0) {
+                    editorViewModel.openPage(AppPage.UPDATES)
+                }
+            }
 
             LaunchedEffect(isLight) {
                 enableEdgeToEdge(
@@ -41,6 +57,14 @@ class MainActivity : ComponentActivity() {
             }
 
             CineAiApp(editorViewModel = editorViewModel)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATES, false)) {
+            openUpdatesSignal.intValue += 1
         }
     }
 }

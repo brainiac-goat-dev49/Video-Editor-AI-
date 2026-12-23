@@ -28,13 +28,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +50,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -55,6 +62,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AppPage
+import com.example.data.AppPermissionsHelper
+import com.example.data.AppUpdateState
+import com.example.ui.components.PermissionsConsentModal
 import com.example.ui.components.StudioGhostButton
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioPrimaryButton
@@ -758,11 +768,19 @@ private fun DocTableCard(headers: List<String>, rows: List<List<String>>) {
 @Composable
 fun AboutPage(
     isWideScreen: Boolean,
+    updateState: AppUpdateState,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdatesPage: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onBack: () -> Unit,
     onOpenDocs: () -> Unit,
 ) {
     BackHandler { onBack() }
     val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    var permTick by remember { mutableIntStateOf(0) }
+    val permStatus = remember(permTick) { AppPermissionsHelper.getStatus(context) }
+    var showPermsModal by remember { mutableStateOf(false) }
 
     DocsAndAboutContainer(isWideScreen) { pad ->
         LazyColumn(
@@ -892,6 +910,181 @@ fun AboutPage(
                     )
                 }
             }
+
+            // Panel 4: Check for Updates
+            item {
+                val rel = updateState.latestRelease
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card)
+                        .border(1.dp, if (updateState.hasUpdate) Color(0x6610B981) else palette.line, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(StudioIcons.Download, contentDescription = null, tint = if (updateState.hasUpdate) Color(0xFF10B981) else palette.acc, modifier = Modifier.size(16.dp))
+                            Text("Check for Updates", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (updateState.hasUpdate) Color(0x2210B981) else palette.optionBg,
+                            border = BorderStroke(1.dp, if (updateState.hasUpdate) Color(0x6610B981) else palette.line),
+                        ) {
+                            Text(
+                                text = when {
+                                    updateState.isChecking -> "Checking..."
+                                    updateState.hasUpdate && rel != null -> "New ${rel.versionTag}"
+                                    else -> "v${updateState.installedVersion}"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (updateState.hasUpdate) Color(0xFF10B981) else palette.mut,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    if (updateState.hasUpdate && rel != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(Color(0x1810B981))
+                                .border(1.dp, Color(0x5510B981), RoundedCornerShape(13.dp))
+                                .clickable(onClick = onOpenUpdatesPage)
+                                .padding(12.dp)
+                                .testTag("about_update_notification_card"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(StudioIcons.Bell, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Update available: ${rel.versionTag}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                                Text("Tap to view release notes & install.", fontSize = 11.5.sp, color = palette.mut)
+                            }
+                            Text("Open →", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF10B981))
+                        }
+                    } else {
+                        Text(
+                            text = when {
+                                updateState.errorMessage != null -> updateState.errorMessage.orEmpty()
+                                rel != null -> "You are running v${updateState.installedVersion} (latest published: ${rel.versionTag})."
+                                else -> "Installed version v${updateState.installedVersion}. Tap below to check GitHub Releases for new versions."
+                            },
+                            fontSize = 13.sp,
+                            color = palette.mut,
+                            lineHeight = 19.sp,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onCheckUpdates,
+                            enabled = !updateState.isChecking,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.acc, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("about_check_updates_btn"),
+                        ) {
+                            if (updateState.isChecking) {
+                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else {
+                                Icon(StudioIcons.Regen, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(if (updateState.isChecking) "Checking..." else "Check Now", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = if (updateState.hasUpdate) onInstallUpdate else onOpenUpdatesPage,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.line),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("about_open_updates_btn"),
+                        ) {
+                            Text(
+                                if (updateState.hasUpdate) "Install Update" else "Update Details",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.txt,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Panel 5: Permissions & Data Access
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.card)
+                        .border(1.dp, palette.line, RoundedCornerShape(18.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(StudioIcons.Lock, contentDescription = null, tint = palette.acc, modifier = Modifier.size(16.dp))
+                            Text("Permissions & Data Access", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (permStatus.allRuntimeGranted) Color(0x2210B981) else Color(0x22F59E0B),
+                            border = BorderStroke(1.dp, if (permStatus.allRuntimeGranted) Color(0x6610B981) else Color(0x66F59E0B)),
+                        ) {
+                            Text(
+                                text = if (permStatus.allRuntimeGranted) "All Granted" else "${permStatus.pendingRuntimeCount} Pending",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (permStatus.allRuntimeGranted) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Microphone: ${if (permStatus.micGranted) "Granted" else "Not granted"} · Notifications: ${if (permStatus.notificationsGranted) "Granted" else "Not granted"} · Media & Files: Scoped Photo Picker & Document Picker (zero broad gallery access).",
+                        fontSize = 12.5.sp,
+                        color = palette.mut,
+                        lineHeight = 18.sp,
+                    )
+                    StudioPrimaryButton(
+                        label = "Review & Grant Permissions",
+                        icon = StudioIcons.Check,
+                        onClick = { showPermsModal = true },
+                        modifier = Modifier.testTag("about_manage_permissions_btn"),
+                    )
+                }
+            }
         }
+    }
+
+    if (showPermsModal) {
+        PermissionsConsentModal(
+            onStatusUpdated = { permTick++ },
+            onDismiss = {
+                permTick++
+                showPermsModal = false
+            },
+        )
     }
 }

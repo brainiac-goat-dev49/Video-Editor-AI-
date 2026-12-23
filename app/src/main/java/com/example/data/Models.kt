@@ -21,6 +21,7 @@ enum class AppPage {
     DOCS,
     AI,
     ABOUT,
+    UPDATES,
     PROFILE,
     POSTER,
     CAPTIONS,
@@ -37,6 +38,27 @@ data class GroundingSource(
     val url: String,
 )
 
+data class ChatAttachment(
+    val name: String,
+    val kind: String = "link", // image | video | youtube | audio | doc | link
+    val uri: String? = null,
+    val durationLabel: String? = null,
+)
+
+data class ChatToolChip(
+    val name: String,
+    val label: String,
+    val status: String = "done", // done | err | run
+)
+
+data class ChatArtifact(
+    val title: String,
+    val kind: String = "clip",
+    val trackType: String = "VIDEO",
+    val durationMs: Long = 3500L,
+    val summary: String = "",
+)
+
 data class ChatMessage(
     val id: String,
     val role: ChatRole,
@@ -44,6 +66,10 @@ data class ChatMessage(
     val timestamp: Long = System.currentTimeMillis(),
     val seconds: Float = 0f,
     val error: Boolean = false,
+    val thoughtText: String = "",
+    val attachments: List<ChatAttachment> = emptyList(),
+    val tools: List<ChatToolChip> = emptyList(),
+    val artifacts: List<ChatArtifact> = emptyList(),
     val sources: List<GroundingSource> = emptyList(),
 )
 
@@ -67,6 +93,7 @@ data class ProjectMediaItem(
     val name: String,
     val kind: String = "image", // image | video | audio
     val uri: String? = null,
+    val thumbUri: String? = null,
     val gradientStartHex: String? = null,
     val gradientEndHex: String? = null,
     val durationMs: Long = 4000L,
@@ -126,6 +153,8 @@ data class TimelineClip(
     val textAlign: String = "center",
     val fontSize: Int = 28,
     val animation: String = "none",
+    val animMode: String = "in",
+    val animDuration: Float = 0.55f,
     val maskShape: String = "none",
     val qualityPreset: String = "Full HD (1080p)",
     val reversed: Boolean = false,
@@ -133,6 +162,8 @@ data class TimelineClip(
     val linkedGroupId: String? = null,
     val filterName: String = "Normal",
     val mediaUri: String? = null,
+    val mediaKind: String = "",
+    val thumbUri: String? = null,
     val textContent: String? = null,
 )
 

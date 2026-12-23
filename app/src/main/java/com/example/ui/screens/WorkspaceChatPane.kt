@@ -19,18 +19,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,8 +71,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ChatArtifact
+import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
 import com.example.data.ChatRole
+import com.example.data.ChatToolChip
 import com.example.data.IMAGE_MODEL_OPTIONS
 import com.example.data.ProjectAiOverride
 import com.example.data.TEXT_MODELS
@@ -143,8 +148,15 @@ fun WorkspaceChatPane(
         }
     }
 
+    val imeVisible = WindowInsets.isImeVisible
+
     LaunchedEffect(project.messages.size) {
         if (project.messages.isNotEmpty()) {
+            listState.animateScrollToItem(project.messages.lastIndex)
+        }
+    }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible && project.messages.isNotEmpty()) {
             listState.animateScrollToItem(project.messages.lastIndex)
         }
     }
@@ -160,8 +172,7 @@ fun WorkspaceChatPane(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(paneBg)
-            .imePadding(),
+            .background(paneBg),
     ) {
         // .chatPaneHeader
         Row(
@@ -323,23 +334,55 @@ fun WorkspaceChatPane(
                 }
             }
         } else {
+            val lastAiIndex = remember(project.messages) {
+                project.messages.indexOfLast { it.role == ChatRole.AI }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(project.messages, key = { it.id }) { msg ->
+                itemsIndexed(project.messages, key = { _, m -> m.id }) { idx, msg ->
                     ChatMessageBubble(
                         message = msg,
+                        isLastAi = !isGenerating && msg.role == ChatRole.AI && idx == lastAiIndex,
                         onCopy = {
                             clipboard.setText(AnnotatedString(msg.text))
                             viewModel.showToast("Copied message")
                         },
+                        onRegenerate = {
+                            viewModel.regenerateLastAiMessage()
+                        },
                         onOpenSource = { url ->
                             runCatching { uriHandler.openUri(url) }
+                        },
+                        onOpenAttachment = { att ->
+                            att.uri?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { url ->
+                                runCatching { uriHandler.openUri(url) }
+                            }
+                        },
+                        onAddArtifactToTimeline = { art ->
+                            val track = runCatching { TrackType.valueOf(art.trackType.uppercase()) }
+                                .getOrDefault(TrackType.VIDEO)
+                            val colorHex = when (track) {
+                                TrackType.AUDIO -> "#0f766e"
+                                TrackType.TEXT -> "#9333ea"
+                                TrackType.EFFECT -> "#7c3aed"
+                                TrackType.FILTER -> "#0284c7"
+                                TrackType.OVERLAY -> "#db2777"
+                                TrackType.VIDEO -> "#4f46e5"
+                            }
+                            viewModel.addClipToCurrentProject(
+                                trackType = track,
+                                name = art.title.ifBlank { "AI Clip" },
+                                durationMs = art.durationMs.coerceAtLeast(1500L),
+                                colorHex = colorHex,
+                                textContent = if (track == TrackType.TEXT) art.summary.ifBlank { art.title } else null,
+                            )
+                            viewModel.showToast("Added \"${art.title}\" to timeline")
                         },
                     )
                 }
@@ -378,7 +421,8 @@ fun WorkspaceChatPane(
                     onValueChange = { inputText = it },
                     placeholder = "Ask AI to plan, script, caption, voiceover, or polish your video...",
                     singleLine = false,
-                    minLines = 2,
+                    minLines = 1,
+                    maxLines = 4,
                     modifier = Modifier.testTag("ws_chat_input"),
                 )
 
@@ -577,29 +621,62 @@ private fun TogglePillButton(
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessage,
+    isLastAi: Boolean,
     onCopy: () -> Unit,
+    onRegenerate: () -> Unit,
     onOpenSource: (String) -> Unit,
+    onOpenAttachment: (ChatAttachment) -> Unit,
+    onAddArtifactToTimeline: (ChatArtifact) -> Unit,
 ) {
     val palette = LocalStudioPalette.current
     val isUser = message.role == ChatRole.USER
     val timeStr = remember(message.timestamp) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp))
     }
+    var thinkExpanded by remember(message.id) { mutableStateOf(false) }
 
+    val bubbleShape = if (isUser) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 8.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 8.dp, bottomEnd = 18.dp)
+    }
+
+    // .msgRow
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
     ) {
+        // .avatar for AI messages
+        if (!isUser) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp, bottom = 2.dp)
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.linearGradient(AccentGradient)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = StudioIcons.Spark,
+                    contentDescription = "AI assistant",
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .clip(RoundedCornerShape(16.dp))
+                .weight(1f, fill = false)
+                .fillMaxWidth(if (isUser) 0.84f else 0.94f)
+                .clip(bubbleShape)
                 .background(
                     when {
                         isUser -> Brush.linearGradient(AccentGradient)
                         message.error -> Brush.linearGradient(listOf(Color(0x26EF4444), Color(0x1AEF4444)))
                         palette.isLight -> Brush.linearGradient(listOf(Color(0xFFF8FAFC), Color(0xFFF1F5F9)))
-                        else -> Brush.linearGradient(listOf(Color(0xFF111834), Color(0xFF0D142B)))
+                        else -> Brush.linearGradient(listOf(Color(0xEB131B3A), Color(0xEB0E1430)))
                     },
                 )
                 .border(
@@ -609,95 +686,436 @@ private fun ChatMessageBubble(
                         message.error -> Color(0x73EF4444)
                         else -> palette.line
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = bubbleShape,
                 )
-                .padding(horizontal = 13.dp, vertical = 10.dp),
+                .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
-            if (!isUser && message.seconds > 0f) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(bottom = 5.dp),
+            // Collapsible details.think (thoughtText / toolChips / timing)
+            val hasThought = message.thoughtText.isNotBlank()
+            val hasTools = message.tools.isNotEmpty()
+            val showThink = !isUser && (hasThought || hasTools || message.seconds > 0f)
+            if (showThink) {
+                val thinkBg = if (palette.isLight) Color(0xFFF8FAFC) else Color(0x85020617)
+                val thinkBorder = if (palette.isLight) Color(0x406366F1) else Color(0x3D818CF8)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 9.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(thinkBg)
+                        .border(1.dp, thinkBorder, RoundedCornerShape(12.dp)),
                 ) {
-                    Icon(StudioIcons.Spark, contentDescription = null, tint = palette.acc, modifier = Modifier.size(12.dp))
-                    Text(
-                        text = if (message.error) "API Error" else "Gemini response",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (message.error) palette.dangerText else palette.mut,
-                    )
-                    Text(
-                        text = "${"%.1f".format(message.seconds)}s",
-                        fontSize = 10.sp,
-                        color = palette.mut,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(enabled = hasThought || hasTools) {
+                                thinkExpanded = !thinkExpanded
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("ws_think_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = StudioIcons.Spark,
+                            contentDescription = null,
+                            tint = if (message.error) palette.dangerText else palette.acc,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (message.error) "API Error" else "Thought process",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (message.error) palette.dangerText else palette.txt,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (message.seconds > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0x2E6366F1))
+                                    .border(1.dp, Color(0x596366F1), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "${"%.1f".format(message.seconds)}s",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (palette.isLight) Color(0xFF4338CA) else Color(0xFFC7D2FE),
+                                )
+                            }
+                        }
+                        if (hasThought || hasTools) {
+                            Icon(
+                                imageVector = if (thinkExpanded) StudioIcons.ChevLeft else StudioIcons.ChevRight,
+                                contentDescription = if (thinkExpanded) "Collapse details" else "Expand details",
+                                tint = palette.mut,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
+                    // Always show tool chips inline inside details.think summary footer, plus full thoughtBody when expanded
+                    if (hasTools && !thinkExpanded) {
+                        FlowRow(
+                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            message.tools.forEach { chip ->
+                                ToolChipPill(chip = chip)
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = thinkExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (hasThought) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 2.dp,
+                                            color = Color(0x73818CF8),
+                                            shape = RoundedCornerShape(4.dp),
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = message.thoughtText,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = palette.mut,
+                                    )
+                                }
+                            }
+                            if (hasTools) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    message.tools.forEach { chip ->
+                                        ToolChipPill(chip = chip)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+
+            // Message body (.bodyMd / .msgErr)
             Text(
                 text = message.text,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
                 color = when {
                     isUser -> Color.White
                     message.error -> palette.dangerText
                     else -> palette.txt
                 },
             )
+
+            // .msgAttGrid attachment cards
+            if (message.attachments.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(9.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    message.attachments.forEach { att ->
+                        AttachmentMessageCard(
+                            attachment = att,
+                            onClick = { onOpenAttachment(att) },
+                        )
+                    }
+                }
+            }
+
+            // .aiArtifacts
+            if (message.artifacts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(9.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    message.artifacts.forEach { art ->
+                        ArtifactMessageCard(
+                            artifact = art,
+                            onAddToTimeline = { onAddArtifactToTimeline(art) },
+                        )
+                    }
+                }
+            }
+
+            // .srcChips
             if (message.sources.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     message.sources.take(6).forEach { src ->
+                        val chipBg = if (palette.isLight) Color(0x140284C7) else Color(0x1A38BDF8)
+                        val chipBorder = if (palette.isLight) Color(0x4D0284C7) else Color(0x5938BDF8)
+                        val chipFg = if (palette.isLight) Color(0xFF0369A1) else Color(0xFFBAE6FD)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(palette.acc.copy(alpha = 0.14f))
+                                .background(chipBg)
+                                .border(1.dp, chipBorder, RoundedCornerShape(999.dp))
                                 .clickable { onOpenSource(src.url) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(StudioIcons.Globe, contentDescription = "Open source", tint = palette.acc, modifier = Modifier.size(10.dp))
-                            Text(src.title, fontSize = 10.sp, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(
+                                StudioIcons.Globe,
+                                contentDescription = "Open source",
+                                tint = chipFg,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = src.title,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = chipFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+
+            // .msgMeta (timestamp + Copy + Regenerate)
+            Spacer(modifier = Modifier.height(9.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = timeStr,
-                    fontSize = 10.sp,
-                    color = if (isUser) Color.White.copy(alpha = 0.78f) else palette.mut,
+                    fontSize = 11.sp,
+                    color = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
                 )
+                val metaBorder = if (isUser) Color.White.copy(alpha = 0.35f) else palette.line
+                val metaFg = if (isUser) Color.White else palette.mut
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(9.dp))
+                        .border(1.dp, metaBorder, RoundedCornerShape(9.dp))
                         .clickable(onClick = onCopy)
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .testTag("ws_msg_copy_btn"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
                         StudioIcons.Copy,
                         contentDescription = "Copy",
-                        tint = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
-                        modifier = Modifier.size(11.dp),
+                        tint = metaFg,
+                        modifier = Modifier.size(12.dp),
                     )
                     Text(
                         text = "Copy",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
+                        color = metaFg,
                     )
+                }
+                if (isLastAi) {
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .border(1.dp, metaBorder, RoundedCornerShape(9.dp))
+                            .clickable(onClick = onRegenerate)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("ws_msg_regen_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            StudioIcons.Regen,
+                            contentDescription = "Regenerate response",
+                            tint = metaFg,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "Regenerate",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = metaFg,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolChipPill(chip: ChatToolChip) {
+    val palette = LocalStudioPalette.current
+    val (bg, border, fg) = when (chip.status.lowercase()) {
+        "done" -> Triple(Color(0x2410B981), Color(0x7334D399), if (palette.isLight) Color(0xFF065F46) else Color(0xFFA7F3D0))
+        "err", "error" -> Triple(Color(0x24EF4444), Color(0x73F87171), if (palette.isLight) Color(0xFF991B1B) else Color(0xFFFECACA))
+        else -> Triple(Color(0x2E6366F1), Color(0x8C818CF8), if (palette.isLight) Color(0xFF3730A3) else Color(0xFFE0E7FF))
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = when (chip.status.lowercase()) {
+                "done" -> StudioIcons.Check
+                "err", "error" -> StudioIcons.X
+                else -> StudioIcons.Spark
+            },
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(11.dp),
+        )
+        Text(
+            text = chip.label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun AttachmentMessageCard(
+    attachment: ChatAttachment,
+    onClick: () -> Unit,
+) {
+    val kind = attachment.kind.lowercase()
+    val (icon, badgeColors, badgeLabel) = when (kind) {
+        "youtube" -> Triple(StudioIcons.Play, listOf(Color(0xFFB91C1C), Color(0xFFEF4444)), "YT")
+        "video" -> Triple(StudioIcons.Film, listOf(Color(0xFF1D4ED8), Color(0xFF3B82F6)), "VID")
+        "image" -> Triple(StudioIcons.Image, listOf(Color(0xFF7C3AED), Color(0xFFA855F7)), "IMG")
+        "audio" -> Triple(StudioIcons.Music, listOf(Color(0xFF0F766E), Color(0xFF14B8A6)), "AUD")
+        "doc" -> Triple(StudioIcons.File, listOf(Color(0xFF334155), Color(0xFF64748B)), "DOC")
+        else -> Triple(StudioIcons.Link, listOf(Color(0xFF4338CA), Color(0xFF6366F1)), "LINK")
+    }
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x8C080C1C))
+            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.linearGradient(badgeColors)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+        }
+        Column(modifier = Modifier.weight(1f, fill = false)) {
+            Text(
+                text = attachment.name,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    append(badgeLabel)
+                    if (!attachment.durationLabel.isNullOrBlank()) {
+                        append(" · ")
+                        append(attachment.durationLabel)
+                    } else if (!attachment.uri.isNullOrBlank()) {
+                        append(" · Tap to open")
+                    }
+                },
+                fontSize = 10.sp,
+                color = Color(0xBFE2E8F0),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtifactMessageCard(
+    artifact: ChatArtifact,
+    onAddToTimeline: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (palette.isLight) Color(0xFFF1F5F9) else Color(0x8C020617))
+            .border(1.dp, palette.line, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(StudioIcons.Layers, contentDescription = null, tint = palette.acc, modifier = Modifier.size(14.dp))
+                Text(
+                    text = artifact.title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.txt,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "${"%.1f".format(artifact.durationMs / 1000f)}s · ${artifact.trackType}",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.mut,
+            )
+        }
+        if (artifact.summary.isNotBlank()) {
+            Text(
+                text = artifact.summary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.mut,
+            )
+        }
+        StudioGhostButton(
+            label = "Add to Timeline",
+            icon = StudioIcons.Plus,
+            compact = true,
+            onClick = onAddToTimeline,
+            modifier = Modifier.testTag("ws_artifact_add_btn"),
+        )
     }
 }
 
@@ -725,7 +1143,7 @@ private fun ChatSettingsPopover(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 360.dp)
+            .heightIn(max = 280.dp)
             .background(if (palette.isLight) Color.White else Color(0xFF0D132A))
             .verticalScroll(rememberScrollState())
             .padding(12.dp),

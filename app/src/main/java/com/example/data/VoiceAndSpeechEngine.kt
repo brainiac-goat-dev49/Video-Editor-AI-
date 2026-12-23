@@ -3,25 +3,28 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 data class VoiceCloneProfile(
@@ -32,79 +35,66 @@ data class VoiceCloneProfile(
     val rate: Float = 1.0f,
     val styleHint: String = "Balanced",
     val deviceVoiceName: String? = null,
-    val engineId: String = "android_tts", // "android_tts" | "kokoro_endpoint" | "hf_inference"
+    val engineId: String = "android_tts",
 )
 
-data class OpenVoiceModelEntry(
+data class OfflineVoiceModelSpec(
     val id: String,
     val name: String,
-    val provider: String,
     val task: String, // "TTS" | "STT" | "Voice Clone"
     val languages: String,
     val sizeLabel: String,
+    val fileName: String,
+    val downloadUrl: String, // Direct public HTTPS download (zero URL or token entry required)
     val notes: String,
 )
 
-data class OpenVoiceEndpointConfig(
-    val kokoroBaseUrl: String = "",
-    val hfApiToken: String = "",
-    val hfModelId: String = "hexgrad/Kokoro-82M",
+data class OfflineModelStatus(
+    val installed: Boolean,
+    val bytesOnDisk: Long = 0L,
+    val filePath: String = "",
 )
 
-val OPEN_VOICE_MODEL_CATALOG: List<OpenVoiceModelEntry> = listOf(
-    OpenVoiceModelEntry(
-        id = "android-offline-tts",
-        name = "Android On-Device Neural TTS",
-        provider = "Local Device",
-        task = "TTS",
-        languages = "All installed system languages",
-        sizeLabel = "Built-in (0 MB)",
-        notes = "Works 100% offline with zero network calls and exports real WAV clips onto A1.",
-    ),
-    OpenVoiceModelEntry(
-        id = "android-offline-stt",
-        name = "Android On-Device Speech-to-Text",
-        provider = "Local Device",
-        task = "STT",
-        languages = "Multi-language (device packs)",
-        sizeLabel = "Built-in (0 MB)",
-        notes = "Prefers offline speech packs via EXTRA_PREFER_OFFLINE for private caption dictation.",
-    ),
-    OpenVoiceModelEntry(
-        id = "hexgrad/Kokoro-82M",
-        name = "Kokoro-82M",
-        provider = "HuggingFace / Self-Hosted",
+val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
+    OfflineVoiceModelSpec(
+        id = "kokoro-82m-onnx",
+        name = "Kokoro-82M Neural TTS",
         task = "TTS",
         languages = "EN, ES, FR, HI, IT, JA, PT, ZH",
-        sizeLabel = "~310 MB external",
-        notes = "Connect your own Kokoro-FastAPI server or HuggingFace token; falls back cleanly to Android TTS.",
+        sizeLabel = "~88 MB (q8 ONNX)",
+        fileName = "kokoro-82m-q8.onnx",
+        downloadUrl = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx",
+        notes = "Compact open-weight multilingual TTS model saved directly inside private offline app storage.",
     ),
-    OpenVoiceModelEntry(
-        id = "openai/whisper-large-v3-turbo",
-        name = "Whisper Large V3 Turbo",
-        provider = "HuggingFace Inference",
+    OfflineVoiceModelSpec(
+        id = "whisper-tiny-encoder",
+        name = "Whisper Tiny Multilingual STT",
         task = "STT",
         languages = "99+ languages",
-        sizeLabel = "Remote HF API",
-        notes = "High-accuracy multilingual transcription via your personal HuggingFace token.",
+        sizeLabel = "~10 MB (encoder q8)",
+        fileName = "whisper-tiny-encoder-q8.onnx",
+        downloadUrl = "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx",
+        notes = "Lightweight open-weight speech encoder for private offline transcription.",
     ),
-    OpenVoiceModelEntry(
-        id = "SWivid/F5-TTS",
-        name = "F5-TTS Zero-Shot Voice Clone",
-        provider = "HuggingFace / Self-Hosted",
-        task = "Voice Clone",
-        languages = "EN, ZH, multi-lang community",
-        sizeLabel = "~1.2 GB external",
-        notes = "Pair with local speaker profiles (pitch, rate, language, reference note) or your own server.",
+    OfflineVoiceModelSpec(
+        id = "piper-en-us-lessac",
+        name = "Piper EN-US Studio Voice",
+        task = "TTS",
+        languages = "English (US)",
+        sizeLabel = "~63 MB (ONNX)",
+        fileName = "en_US-lessac-medium.onnx",
+        downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+        notes = "Clean, natural English studio narrator voice pack stored completely offline.",
     ),
-    OpenVoiceModelEntry(
-        id = "coqui/XTTS-v2",
-        name = "XTTS-v2 Multilingual Clone",
-        provider = "HuggingFace / Self-Hosted",
-        task = "Voice Clone",
-        languages = "17 languages",
-        sizeLabel = "~1.8 GB external",
-        notes = "Optional self-hosted voice cloning endpoint; never bloats your APK size.",
+    OfflineVoiceModelSpec(
+        id = "piper-es-sharvard",
+        name = "Piper ES Multilingual Voice",
+        task = "TTS",
+        languages = "Spanish (ES)",
+        sizeLabel = "~77 MB (ONNX)",
+        fileName = "es_ES-sharvard-medium.onnx",
+        downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx",
+        notes = "Natural Spanish narration model weights downloaded locally for offline use.",
     ),
 )
 
@@ -113,28 +103,127 @@ data class TtsSynthResult(
     val localUri: String = "",
     val fileName: String = "",
     val estimatedDurationMs: Long = 3500L,
-    val engineUsed: String = "Android On-Device TTS",
+    val engineUsed: String = "Android Offline TTS",
     val error: String = "",
 )
 
 /**
  * Manages real on-device offline TextToSpeech (WAV export + preview + multi-language voices),
- * saved Voice Clone Profiles, real SpeechRecognizer dictation, and optional user-configured
- * Kokoro / HuggingFace Open Model endpoints (no bundled 300MB–1GB weights, no fake audio).
+ * saved Voice Clone Profiles, real SpeechRecognizer dictation, Android offline voice/speech pack
+ * installers, and one-tap downloadable open-weight offline model files in filesDir/offline_models/.
+ *
+ * Users never need to enter any server endpoint URL or API token.
  */
 class VoiceAndSpeechEngine(private val context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("veai_voice_profiles_v1", Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val initCallbacks = mutableListOf<(Boolean) -> Unit>()
-
     private var activeRecognizer: SpeechRecognizer? = null
+
+    private fun modelsDir(): File = File(appContext.filesDir, "offline_models").apply { mkdirs() }
+
+    private fun modelFile(spec: OfflineVoiceModelSpec): File =
+        File(File(modelsDir(), spec.id), spec.fileName)
+
+    fun modelStatus(spec: OfflineVoiceModelSpec): OfflineModelStatus {
+        val f = modelFile(spec)
+        return if (f.exists() && f.length() > 1024L) {
+            OfflineModelStatus(installed = true, bytesOnDisk = f.length(), filePath = f.absolutePath)
+        } else {
+            OfflineModelStatus(installed = false)
+        }
+    }
+
+    fun deleteOfflineModel(spec: OfflineVoiceModelSpec): Boolean = runCatching {
+        val dir = File(modelsDir(), spec.id)
+        if (dir.exists()) dir.deleteRecursively() else true
+    }.getOrDefault(false)
+
+    suspend fun downloadOfflineModel(
+        spec: OfflineVoiceModelSpec,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val targetDir = File(modelsDir(), spec.id).apply { mkdirs() }
+        val finalFile = File(targetDir, spec.fileName)
+        val tmpFile = File(targetDir, "${spec.fileName}.part")
+        try {
+            val req = Request.Builder()
+                .url(spec.downloadUrl)
+                .header("User-Agent", "Video-Editor-AI-Android/1.0")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Download failed (HTTP ${resp.code})"))
+                }
+                val body = resp.body ?: return@withContext Result.failure(IllegalStateException("Empty model response"))
+                val total = body.contentLength().coerceAtLeast(0L)
+                var downloaded = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else -1
+                            if (pct != lastPct || downloaded == total) {
+                                lastPct = pct
+                                onProgress(pct, downloaded, total)
+                            }
+                        }
+                    }
+                }
+                if (!tmpFile.exists() || tmpFile.length() < 1024L) {
+                    runCatching { tmpFile.delete() }
+                    return@withContext Result.failure(IllegalStateException("Downloaded file was incomplete"))
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                onProgress(100, finalFile.length(), finalFile.length())
+                Result.success(finalFile)
+            }
+        } catch (ce: CancellationException) {
+            runCatching { tmpFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            Result.failure(IllegalStateException(t.message ?: "Network error while downloading model"))
+        }
+    }
+
+    fun buildInstallTtsVoicesIntent(): Intent =
+        Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun buildSpeechSettingsIntent(): Intent =
+        Intent("com.android.settings.TTS_SETTINGS").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun buildVoiceInputSettingsIntent(): Intent =
+        Intent(Settings.ACTION_LOCALE_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun isSpeechRecognitionAvailable(): Boolean =
+        runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
 
     fun ensureTtsReady(onReady: (Boolean) -> Unit) {
         if (ttsReady && tts != null) {
@@ -159,6 +248,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 .orEmpty()
         }.getOrDefault(emptyList())
     }
+
+    fun installedOfflineVoiceCount(): Int =
+        availableVoices().count { !it.isNetworkConnectionRequired }
 
     fun availableLanguages(): List<Locale> {
         val voices = availableVoices()
@@ -222,7 +314,6 @@ class VoiceAndSpeechEngine(private val context: Context) {
     suspend fun synthesizeToTimelineWav(
         text: String,
         profile: VoiceCloneProfile,
-        endpointConfig: OpenVoiceEndpointConfig,
     ): TtsSynthResult = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -232,20 +323,6 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val wordCount = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
         val estMs = ((wordCount / (2.4 * profile.rate.coerceIn(0.5f, 2.0f))) * 1000.0).toLong().coerceIn(1500L, 60_000L)
 
-        // 1) Optional self-hosted Kokoro-FastAPI endpoint if user explicitly configured one
-        val kokoroUrl = endpointConfig.kokoroBaseUrl.trim().trimEnd('/')
-        if (profile.engineId == "kokoro_endpoint" && kokoroUrl.startsWith("http")) {
-            val remote = tryKokoroSynthesis(kokoroUrl, clean, profile, mediaDir, estMs)
-            if (remote.ok) return@withContext remote
-        }
-
-        // 2) Optional HuggingFace Inference endpoint if user configured token & model
-        if (profile.engineId == "hf_inference" && endpointConfig.hfApiToken.isNotBlank()) {
-            val hfRes = tryHfTtsSynthesis(endpointConfig.hfApiToken.trim(), endpointConfig.hfModelId.trim(), clean, mediaDir, estMs)
-            if (hfRes.ok) return@withContext hfRes
-        }
-
-        // 3) Primary zero-bloat offline Android TextToSpeech WAV synthesis
         val ready = suspendCancellableCoroutine { cont ->
             ensureTtsReady { ok ->
                 if (cont.isActive) cont.resume(ok)
@@ -255,7 +332,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
         if (!ready || engine == null) {
             return@withContext TtsSynthResult(
                 ok = false,
-                error = "On-device TTS engine not ready. Check Android Settings > Accessibility > Text-to-speech.",
+                error = "On-device TTS engine not ready. Open Offline Models to download voice packs.",
             )
         }
 
@@ -288,13 +365,13 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 localUri = outFile.toURI().toString(),
                 fileName = fileName,
                 estimatedDurationMs = estMs,
-                engineUsed = "Android Offline TTS (${profile.languageTag})",
+                engineUsed = "Offline TTS (${profile.languageTag})",
             )
         } else {
             runCatching { outFile.delete() }
             TtsSynthResult(
                 ok = false,
-                error = "Offline WAV synthesis failed. Confirm the language pack (${profile.languageTag}) is installed.",
+                error = "Offline WAV synthesis failed. Tap Download Voice Packs in Offline Models to install ${profile.languageTag}.",
             )
         }
     }
@@ -312,102 +389,6 @@ class VoiceAndSpeechEngine(private val context: Context) {
         engine.setSpeechRate(profile.rate.coerceIn(0.5f, 2.2f))
     }
 
-    private fun tryKokoroSynthesis(
-        baseUrl: String,
-        text: String,
-        profile: VoiceCloneProfile,
-        mediaDir: File,
-        estMs: Long,
-    ): TtsSynthResult = runCatching {
-        val payload = JSONObject()
-            .put("model", "kokoro")
-            .put("input", text)
-            .put("voice", if (profile.styleHint.lowercase().contains("deep")) "am_adam" else "af_heart")
-            .put("speed", profile.rate.coerceIn(0.5f, 2.0f).toDouble())
-            .put("response_format", "wav")
-        val req = Request.Builder()
-            .url("$baseUrl/v1/audio/speech")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Kokoro HTTP ${resp.code}")
-            val bytes = resp.body?.bytes() ?: error("Empty Kokoro audio")
-            val fileName = "kokoro_${System.currentTimeMillis() % 100_000}.wav"
-            val out = File(mediaDir, fileName)
-            out.writeBytes(bytes)
-            TtsSynthResult(
-                ok = true,
-                localUri = out.toURI().toString(),
-                fileName = fileName,
-                estimatedDurationMs = estMs,
-                engineUsed = "Kokoro Endpoint",
-            )
-        }
-    }.getOrElse {
-        TtsSynthResult(ok = false, error = it.message ?: "Kokoro endpoint unreachable")
-    }
-
-    private fun tryHfTtsSynthesis(
-        token: String,
-        modelId: String,
-        text: String,
-        mediaDir: File,
-        estMs: Long,
-    ): TtsSynthResult = runCatching {
-        val cleanModel = modelId.ifBlank { "hexgrad/Kokoro-82M" }
-        val payload = JSONObject().put("inputs", text)
-        val req = Request.Builder()
-            .url("https://router.huggingface.co/hf-inference/models/$cleanModel")
-            .addHeader("Authorization", "Bearer $token")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HuggingFace HTTP ${resp.code}")
-            val bytes = resp.body?.bytes() ?: error("Empty HuggingFace audio")
-            val ext = if ((resp.header("Content-Type") ?: "").contains("mpeg")) "mp3" else "wav"
-            val fileName = "hf_tts_${System.currentTimeMillis() % 100_000}.$ext"
-            val out = File(mediaDir, fileName)
-            out.writeBytes(bytes)
-            TtsSynthResult(
-                ok = true,
-                localUri = out.toURI().toString(),
-                fileName = fileName,
-                estimatedDurationMs = estMs,
-                engineUsed = "HuggingFace ($cleanModel)",
-            )
-        }
-    }.getOrElse {
-        TtsSynthResult(ok = false, error = it.message ?: "HuggingFace endpoint unreachable")
-    }
-
-    suspend fun testOpenEndpoint(config: OpenVoiceEndpointConfig): String = withContext(Dispatchers.IO) {
-        val kokoro = config.kokoroBaseUrl.trim().trimEnd('/')
-        if (kokoro.startsWith("http")) {
-            return@withContext runCatching {
-                val req = Request.Builder().url("$kokoro/v1/models").get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) "Kokoro endpoint reachable (HTTP ${resp.code})"
-                    else "Kokoro returned HTTP ${resp.code}"
-                }
-            }.getOrElse { "Kokoro unreachable: ${it.message ?: "check URL"}" }
-        }
-        val token = config.hfApiToken.trim()
-        if (token.isNotEmpty()) {
-            return@withContext runCatching {
-                val req = Request.Builder()
-                    .url("https://huggingface.co/api/whoami-v2")
-                    .addHeader("Authorization", "Bearer $token")
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) "HuggingFace token verified"
-                    else "HuggingFace returned HTTP ${resp.code}"
-                }
-            }.getOrElse { "HuggingFace error: ${it.message ?: "network error"}" }
-        }
-        "Using built-in offline Android TTS & STT (zero external endpoint needed)."
-    }
-
     fun startDictation(
         languageTag: String = "en-US",
         preferOffline: Boolean = true,
@@ -415,7 +396,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+        if (!isSpeechRecognitionAvailable()) {
             onError("Speech recognition service is not available on this device.")
             return
         }
@@ -433,7 +414,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                     SpeechRecognizer.ERROR_AUDIO -> "Audio recording error."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
                     SpeechRecognizer.ERROR_NO_MATCH -> "No speech detected — try speaking closer."
-                    SpeechRecognizer.ERROR_NETWORK -> "Network unavailable for online speech pack."
+                    SpeechRecognizer.ERROR_NETWORK -> "Download an offline speech pack or reconnect."
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Listening timed out."
                     else -> "Speech recognition error ($error)."
                 }
@@ -489,7 +470,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                             rate = o.optDouble("rate", 1.0).toFloat(),
                             styleHint = o.optString("style", "Balanced"),
                             deviceVoiceName = o.optString("deviceVoice").takeIf { it.isNotBlank() },
-                            engineId = o.optString("engine", "android_tts"),
+                            engineId = "android_tts",
                         ),
                     )
                 }
@@ -509,24 +490,10 @@ class VoiceAndSpeechEngine(private val context: Context) {
                     .put("rate", p.rate.toDouble())
                     .put("style", p.styleHint)
                     .put("deviceVoice", p.deviceVoiceName.orEmpty())
-                    .put("engine", p.engineId),
+                    .put("engine", "android_tts"),
             )
         }
         prefs.edit().putString("profiles_json", arr.toString()).apply()
-    }
-
-    fun loadEndpointConfig(): OpenVoiceEndpointConfig = OpenVoiceEndpointConfig(
-        kokoroBaseUrl = prefs.getString("kokoro_url", "").orEmpty(),
-        hfApiToken = prefs.getString("hf_token", "").orEmpty(),
-        hfModelId = prefs.getString("hf_model", "hexgrad/Kokoro-82M").orEmpty(),
-    )
-
-    fun saveEndpointConfig(cfg: OpenVoiceEndpointConfig) {
-        prefs.edit()
-            .putString("kokoro_url", cfg.kokoroBaseUrl.trim())
-            .putString("hf_token", cfg.hfApiToken.trim())
-            .putString("hf_model", cfg.hfModelId.trim().ifBlank { "hexgrad/Kokoro-82M" })
-            .apply()
     }
 
     fun release() {

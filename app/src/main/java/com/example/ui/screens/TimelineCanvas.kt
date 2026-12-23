@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -70,6 +71,8 @@ import coil.compose.AsyncImage
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
+import com.example.data.displayThumbUri
+import com.example.data.isVideoMedia
 import com.example.ui.components.StudioIcons
 import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
@@ -91,9 +94,11 @@ data class TimelineLaneSpec(
     val isOverlay: Boolean = false,
 )
 
+private val STAGE_PAD_L = 45.dp // Exact #edTlInner { padding-left: 45px } from index.html
 private val RAIL_WIDTH = 60.dp
 private val RULER_HEIGHT = 28.dp
 private val ADD_ROW_HEIGHT = 34.dp
+private val TIMELINE_PAD_L = 30.dp // Exact TIMELINE_PAD_L = 30 from index.html
 
 /** Exact collapsed / expanded lane heights matching scratch/canvas/app.css lines 333-348 and 364-370. */
 private fun laneTargetHeight(lane: TimelineLaneSpec, expanded: Boolean): Dp = when {
@@ -202,13 +207,17 @@ fun TimelineCanvas(
     val laneHScroll = rememberScrollState()
     val laneVScroll = rememberScrollState()
 
-    val totalMs = project.durationMs.coerceAtLeast(5000L)
+    val clipsMaxEndMs = remember(project.clips) {
+        project.clips.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L
+    }
+    val totalMs = maxOf(9000L, project.durationMs, clipsMaxEndMs) // Exact 9s floor + live clips span
     val pxPerSecDp = 48f * (zoomPercent / 100f)
     val pxPerSecPx = with(density) { pxPerSecDp.dp.toPx() }
     val hasSel = selectedClipId != null
 
     var isScrubbing by remember { mutableStateOf(false) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var lastUserScrollEndMs by remember { mutableLongStateOf(0L) }
     var snapLineMs by remember { mutableStateOf<Long?>(null) }
 
     // Ruler scrub drag state
@@ -218,7 +227,7 @@ fun TimelineCanvas(
     // Cover thumbnail for V1 rail cell (exact app.js line 5666)
     val coverClip = remember(project.clips) {
         project.clips.firstOrNull {
-            it.trackId == "V1" && (it.mediaUri != null || it.gradientEndHex != null)
+            it.trackId == "V1" && (it.displayThumbUri() != null || it.isVideoMedia() || it.gradientEndHex != null)
         }
     }
 
@@ -234,7 +243,7 @@ fun TimelineCanvas(
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
 
-    // Scroll-to-scrub: scrolling the lanes underneath the FIXED playhead updates playheadMs
+    // Scroll-to-scrub: scrolling the lanes horizontally underneath the FIXED playhead updates playheadMs
     LaunchedEffect(laneHScroll, pxPerSecPx, totalMs) {
         snapshotFlow { Triple(laneHScroll.value, laneHScroll.isScrollInProgress, isProgrammaticScroll) }
             .distinctUntilChanged()
@@ -242,25 +251,32 @@ fun TimelineCanvas(
                 if (prog) return@collect
                 if (scrolling) {
                     isScrubbing = true
-                    val tMs = ((scrollX / pxPerSecPx.coerceAtLeast(1f)) * 1000f)
-                        .roundToLong()
-                        .coerceIn(0L, totalMs)
+                    val maxS = laneHScroll.maxValue
+                    val tMs = if (maxS > 0 && scrollX >= maxS - 2) {
+                        totalMs
+                    } else {
+                        ((scrollX / pxPerSecPx.coerceAtLeast(1f)) * 1000f)
+                            .roundToLong()
+                            .coerceIn(0L, totalMs)
+                    }
                     if (abs(tMs - currentPlayheadMs) >= 15L) {
-                        viewModel.seekTo(tMs)
+                        viewModel.seekTo(nextMsSafe(tMs, totalMs))
                     }
                 } else if (isScrubbing) {
                     isScrubbing = false
+                    lastUserScrollEndMs = System.currentTimeMillis()
                 }
             }
     }
 
-    // Playback / external seek auto-follows the fixed playhead pin
-    LaunchedEffect(playheadMs, pxPerSecPx, isPlaying) {
-        if (!laneHScroll.isScrollInProgress && !isScrubbing) {
-            val targetPx = ((playheadMs / 1000f) * pxPerSecPx).roundToInt()
-            if (abs(laneHScroll.value - targetPx) > 2) {
+    // Playback / external seek auto-follows the fixed playhead pin (includes maxValue so opening/adding clips always stages cleanly)
+    LaunchedEffect(playheadMs, pxPerSecPx, isPlaying, laneHScroll.maxValue) {
+        val sinceUserScroll = System.currentTimeMillis() - lastUserScrollEndMs
+        if (!laneHScroll.isScrollInProgress && !isScrubbing && (isPlaying || sinceUserScroll > 260L)) {
+            val targetPx = ((playheadMs / 1000f) * pxPerSecPx).roundToInt().coerceIn(0, laneHScroll.maxValue)
+            if (abs(laneHScroll.value - targetPx) > if (isPlaying) 1 else 2) {
                 isProgrammaticScroll = true
-                laneHScroll.scrollTo(targetPx.coerceIn(0, laneHScroll.maxValue))
+                laneHScroll.scrollTo(targetPx)
                 isProgrammaticScroll = false
             }
         }
@@ -274,76 +290,91 @@ fun TimelineCanvas(
         modifier = modifier
             .fillMaxWidth()
             .height(248.dp)
+            .clipToBounds()
             .background(panelBg),
     ) {
         val viewportW = maxWidth
-        // Fixed playhead sits right past the sticky 60.dp rail + 30.dp (compact) / 75.dp (wide) leading margin
-        val pinX = if (viewportW >= 600.dp) 135.dp else 108.dp
+        // Exact HTML staging: #edTlInner padding-left 45dp -> sticky 60dp rail -> 30dp TIMELINE_PAD_L -> pinX = 135dp
+        val pinX = STAGE_PAD_L + RAIL_WIDTH + TIMELINE_PAD_L
+        val scrollXDp = with(density) { laneHScroll.value.toDp() }
+        // Sticky rail starts at 45dp on scroll=0 and locks cleanly at 0dp once scrolled >= 45dp
+        val railScreenX = (STAGE_PAD_L - scrollXDp).coerceAtLeast(0.dp)
+        val rulerLeftPad = railScreenX + RAIL_WIDTH
+        val rulerViewportW = (viewportW - rulerLeftPad).coerceAtLeast(100.dp)
         val timelineContentW = ((totalMs / 1000f) * pxPerSecDp).dp
-        val trailingPad = (viewportW - pinX).coerceAtLeast(180.dp)
-        val totalScrollW = pinX + timelineContentW + trailingPad
+        // Trailing room ends EXACTLY at totalMs (max scroll parks playhead pin at totalMs with 100% end clipping)
+        val trailingPad = (viewportW - pinX).coerceAtLeast(0.dp)
+        val contentOffsetFromRail = (railScreenX - STAGE_PAD_L)
+        val maxScrollDp = timelineContentW
+        val totalTrackSpanW = (TIMELINE_PAD_L + timelineContentW + trailingPad + STAGE_PAD_L)
+            .coerceAtLeast(viewportW)
 
-        // 1) Scrollable Timeline Body (ruler + expanding lanes + clips + inline + + add video row)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .horizontalScroll(laneHScroll)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+        Column(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            // === TOP PINNED HEADER: [Sticky Rail Left Cap] + [Clipped Time Ruler] ===
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(RULER_HEIGHT)
+                    .clipToBounds()
+                    .background(rulerBg),
+            ) {
+                // Scrollable Time Ruler underneath (offset by pinX - scrollX so t=0 always aligns with playhead pin!)
+                val stepSec = when {
+                    pxPerSecDp >= 88f -> 0.5f
+                    pxPerSecDp >= 44f -> 1f
+                    pxPerSecDp >= 22f -> 2f
+                    pxPerSecDp >= 11f -> 5f
+                    else -> 10f
+                }
+                val totalSec = totalMs / 1000f
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .pointerInput(totalMs, pxPerSecPx) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    onSetQuickBarLane(null)
+                                    isScrubbing = true
+                                    rulerDragStartX = 0f
+                                    rulerDragStartMs = currentPlayheadMs
+                                },
+                                onDragEnd = {
+                                    isScrubbing = false
+                                    lastUserScrollEndMs = System.currentTimeMillis()
+                                },
+                                onDragCancel = {
+                                    isScrubbing = false
+                                    lastUserScrollEndMs = System.currentTimeMillis()
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    rulerDragStartX += dragAmount
+                                    val deltaMs = ((-rulerDragStartX / pxPerSecPx.coerceAtLeast(1f)) * 1000f).roundToLong()
+                                    val nextMs = (rulerDragStartMs + deltaMs).coerceIn(0L, totalMs)
+                                    viewModel.seekTo(nextMs)
+                                    scope.launch {
+                                        isProgrammaticScroll = true
+                                        val targetPx = ((nextMs / 1000f) * pxPerSecPx).roundToInt()
+                                        laneHScroll.scrollTo(targetPx.coerceIn(0, laneHScroll.maxValue))
+                                        isProgrammaticScroll = false
+                                    }
+                                },
+                            )
+                        },
                 ) {
-                    if (quickBarLaneId != null) onSetQuickBarLane(null)
-                    if (selectedClipId != null) viewModel.selectClip(null)
-                },
-        ) {
-            Box(modifier = Modifier.width(totalScrollW).fillMaxHeight()) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Sticky-like top Time Ruler (#edRuler) aligned so t=0 starts right at x=pinX
-                    val stepSec = when {
-                        pxPerSecDp >= 88f -> 0.5f
-                        pxPerSecDp >= 44f -> 1f
-                        pxPerSecDp >= 22f -> 2f
-                        else -> 5f
-                    }
-                    val totalSec = totalMs / 1000f
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(RULER_HEIGHT)
-                            .background(rulerBg)
-                            .pointerInput(totalMs, pxPerSecPx) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        onSetQuickBarLane(null)
-                                        isScrubbing = true
-                                        rulerDragStartX = 0f
-                                        rulerDragStartMs = currentPlayheadMs
-                                    },
-                                    onDragEnd = { isScrubbing = false },
-                                    onDragCancel = { isScrubbing = false },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        rulerDragStartX += dragAmount
-                                        val deltaMs = ((-rulerDragStartX / pxPerSecPx.coerceAtLeast(1f)) * 1000f).roundToLong()
-                                        val nextMs = (rulerDragStartMs + deltaMs).coerceIn(0L, totalMs)
-                                        viewModel.seekTo(nextMs)
-                                        scope.launch {
-                                            isProgrammaticScroll = true
-                                            val targetPx = ((nextMs / 1000f) * pxPerSecPx).roundToInt()
-                                            laneHScroll.scrollTo(targetPx.coerceIn(0, laneHScroll.maxValue))
-                                            isProgrammaticScroll = false
-                                        }
-                                    },
-                                )
-                            },
+                            .offset(x = pinX - scrollXDp)
+                            .width(timelineContentW + trailingPad)
+                            .fillMaxHeight(),
                     ) {
                         var t = 0f
                         while (t <= totalSec + 0.001f) {
-                            val xDp = pinX + (t * pxPerSecDp).dp
+                            val xDp = (t * pxPerSecDp).dp
                             Box(
                                 modifier = Modifier
                                     .offset(x = xDp)
-                                    .fillMaxHeight()
-                                    .border(width = 0.dp, color = Color.Transparent),
+                                    .fillMaxHeight(),
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -360,220 +391,59 @@ fun TimelineCanvas(
                             }
                             t += stepSec
                         }
-                        // Bottom ruler hairline
+                        val lastStep = kotlin.math.floor(totalSec / stepSec) * stepSec
+                        if ((totalSec - lastStep) * pxPerSecDp >= 18f) {
+                            val endXDp = (totalSec * pxPerSecDp).dp
+                            Box(modifier = Modifier.offset(x = endXDp).fillMaxHeight()) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(Color(0xFF818CF8).copy(alpha = 0.55f)),
+                                )
+                                Text(
+                                    text = fmtRulerTime(totalSec),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = palette.txt,
+                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Opaque stage backing + sticky LAYERS top-left cell masking ruler under the rail
+                Box(
+                    modifier = Modifier
+                        .width(rulerLeftPad + 1.dp)
+                        .fillMaxHeight()
+                        .background(rulerBg),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = railScreenX)
+                            .width(RAIL_WIDTH)
+                            .fillMaxHeight()
+                            .background(rulerBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "LAYERS",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = palette.mut,
+                            letterSpacing = 0.6.sp,
+                        )
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .height(1.dp)
+                                .align(Alignment.CenterEnd)
+                                .width(1.dp)
+                                .fillMaxHeight()
                                 .background(palette.line),
                         )
                     }
-
-                    // Vertically scrollable lanes stack
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(laneVScroll),
-                    ) {
-                        laneList.forEach { lane ->
-                            val isAct = activeLaneId == lane.id
-                            val isLocked = viewModel.isLaneLocked(lane.id)
-                            val isMutedOff = if (lane.isAudio) viewModel.isLaneMuted(lane.id) else viewModel.isLaneHidden(lane.id)
-                            val laneH by animateDpAsState(
-                                targetValue = laneTargetHeight(lane, isAct),
-                                animationSpec = tween(durationMillis = 180),
-                                label = "laneHeight_${lane.id}",
-                            )
-                            val clipsInLane = project.clips.filter { it.trackId == lane.id }
-                            val maxEndMs = clipsInLane.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(laneH)
-                                    .background(
-                                        when {
-                                            isAct && palette.isLight -> Color(0x166366F1)
-                                            isAct -> Color(0xFF6366F1).copy(alpha = 0.09f)
-                                            else -> Color.White.copy(alpha = if (palette.isLight) 0.0f else 0.015f)
-                                        },
-                                    )
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        onSetQuickBarLane(null)
-                                        viewModel.selectLaneById(lane.id)
-                                    },
-                            ) {
-                                // Locked lane diagonal amber stripes (.edLane.locked)
-                                if (isLocked) {
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        val step = 16.dp.toPx()
-                                        var x = -size.height
-                                        while (x < size.width + size.height) {
-                                            drawLine(
-                                                color = Color(0x14F59E0B),
-                                                start = Offset(x, 0f),
-                                                end = Offset(x + size.height, size.height),
-                                                strokeWidth = 6.dp.toPx(),
-                                            )
-                                            x += step
-                                        }
-                                    }
-                                }
-
-                                // Top/bottom highlight borders when expanded (.edLane.expanded)
-                                if (isAct) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(Color(0x38818CF8)),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                        .height(1.dp)
-                                        .background(if (isAct) Color(0x38818CF8) else palette.line.copy(alpha = 0.35f)),
-                                )
-
-                                // Layer Cards (.edBlock)
-                                clipsInLane.forEach { clip ->
-                                    val isSel = clip.id == selectedClipId
-                                    val clipAlpha = when {
-                                        isMutedOff -> 0.36f
-                                        isLocked -> 0.75f
-                                        hasSel && !isSel -> 0.68f
-                                        else -> 1f
-                                    }
-                                    TimelineClipCard(
-                                        clip = clip,
-                                        pinX = pinX,
-                                        pxPerSecDp = pxPerSecDp,
-                                        pxPerSecPx = pxPerSecPx,
-                                        isSelected = isSel,
-                                        isLocked = isLocked,
-                                        alpha = clipAlpha,
-                                        allSnapTargets = allSnapTargets.filter {
-                                            it != clip.startTimeMs && it != clip.startTimeMs + clip.durationMs
-                                        },
-                                        onSelect = {
-                                            onSetQuickBarLane(null)
-                                            viewModel.selectClip(clip.id)
-                                        },
-                                        onStartDrag = {
-                                            onSetQuickBarLane(null)
-                                            viewModel.commitUndoSnapshot()
-                                        },
-                                        onDragMove = { newStart, newDur, hit ->
-                                            snapLineMs = hit
-                                            viewModel.updateClipTiming(clip.id, newStart, newDur, pushUndo = false)
-                                        },
-                                        onEndDrag = { snapLineMs = null },
-                                    )
-                                }
-
-                                // Exact inline white .edTrackPlus inside the active expanded lane after the last clip
-                                if (isAct && laneAcceptsPlus(lane.id)) {
-                                    val plusX = pinX + ((maxEndMs / 1000f) * pxPerSecDp).dp + if (maxEndMs > 0L) 10.dp else 8.dp
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .offset(x = plusX)
-                                            .size(26.dp)
-                                            .shadow(4.dp, RoundedCornerShape(7.dp))
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(Color.White)
-                                            .clickable { onTriggerAddForLane(lane.id) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            StudioIcons.Plus,
-                                            contentDescription = "Add to ${lane.label}",
-                                            tint = Color(0xFF0A0D16),
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Exact .edLaneAddRow at the bottom of all lanes
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(ADD_ROW_HEIGHT)
-                                .background(Color(0xFF6366F1).copy(alpha = 0.04f))
-                                .clickable {
-                                    onSetQuickBarLane(null)
-                                    viewModel.addVideoTrack()
-                                },
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                                drawLine(
-                                    color = Color(0x4094A3B8),
-                                    start = Offset(0f, size.height - 1f),
-                                    end = Offset(size.width, size.height - 1f),
-                                    strokeWidth = 1.dp.toPx(),
-                                    pathEffect = dash,
-                                )
-                            }
-                            Text(
-                                text = "+ Add video layer",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.mut,
-                                modifier = Modifier.padding(start = pinX),
-                            )
-                        }
-                    }
                 }
-
-                // Cyan snap guide line (#edSnapLineEl) during clip drag/trim
-                snapLineMs?.let { sm ->
-                    val snapX = pinX + ((sm / 1000f) * pxPerSecDp).dp
-                    Box(
-                        modifier = Modifier
-                            .offset(x = snapX)
-                            .width(1.5.dp)
-                            .fillMaxHeight()
-                            .background(Color(0xFF22D3EE)),
-                    )
-                }
-            }
-        }
-
-        // 2) Sticky Left Layers Rail (#edTrackRail) pinned at x = 0 with right drop shadow
-        Column(
-            modifier = Modifier
-                .width(RAIL_WIDTH)
-                .fillMaxHeight()
-                .shadow(elevation = if (palette.isLight) 2.dp else 10.dp)
-                .background(railBg),
-        ) {
-            // Sticky top LAYERS header cell (.edRailTop)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(RULER_HEIGHT)
-                    .background(rulerBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "LAYERS",
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = palette.mut,
-                    letterSpacing = 0.6.sp,
-                )
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -583,240 +453,459 @@ fun TimelineCanvas(
                 )
             }
 
-            // Vertically synchronized lane rail cells
-            Column(
+            // === SINGLE VERTICALLY SCROLLABLE BODY WITH STAGE PAD + STICKY LEFT RAIL ===
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
                     .verticalScroll(laneVScroll),
             ) {
-                laneList.forEach { lane ->
-                    val isAct = activeLaneId == lane.id
-                    val isLocked = viewModel.isLaneLocked(lane.id)
-                    val isMutedOff = if (lane.isAudio) viewModel.isLaneMuted(lane.id) else viewModel.isLaneHidden(lane.id)
-                    val laneH by animateDpAsState(
-                        targetValue = laneTargetHeight(lane, isAct),
-                        animationSpec = tween(durationMillis = 180),
-                        label = "railHeight_${lane.id}",
-                    )
-                    val icoW by animateDpAsState(
-                        targetValue = when {
-                            lane.id == "V1" && isAct -> 40.dp
-                            lane.id == "V1" -> 34.dp
-                            isAct -> 38.dp
-                            else -> 30.dp
-                        },
-                        animationSpec = tween(durationMillis = 180),
-                        label = "railIcoW_${lane.id}",
-                    )
-                    val icoH by animateDpAsState(
-                        targetValue = when {
-                            lane.id == "V1" && isAct -> 40.dp
-                            lane.id == "V1" -> 28.dp
-                            isAct -> 36.dp
-                            else -> 24.dp
-                        },
-                        animationSpec = tween(durationMillis = 180),
-                        label = "railIcoH_${lane.id}",
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(laneH)
-                            .alpha(if (isMutedOff) 0.55f else 1f)
-                            .background(
-                                if (isAct) Color(0xFF6366F1).copy(alpha = if (palette.isLight) 0.16f else 0.22f)
-                                else Color.Transparent,
-                            )
-                            .clickable {
-                                viewModel.selectLaneById(lane.id)
-                                onSetQuickBarLane(if (quickBarLaneId == lane.id) null else lane.id)
-                            },
-                    ) {
-                        // Left 3.dp vertical gradient bar (.edRailCell.expanded::before)
-                        if (isAct) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterStart)
-                                    .padding(vertical = 4.dp)
-                                    .width(3.dp)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
-                                    .background(Brush.verticalGradient(listOf(Color(0xFF818CF8), Color(0xFFA855F7)))),
-                            )
-                        }
-
-                        // Icon/thumbnail box + label
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                // 1) Horizontally scrollable full-width timeline lanes underneath the sticky rail!
+                //    Offset by pinX so t=0 always lines up cleanly under the fixed playhead pin.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .horizontalScroll(laneHScroll)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = icoW, height = icoH)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Color.White.copy(alpha = if (palette.isLight) 0.65f else 0.08f))
-                                    .border(
-                                        width = if (lane.id == "V1") 1.dp else 0.dp,
-                                        color = when {
-                                            lane.id == "V1" && isAct -> Color(0xBFA5B4FC)
-                                            lane.id == "V1" -> Color.White.copy(alpha = 0.2f)
-                                            else -> Color.Transparent
-                                        },
-                                        shape = RoundedCornerShape(7.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (lane.id == "V1" && coverClip != null) {
-                                    if (coverClip.mediaUri != null) {
-                                        AsyncImage(
-                                            model = coverClip.mediaUri,
-                                            contentDescription = lane.label,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
+                            if (quickBarLaneId != null) onSetQuickBarLane(null)
+                            if (selectedClipId != null) viewModel.selectClip(null)
+                        },
+                ) {
+                    // Exact width = viewportW + timelineContentW so maxValue = timelineContentW pixels!
+                    Box(modifier = Modifier.width(viewportW + maxScrollDp)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            laneList.forEach { lane ->
+                                val isAct = activeLaneId == lane.id
+                                val isLocked = viewModel.isLaneLocked(lane.id)
+                                val isMutedOff = if (lane.isAudio) viewModel.isLaneMuted(lane.id) else viewModel.isLaneHidden(lane.id)
+                                val laneH by animateDpAsState(
+                                    targetValue = laneTargetHeight(lane, isAct),
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "laneHeight_${lane.id}",
+                                )
+                                val clipsInLane = project.clips.filter { it.trackId == lane.id }
+                                val maxEndMs = clipsInLane.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(laneH)
+                                        .background(
+                                            when {
+                                                isAct && palette.isLight -> Color(0x166366F1)
+                                                isAct -> Color(0xFF6366F1).copy(alpha = 0.09f)
+                                                else -> Color.White.copy(alpha = if (palette.isLight) 0.0f else 0.015f)
+                                            },
                                         )
-                                    } else {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            onSetQuickBarLane(null)
+                                            viewModel.selectLaneById(lane.id)
+                                        },
+                                ) {
+                                    if (isLocked) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val step = 16.dp.toPx()
+                                            var x = -size.height
+                                            while (x < size.width + size.height) {
+                                                drawLine(
+                                                    color = Color(0x14F59E0B),
+                                                    start = Offset(x, 0f),
+                                                    end = Offset(x + size.height, size.height),
+                                                    strokeWidth = 6.dp.toPx(),
+                                                )
+                                                x += step
+                                            }
+                                        }
+                                    }
+
+                                    if (isAct) {
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(clipKindBrush(coverClip)),
+                                                .align(Alignment.TopStart)
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(Color(0x38818CF8)),
                                         )
                                     }
-                                } else {
-                                    Icon(
-                                        lane.icon,
-                                        contentDescription = lane.label,
-                                        tint = when {
-                                            isLocked -> Color(0xFFFBBF24)
-                                            isAct -> if (palette.isLight) Color(0xFF0F172A) else Color.White
-                                            else -> palette.mut
-                                        },
-                                        modifier = Modifier.size(15.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(if (isAct) Color(0x38818CF8) else palette.line.copy(alpha = 0.35f)),
+                                    )
+
+                                    // Layer Cards (.edBlock) positioned relative to pinX (STAGE_PAD_L + RAIL_WIDTH + TIMELINE_PAD_L)
+                                    clipsInLane.forEach { clip ->
+                                        val isSel = clip.id == selectedClipId
+                                        val clipAlpha = when {
+                                            isMutedOff -> 0.36f
+                                            isLocked -> 0.75f
+                                            hasSel && !isSel -> 0.68f
+                                            else -> 1f
+                                        }
+                                        TimelineClipCard(
+                                            clip = clip,
+                                            pinX = pinX,
+                                            pxPerSecDp = pxPerSecDp,
+                                            pxPerSecPx = pxPerSecPx,
+                                            isSelected = isSel,
+                                            isLocked = isLocked,
+                                            alpha = clipAlpha,
+                                            allSnapTargets = allSnapTargets.filter {
+                                                it != clip.startTimeMs && it != clip.startTimeMs + clip.durationMs
+                                            },
+                                            onSelect = {
+                                                onSetQuickBarLane(null)
+                                                viewModel.selectClip(clip.id)
+                                            },
+                                            onStartDrag = {
+                                                onSetQuickBarLane(null)
+                                                viewModel.commitUndoSnapshot()
+                                            },
+                                            onDragMove = { newStart, newDur, hit ->
+                                                snapLineMs = hit
+                                                viewModel.updateClipTiming(clip.id, newStart, newDur, pushUndo = false)
+                                            },
+                                            onEndDrag = { snapLineMs = null },
+                                        )
+                                    }
+
+                                    // Exact inline white .edTrackPlus inside the active expanded lane after the last clip
+                                    if (isAct && laneAcceptsPlus(lane.id)) {
+                                        val plusX = pinX + ((maxEndMs / 1000f) * pxPerSecDp).dp + if (maxEndMs > 0L) 10.dp else 0.dp
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .offset(x = plusX)
+                                                .size(26.dp)
+                                                .shadow(4.dp, RoundedCornerShape(7.dp))
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(Color.White)
+                                                .clickable { onTriggerAddForLane(lane.id) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                StudioIcons.Plus,
+                                                contentDescription = "Add to ${lane.label}",
+                                                tint = Color(0xFF0A0D16),
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Exact .edLaneAddRow at the bottom of all lanes
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(ADD_ROW_HEIGHT)
+                                    .background(Color(0xFF6366F1).copy(alpha = 0.04f))
+                                    .clickable {
+                                        onSetQuickBarLane(null)
+                                        viewModel.addVideoTrack()
+                                    },
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                    drawLine(
+                                        color = Color(0x4094A3B8),
+                                        start = Offset(0f, size.height - 1f),
+                                        end = Offset(size.width, size.height - 1f),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = dash,
                                     )
                                 }
-                            }
-                            Text(
-                                text = lane.label,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = when {
-                                    isLocked -> Color(0xFFFBBF24)
-                                    isAct -> if (palette.isLight) Color(0xFF0F172A) else Color.White
-                                    else -> palette.mut
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        // Top-right status badges (.edRailBadges)
-                        if (isLocked || isMutedOff) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 2.dp, end = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                if (isLocked) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(13.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xE0020617))
-                                            .border(0.8.dp, Color(0x4D94A3B8), RoundedCornerShape(4.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(StudioIcons.Lock, contentDescription = "Locked", tint = Color(0xFFFBBF24), modifier = Modifier.size(8.dp))
-                                    }
-                                }
-                                if (isMutedOff) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(13.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xE0020617))
-                                            .border(0.8.dp, Color(0x4D94A3B8), RoundedCornerShape(4.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            if (lane.isAudio) StudioIcons.VolumeOff else StudioIcons.EyeOff,
-                                            contentDescription = if (lane.isAudio) "Muted" else "Hidden",
-                                            tint = Color(0xFF94A3B8),
-                                            modifier = Modifier.size(8.dp),
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "+ Add video layer",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.mut,
+                                    modifier = Modifier.padding(start = pinX),
+                                )
                             }
                         }
 
-                        // Bottom cell hairline
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .height(0.8.dp)
-                                .background(palette.line.copy(alpha = 0.25f)),
-                        )
-
-                        // Floating .edLaneQuickBar Popup anchored right next to this lane cell!
-                        if (quickBarLaneId == lane.id) {
-                            val popupOffsetX = with(density) { (RAIL_WIDTH + 8.dp).roundToPx() }
-                            val popupOffsetY = with(density) { 4.dp.roundToPx() }
-                            Popup(
-                                alignment = Alignment.TopStart,
-                                offset = IntOffset(popupOffsetX, popupOffsetY),
-                                onDismissRequest = { onSetQuickBarLane(null) },
-                                properties = PopupProperties(focusable = true),
-                            ) {
-                                FloatingLaneQuickBar(
-                                    lane = lane,
-                                    isLocked = isLocked,
-                                    isMutedOff = isMutedOff,
-                                    onRename = { onSetQuickBarLane(null); onRenameLane(lane) },
-                                    onSettings = { onSetQuickBarLane(null); onOpenLaneSettings(lane) },
-                                    onToggleLock = { viewModel.toggleLaneLocked(lane.id); onSetQuickBarLane(null) },
-                                    onToggleMuteOrHide = {
-                                        if (lane.isAudio) viewModel.toggleLaneMuted(lane.id)
-                                        else viewModel.toggleLaneHidden(lane.id)
-                                        onSetQuickBarLane(null)
-                                    },
-                                    onDuplicate = { viewModel.duplicateLane(lane.id); onSetQuickBarLane(null) },
-                                    onDelete = { viewModel.clearOrDeleteLane(lane.id); onSetQuickBarLane(null) },
+                        // Cyan snap guide line (#edSnapLineEl) during clip drag/trim
+                        snapLineMs?.let { sm ->
+                            val snapX = pinX + ((sm / 1000f) * pxPerSecDp).dp
+                            Box(modifier = Modifier.matchParentSize()) {
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = snapX)
+                                        .width(1.5.dp)
+                                        .fillMaxHeight()
+                                        .background(Color(0xFF22D3EE)),
                                 )
                             }
                         }
                     }
                 }
 
-                // Exact .edRailAdd "+ Video" button at bottom of rail
-                Column(
+                // 2) Sticky Left Stage Cushion + Rail (#edTlInner padding-left: 45dp -> #edTrackRail sticky left: 0)
+                //    Covers scrolling clips cleanly behind the rail!
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(ADD_ROW_HEIGHT)
-                        .background(Color(0xFF6366F1).copy(alpha = 0.08f))
-                        .clickable {
-                            onSetQuickBarLane(null)
-                            viewModel.addVideoTrack()
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                        .width(rulerLeftPad + 1.dp)
+                        .background(panelBg),
                 ) {
-                    Icon(StudioIcons.Plus, contentDescription = "Add Video layer", tint = Color(0xFF818CF8), modifier = Modifier.size(13.dp))
-                    Text("Video", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF818CF8))
+                    Row {
+                        if (railScreenX > 0.dp) {
+                            Box(
+                                modifier = Modifier
+                                    .width(railScreenX)
+                                    .background(panelBg),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .width(RAIL_WIDTH)
+                                .shadow(elevation = if (palette.isLight) 2.dp else 10.dp)
+                                .background(railBg),
+                        ) {
+                    laneList.forEach { lane ->
+                        val isAct = activeLaneId == lane.id
+                        val isLocked = viewModel.isLaneLocked(lane.id)
+                        val isMutedOff = if (lane.isAudio) viewModel.isLaneMuted(lane.id) else viewModel.isLaneHidden(lane.id)
+                        val laneH by animateDpAsState(
+                            targetValue = laneTargetHeight(lane, isAct),
+                            animationSpec = tween(durationMillis = 180),
+                            label = "railHeight_${lane.id}",
+                        )
+                        val icoW by animateDpAsState(
+                            targetValue = when {
+                                lane.id == "V1" && isAct -> 40.dp
+                                lane.id == "V1" -> 34.dp
+                                isAct -> 38.dp
+                                else -> 30.dp
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "railIcoW_${lane.id}",
+                        )
+                        val icoH by animateDpAsState(
+                            targetValue = when {
+                                lane.id == "V1" && isAct -> 40.dp
+                                lane.id == "V1" -> 28.dp
+                                isAct -> 36.dp
+                                else -> 24.dp
+                            },
+                            animationSpec = tween(durationMillis = 180),
+                            label = "railIcoH_${lane.id}",
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(laneH)
+                                .alpha(if (isMutedOff) 0.55f else 1f)
+                                .background(
+                                    if (isAct) Color(0xFF6366F1).copy(alpha = if (palette.isLight) 0.16f else 0.22f)
+                                    else Color.Transparent,
+                                )
+                                .clickable {
+                                    viewModel.selectLaneById(lane.id)
+                                    onSetQuickBarLane(if (quickBarLaneId == lane.id) null else lane.id)
+                                },
+                        ) {
+                            // Left 3.dp vertical gradient bar (.edRailCell.expanded::before)
+                            if (isAct) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(vertical = 4.dp)
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
+                                        .background(Brush.verticalGradient(listOf(Color(0xFF818CF8), Color(0xFFA855F7)))),
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = icoW, height = icoH)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color.White.copy(alpha = if (palette.isLight) 0.65f else 0.08f))
+                                        .border(
+                                            width = if (lane.id == "V1") 1.dp else 0.dp,
+                                            color = when {
+                                                lane.id == "V1" && isAct -> Color(0xBFA5B4FC)
+                                                lane.id == "V1" -> Color.White.copy(alpha = 0.2f)
+                                                else -> Color.Transparent
+                                            },
+                                            shape = RoundedCornerShape(7.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val coverThumb = coverClip?.displayThumbUri()
+                                    if (lane.id == "V1" && coverClip != null) {
+                                        if (coverThumb != null) {
+                                            AsyncImage(
+                                                model = coverThumb,
+                                                contentDescription = lane.label,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(clipKindBrush(coverClip)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (coverClip.isVideoMedia()) {
+                                                    Icon(StudioIcons.Play, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Icon(
+                                            lane.icon,
+                                            contentDescription = lane.label,
+                                            tint = when {
+                                                isLocked -> Color(0xFFFBBF24)
+                                                isAct -> if (palette.isLight) Color(0xFF0F172A) else Color.White
+                                                else -> palette.mut
+                                            },
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = lane.label,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isLocked -> Color(0xFFFBBF24)
+                                        isAct -> if (palette.isLight) Color(0xFF0F172A) else Color.White
+                                        else -> palette.mut
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            // Top-right status badges (.edRailBadges)
+                            if (isLocked || isMutedOff) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 2.dp, end = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (isLocked) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xE0020617))
+                                                .border(0.8.dp, Color(0x4D94A3B8), RoundedCornerShape(4.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(StudioIcons.Lock, contentDescription = "Locked", tint = Color(0xFFFBBF24), modifier = Modifier.size(8.dp))
+                                        }
+                                    }
+                                    if (isMutedOff) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xE0020617))
+                                                .border(0.8.dp, Color(0x4D94A3B8), RoundedCornerShape(4.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                if (lane.isAudio) StudioIcons.VolumeOff else StudioIcons.EyeOff,
+                                                contentDescription = if (lane.isAudio) "Muted" else "Hidden",
+                                                tint = Color(0xFF94A3B8),
+                                                modifier = Modifier.size(8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(0.8.dp)
+                                    .background(palette.line.copy(alpha = 0.25f)),
+                            )
+
+                            // Floating .edLaneQuickBar Popup anchored beside tapped lane cell
+                            if (quickBarLaneId == lane.id) {
+                                val popupOffsetX = with(density) { (RAIL_WIDTH + 8.dp).roundToPx() }
+                                val popupOffsetY = with(density) { 4.dp.roundToPx() }
+                                Popup(
+                                    alignment = Alignment.TopStart,
+                                    offset = IntOffset(popupOffsetX, popupOffsetY),
+                                    onDismissRequest = { onSetQuickBarLane(null) },
+                                    properties = PopupProperties(focusable = true),
+                                ) {
+                                    FloatingLaneQuickBar(
+                                        lane = lane,
+                                        isLocked = isLocked,
+                                        isMutedOff = isMutedOff,
+                                        onRename = { onSetQuickBarLane(null); onRenameLane(lane) },
+                                        onSettings = { onSetQuickBarLane(null); onOpenLaneSettings(lane) },
+                                        onToggleLock = { viewModel.toggleLaneLocked(lane.id); onSetQuickBarLane(null) },
+                                        onToggleMuteOrHide = {
+                                            if (lane.isAudio) viewModel.toggleLaneMuted(lane.id)
+                                            else viewModel.toggleLaneHidden(lane.id)
+                                            onSetQuickBarLane(null)
+                                        },
+                                        onDuplicate = { viewModel.duplicateLane(lane.id); onSetQuickBarLane(null) },
+                                        onDelete = { viewModel.clearOrDeleteLane(lane.id); onSetQuickBarLane(null) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Exact .edRailAdd "+ Video" button at bottom of rail
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ADD_ROW_HEIGHT)
+                            .background(Color(0xFF6366F1).copy(alpha = 0.08f))
+                            .clickable {
+                                onSetQuickBarLane(null)
+                                viewModel.addVideoTrack()
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(StudioIcons.Plus, contentDescription = "Add Video layer", tint = Color(0xFF818CF8), modifier = Modifier.size(13.dp))
+                        Text("Video", fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF818CF8))
+                    }
+                }
+
+                // Vertical divider hairline on right edge of sticky rail
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(palette.line),
+                )
+                    }
                 }
             }
         }
-
-        // Right edge border of sticky rail
-        Box(
-            modifier = Modifier
-                .offset(x = RAIL_WIDTH)
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(palette.line),
-        )
 
         // 3) Fixed Playhead Scrubber Overlay (#edPlayheadEl + #edPlayheadHead + #edPlayheadTime)
         val badgeAlpha by animateFloatAsState(
@@ -869,6 +958,8 @@ fun TimelineCanvas(
         }
     }
 }
+
+private fun nextMsSafe(ms: Long, max: Long): Long = ms.coerceIn(0L, max)
 
 @Composable
 private fun FloatingLaneQuickBar(
@@ -1059,7 +1150,8 @@ private fun TimelineClipCard(
                 },
         ) {
             // Tiled filmstrip thumbnails for video/image/overlay (.edFilm)
-            if (clip.mediaUri != null && clip.trackType != TrackType.AUDIO) {
+            val thumbModel = clip.displayThumbUri()
+            if (thumbModel != null && clip.trackType != TrackType.AUDIO) {
                 val tileCount = (widthDp.value / 56f).roundToInt().coerceIn(1, 8)
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -1067,7 +1159,7 @@ private fun TimelineClipCard(
                 ) {
                     repeat(tileCount) {
                         AsyncImage(
-                            model = clip.mediaUri,
+                            model = thumbModel,
                             contentDescription = clip.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1076,6 +1168,18 @@ private fun TimelineClipCard(
                                 .background(Color.Black),
                         )
                     }
+                }
+            } else if (clip.isVideoMedia() && clip.trackType != TrackType.AUDIO) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        StudioIcons.Film,
+                        contentDescription = clip.name,
+                        tint = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             } else if (clip.trackType == TrackType.AUDIO) {
                 // Teal waveform bars (.edWave)
