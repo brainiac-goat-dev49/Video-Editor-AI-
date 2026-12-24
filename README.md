@@ -2,7 +2,7 @@
 
 **Video-Editor-AI** is an open-source, local-first, BYOK (Bring Your Own Key) Android video editing studio built with **Kotlin** and **Jetpack Compose (Material 3)**. All projects, timelines, scripts, voice profiles, and cached media stay directly on your device—no backend server, no Firebase, and no account required.
 
-<img arc="https://user.uploads.dev/file/848853f0a6f0a5294c8adff35033f414.jpg">
+<img src="https://user.uploads.dev/file/848853f0a6f0a5294c8adff35033f414.jpg">
 ---
 
 ## Features
