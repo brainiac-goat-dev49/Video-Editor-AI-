@@ -258,12 +258,24 @@ fun UpdatesPage(
                                 .testTag("updates_check_btn"),
                         ) {
                             Icon(StudioIcons.Regen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                if (updateState.isChecking) "Checking..." else "Check Now",
-                                fontSize = 13.sp,
+                                if (updateState.isChecking) "Checking..." else "Check GitHub",
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             )
+                        }
+
+                        OutlinedButton(
+                            onClick = { viewModel.simulateTestUpdate() },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.line),
+                            colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = palette.txt),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("updates_simulate_btn"),
+                        ) {
+                            Text("Simulate", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
 
                         if (updateState.hasUpdate || rel != null) {
@@ -275,15 +287,15 @@ fun UpdatesPage(
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.5f)
                                     .height(48.dp)
                                     .testTag("updates_install_btn"),
                             ) {
                                 Icon(StudioIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     if (updateState.hasUpdate) "Install ${rel?.versionTag.orEmpty()}" else "Open Release",
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

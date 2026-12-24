@@ -279,6 +279,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!ok) showToast("Unable to open browser")
     }
 
+    fun simulateTestUpdate() {
+        val mockRelease = com.example.data.AppReleaseInfo(
+            versionTag = "v1.1.0",
+            title = "Video-Editor-AI v1.1.0 (Test Release)",
+            changelog = "• Added Advanced Keyframe Animation editor\n• Improved background AI rendering performance\n• Enhanced stability & bug fixes\n• Test release simulating OTA update flow.",
+            publishedAt = "2026-12-24T12:00:00Z",
+            htmlUrl = AppUpdateManager.REPO_RELEASES_PAGE,
+            apkName = "Video-Editor-AI-v1.1.0-release.apk",
+            apkDownloadUrl = "https://github.com/brainiac-goat-dev49/Video-Editor-AI-/releases/download/v1.1.0/Video-Editor-AI-v1.1.0-release.apk",
+            apkSizeBytes = 25100000L
+        )
+        _updateState.update {
+            it.copy(
+                hasChecked = true,
+                hasUpdate = true,
+                latestRelease = mockRelease,
+                bannerDismissed = false,
+                errorMessage = null,
+                lastCheckedAt = System.currentTimeMillis()
+            )
+        }
+        showToast("Simulated update available: v1.1.0")
+    }
+
     override fun onCleared() {
         super.onCleared()
     }
