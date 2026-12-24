@@ -116,6 +116,26 @@ class StudioStorage(context: Context) {
                                             mediaKind = c.optString("mediaKind", ""),
                                             thumbUri = c.optString("thumbUri", "").ifBlank { null },
                                             textContent = c.optString("textContent", "").ifBlank { null },
+                                            keyframes = buildList {
+                                                val kfArr = c.optJSONArray("keyframes")
+                                                if (kfArr != null) {
+                                                    for (k in 0 until kfArr.length()) {
+                                                        val ko = kfArr.optJSONObject(k) ?: continue
+                                                        add(
+                                                            ClipKeyframe(
+                                                                id = ko.optString("id", "kf_$k"),
+                                                                timeOffsetMs = ko.optLong("timeOffsetMs", 0L).coerceAtLeast(0L),
+                                                                x = ko.optDouble("x", 50.0).toFloat(),
+                                                                y = ko.optDouble("y", 50.0).toFloat(),
+                                                                scale = ko.optDouble("scale", 100.0).toFloat(),
+                                                                rotation = ko.optDouble("rotation", 0.0).toFloat(),
+                                                                opacity = ko.optDouble("opacity", 1.0).toFloat(),
+                                                                volume = ko.optDouble("volume", 1.0).toFloat(),
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }.sortedBy { it.timeOffsetMs },
                                         ),
                                     )
                                 }
@@ -201,6 +221,41 @@ class StudioStorage(context: Context) {
                                             tools = tools,
                                             artifacts = artifacts,
                                             sources = sources,
+                                            poll = m.optJSONObject("poll")?.let { po ->
+                                                val optsArr = po.optJSONArray("options")
+                                                val opts = buildList {
+                                                    if (optsArr != null) {
+                                                        for (k in 0 until optsArr.length()) {
+                                                            val oo = optsArr.optJSONObject(k) ?: continue
+                                                            add(
+                                                                ChatPollOption(
+                                                                    id = oo.optString("id", "opt_$k"),
+                                                                    label = oo.optString("label", "Option"),
+                                                                    detail = oo.optString("detail", ""),
+                                                                ),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                val selArr = po.optJSONArray("selectedLabels")
+                                                val sels = buildList {
+                                                    if (selArr != null) {
+                                                        for (k in 0 until selArr.length()) {
+                                                            val v = selArr.optString(k)
+                                                            if (v.isNotBlank()) add(v)
+                                                        }
+                                                    }
+                                                }
+                                                ChatPollState(
+                                                    question = po.optString("question", ""),
+                                                    options = opts,
+                                                    multiSelect = po.optBoolean("multiSelect", false),
+                                                    allowCustom = po.optBoolean("allowCustom", true),
+                                                    submitted = po.optBoolean("submitted", false),
+                                                    selectedLabels = sels,
+                                                    customAnswer = po.optString("customAnswer", ""),
+                                                ).takeIf { it.question.isNotBlank() }
+                                            },
                                         ),
                                     )
                                 }
@@ -431,6 +486,26 @@ class StudioStorage(context: Context) {
                                 if (c.mediaKind.isNotBlank()) put("mediaKind", c.mediaKind)
                                 c.thumbUri?.let { put("thumbUri", it) }
                                 c.textContent?.let { put("textContent", it) }
+                                if (c.keyframes.isNotEmpty()) {
+                                    put(
+                                        "keyframes",
+                                        JSONArray().apply {
+                                            c.keyframes.sortedBy { it.timeOffsetMs }.forEach { kf ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("id", kf.id)
+                                                        .put("timeOffsetMs", kf.timeOffsetMs)
+                                                        .put("x", kf.x.toDouble())
+                                                        .put("y", kf.y.toDouble())
+                                                        .put("scale", kf.scale.toDouble())
+                                                        .put("rotation", kf.rotation.toDouble())
+                                                        .put("opacity", kf.opacity.toDouble())
+                                                        .put("volume", kf.volume.toDouble()),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             },
                         )
                     }
@@ -484,6 +559,32 @@ class StudioStorage(context: Context) {
                                 if (toolsArr.length() > 0) put("tools", toolsArr)
                                 if (artArr.length() > 0) put("artifacts", artArr)
                                 put("sources", srcArr)
+                                m.poll?.let { po ->
+                                    put(
+                                        "poll",
+                                        JSONObject().apply {
+                                            put("question", po.question)
+                                            put(
+                                                "options",
+                                                JSONArray().apply {
+                                                    po.options.forEach { oo ->
+                                                        put(
+                                                            JSONObject()
+                                                                .put("id", oo.id)
+                                                                .put("label", oo.label)
+                                                                .put("detail", oo.detail),
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                            put("multiSelect", po.multiSelect)
+                                            put("allowCustom", po.allowCustom)
+                                            put("submitted", po.submitted)
+                                            put("selectedLabels", JSONArray().apply { po.selectedLabels.forEach { put(it) } })
+                                            if (po.customAnswer.isNotBlank()) put("customAnswer", po.customAnswer)
+                                        },
+                                    )
+                                }
                             },
                         )
                     }

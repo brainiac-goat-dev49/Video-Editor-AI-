@@ -672,6 +672,17 @@ fun EditorToolOverlayPanel(
                 onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = "none") } },
                 onDone = onClose,
             )
+            "keyframes" -> KeyframesOverlayPanel(
+                clip = selectedClip,
+                playheadMs = playheadMs,
+                onToggleAtPlayhead = { viewModel.toggleKeyframeAtPlayhead() },
+                onUpdateAtPlayhead = { viewModel.addOrUpdateKeyframeAtPlayhead() },
+                onJumpPrev = { viewModel.jumpToKeyframe(next = false) },
+                onJumpNext = { viewModel.jumpToKeyframe(next = true) },
+                onSeekToKf = { absMs -> viewModel.seekTo(absMs) },
+                onRemoveKf = { kfId -> viewModel.removeKeyframeById(kfId) },
+                onClearAll = { viewModel.clearKeyframesOnSelected() },
+            )
             "link_clip" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
                 modifier = Modifier.padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2214,3 +2225,182 @@ private fun LayersOrderOverlayPanel(
         }
     }
 }
+
+@Composable
+private fun KeyframesOverlayPanel(
+    clip: TimelineClip?,
+    playheadMs: Long,
+    onToggleAtPlayhead: () -> Unit,
+    onUpdateAtPlayhead: () -> Unit,
+    onJumpPrev: () -> Unit,
+    onJumpNext: () -> Unit,
+    onSeekToKf: (Long) -> Unit,
+    onRemoveKf: (String) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    if (clip == null) {
+        EmptyOverlayNote("Select a clip on the timeline to animate keyframes.")
+        return
+    }
+    val relMs = (playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+    val sorted = remember(clip.keyframes) { clip.keyframes.sortedBy { it.timeOffsetMs } }
+    val pose = interpolateClipKeyframes(clip, playheadMs)
+    val onKf = sorted.firstOrNull { abs(it.timeOffsetMs - relMs) <= 120L }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                onClick = onJumpPrev,
+                shape = RoundedCornerShape(10.dp),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.line),
+                enabled = sorted.isNotEmpty(),
+            ) {
+                Row(
+                    modifier = Modifier.heightIn(min = 42.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(StudioIcons.ChevLeft, contentDescription = "Previous keyframe", tint = palette.txt, modifier = Modifier.size(14.dp))
+                    Text("Prev", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                }
+            }
+            Surface(
+                onClick = { if (onKf != null) onToggleAtPlayhead() else onUpdateAtPlayhead() },
+                shape = RoundedCornerShape(10.dp),
+                color = if (onKf != null) Color(0x33FACC15) else Color(0x2E22D3EE),
+                border = BorderStroke(1.dp, if (onKf != null) Color(0xFFFACC15) else Color(0xFF22D3EE)),
+                modifier = Modifier.weight(1f).testTag("kf_add_toggle_btn"),
+            ) {
+                Row(
+                    modifier = Modifier.heightIn(min = 42.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (onKf != null) StudioIcons.KeyframeFilled else StudioIcons.Keyframe,
+                        contentDescription = null,
+                        tint = if (onKf != null) Color(0xFFFACC15) else Color(0xFF22D3EE),
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (onKf != null) "Remove @ ${fmtDurSec(relMs)}" else "+ Keyframe @ ${fmtDurSec(relMs)}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.txt,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Surface(
+                onClick = onJumpNext,
+                shape = RoundedCornerShape(10.dp),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.line),
+                enabled = sorted.isNotEmpty(),
+            ) {
+                Row(
+                    modifier = Modifier.heightIn(min = 42.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Next", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                    Icon(StudioIcons.ChevRight, contentDescription = "Next keyframe", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+
+        // Live interpolated readout
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.inputBg)
+                .border(1.dp, palette.line, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("X ${pose.x.roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+            Text("Y ${pose.y.roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+            Text("Scale ${pose.scale.roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF22D3EE))
+            Text("Rot ${pose.rotation.roundToInt()}°", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+            Text("Opacity ${(pose.opacity * 100).roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+            Text("Vol ${(pose.volume * 100).roundToInt()}%", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = TEAL)
+        }
+
+        if (sorted.isEmpty()) {
+            Text(
+                text = "Move the clip or adjust Transform / Opacity / Volume, then tap + Keyframe at two timestamps for smooth eased motion.",
+                fontSize = 11.sp,
+                color = palette.mut,
+                lineHeight = 16.sp,
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                sorted.forEach { kf ->
+                    val active = abs(kf.timeOffsetMs - relMs) <= 120L
+                    Surface(
+                        onClick = { onSeekToKf(clip.startTimeMs + kf.timeOffsetMs) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (active) Color(0x33FACC15) else palette.card,
+                        border = BorderStroke(1.dp, if (active) Color(0xFFFACC15) else palette.line),
+                    ) {
+                        Row(
+                            modifier = Modifier.heightIn(min = 38.dp).padding(start = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                StudioIcons.KeyframeFilled,
+                                contentDescription = null,
+                                tint = if (active) Color(0xFFFACC15) else Color(0xFF22D3EE),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(fmtDurSec(kf.timeOffsetMs), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                            IconButton(
+                                onClick = { onRemoveKf(kf.id) },
+                                modifier = Modifier.minimumInteractiveComponentSize().size(28.dp),
+                            ) {
+                                Icon(StudioIcons.X, contentDescription = "Delete keyframe", tint = palette.mut, modifier = Modifier.size(11.dp))
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    onClick = onClearAll,
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.dangerBg,
+                    border = BorderStroke(1.dp, palette.dangerBorder),
+                ) {
+                    Text(
+                        "Clear all",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.dangerText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+

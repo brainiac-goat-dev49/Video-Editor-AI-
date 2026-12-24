@@ -253,6 +253,132 @@ object GeminiByokClient {
         )
     }
 
+    /**
+     * Single turn of the autonomous tool-calling loop with full editor functionDeclarations,
+     * real Gemini thought-process extraction, and automatic model fallback.
+     */
+    suspend fun generateAutonomousTurn(
+        apiKey: String,
+        selectedModelId: String,
+        systemInstruction: String,
+        contents: JSONArray,
+        maxTokens: Int,
+        temperature: Float,
+    ): GeminiTurnResult = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext GeminiTurnResult(
+                ok = false,
+                text = "No Gemini API key configured. Paste your own API key in AI Settings (or the chat sliders popover) — requests run directly from your device.",
+            )
+        }
+        val primaryModel = resolveRestModelId(selectedModelId)
+        val modelChain = buildList {
+            add(primaryModel)
+            TEXT_MODEL_FALLBACK_ORDER.forEach { if (it !in this) add(it) }
+        }
+        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+        val toolsPayload = JSONArray().put(
+            JSONObject().put("function_declarations", AiEditorTools.buildFunctionDeclarations()),
+        )
+
+        var lastError = "Unable to reach Gemini API."
+        for (modelId in modelChain) {
+            val attempt = runCatching {
+                val payload = JSONObject().apply {
+                    if (systemInstruction.isNotBlank()) {
+                        put(
+                            "system_instruction",
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
+                        )
+                    }
+                    put("contents", contents)
+                    put("tools", toolsPayload)
+                    put(
+                        "generationConfig",
+                        JSONObject()
+                            .put("maxOutputTokens", maxTokens.coerceIn(256, 8192))
+                            .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble()),
+                    )
+                }
+                val req = Request.Builder()
+                    .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error(parseApiError(bodyStr, resp.code))
+                    val root = JSONObject(bodyStr)
+                    val firstCand = root.optJSONArray("candidates")?.optJSONObject(0)
+                    val parts = firstCand?.optJSONObject("content")?.optJSONArray("parts")
+                    val textBuilder = StringBuilder()
+                    val thoughtBuilder = StringBuilder()
+                    val toolCalls = mutableListOf<GeminiToolCall>()
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val p = parts.optJSONObject(i) ?: continue
+                            val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
+                            if (fc != null) {
+                                val fnName = fc.optString("name")
+                                val args = fc.optJSONObject("args") ?: JSONObject()
+                                if (fnName.isNotBlank()) {
+                                    toolCalls.add(
+                                        GeminiToolCall(
+                                            id = fc.optString("id", "tc_${System.currentTimeMillis()}_$i"),
+                                            name = fnName,
+                                            args = args,
+                                        ),
+                                    )
+                                }
+                                continue
+                            }
+                            if (p.optBoolean("thought", false)) {
+                                val th = p.optString("text")
+                                if (th.isNotBlank()) {
+                                    if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
+                                    thoughtBuilder.append(th)
+                                }
+                                continue
+                            }
+                            val t = p.optString("text")
+                            if (t.isNotEmpty()) {
+                                if (textBuilder.isNotEmpty()) textBuilder.append("\n")
+                                textBuilder.append(t)
+                            }
+                        }
+                    }
+                    val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
+                    GeminiTurnResult(
+                        ok = true,
+                        text = textBuilder.toString().trim(),
+                        thoughtText = thoughtBuilder.toString().trim(),
+                        toolCalls = toolCalls,
+                        rawModelParts = parts,
+                        elapsedSeconds = elapsed,
+                        modelUsed = modelId,
+                    )
+                }
+            }
+            if (attempt.isSuccess) return@withContext attempt.getOrThrow()
+            lastError = attempt.exceptionOrNull()?.message.orEmpty()
+
+            if (lastError.contains("API_KEY_INVALID", true) ||
+                lastError.contains("API key not valid", true) ||
+                lastError.contains("PERMISSION_DENIED", true) ||
+                lastError.contains("HTTP 401", true) ||
+                lastError.contains("HTTP 403", true)
+            ) {
+                break
+            }
+            val canFallback = Regex("404|NOT_FOUND|429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|overloaded|INVALID_ARGUMENT", RegexOption.IGNORE_CASE)
+                .containsMatchIn(lastError)
+            if (!canFallback) break
+        }
+        val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
+        GeminiTurnResult(ok = false, text = lastError.ifBlank { "Network error contacting Gemini API." }, elapsedSeconds = elapsed)
+    }
+
     private fun callGenerateContent(
         encodedKey: String,
         modelId: String,

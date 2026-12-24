@@ -399,84 +399,158 @@ fun UrlImportModal(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = page.title,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = palette.txt,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            lineHeight = 18.sp,
-                        )
-                        Text(
-                            text = if (page.isYouTube) page.youtubeChannel ?: "YouTube Creator" else page.hostname,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.acc,
-                        )
-                    }
-
-                    if (page.description.isNotBlank()) {
-                        Text(
-                            text = page.description,
-                            fontSize = 11.5.sp,
-                            color = palette.mut,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            lineHeight = 16.sp,
-                        )
-                    }
-
-                    if (page.isYouTube) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color(0x186366F1))
-                                .border(1.dp, Color(0x386366F1), RoundedCornerShape(9.dp))
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "Public metadata & cover cached locally for offline editing. Direct YouTube stream ripping is omitted for Google Play & YouTube compliance; use direct public MP4/MP3/image URLs below.",
-                                fontSize = 10.sp,
-                                color = palette.mut,
-                                lineHeight = 14.5.sp,
+                                text = page.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = palette.txt,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 18.sp,
+                            )
+                            Text(
+                                text = if (page.isYouTube) page.youtubeChannel ?: "YouTube Creator" else page.hostname,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.acc,
                             )
                         }
-                    }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (page.isYouTube && page.localThumbUri != null) {
-                            StudioPrimaryButton(
-                                label = "Add Cover",
-                                icon = StudioIcons.Plus,
-                                onClick = {
-                                    onAddMediaToTimeline(page.title.take(28), "image", page.localThumbUri, 5000L)
-                                    onShowToast("Cover added offline to timeline")
-                                    onDismiss()
-                                },
+                        if (page.isYouTube && (page.durationSec > 0 || page.viewCountText.isNotBlank() || page.chapters.isNotEmpty() || page.transcript.isNotBlank())) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (page.durationSec > 0) {
+                                    Text(
+                                        text = String.format(java.util.Locale.US, "%d:%02d", page.durationSec / 60, page.durationSec % 60),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.txt,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.inputBg)
+                                            .border(1.dp, palette.line, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (page.viewCountText.isNotBlank()) {
+                                    Text(
+                                        text = page.viewCountText,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.mut,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.inputBg)
+                                            .border(1.dp, palette.line, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (page.chapters.isNotEmpty()) {
+                                    Text(
+                                        text = "${page.chapters.size} chapters",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF38BDF8),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0x1E38BDF8))
+                                            .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (page.transcript.isNotBlank()) {
+                                    Text(
+                                        text = "Transcript ready",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF10B981),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0x1E10B981))
+                                            .border(1.dp, Color(0x5510B981), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (page.description.isNotBlank()) {
+                            Text(
+                                text = page.description,
+                                fontSize = 11.5.sp,
+                                color = palette.mut,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 16.sp,
                             )
                         }
-                        StudioGhostButton(
-                            label = "Attach to AI Chat",
-                            icon = StudioIcons.Chat,
-                            compact = true,
-                            onClick = {
-                                onAttachTextToChat(page.title, page.finalUrl, page.textContent)
-                                onDismiss()
-                            },
-                        )
-                        StudioGhostButton(
-                            label = if (page.isYouTube) "Open YouTube" else "Open Link",
-                            icon = StudioIcons.Globe,
-                            compact = true,
-                            onClick = { runCatching { uriHandler.openUri(page.finalUrl) } },
-                        )
-                    }
+
+                        if (page.isYouTube) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0x186366F1))
+                                    .border(1.dp, Color(0x386366F1), RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    "InnerTube metadata, chapters, transcript & HD cover packaged offline for AI analysis. Restricted YouTube stream ripping is omitted for Google Play & YouTube compliance; direct public MP4/MP3/image URLs download offline below.",
+                                    fontSize = 10.sp,
+                                    color = palette.mut,
+                                    lineHeight = 14.5.sp,
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (page.isYouTube) {
+                                StudioPrimaryButton(
+                                    label = "Analyze with AI",
+                                    icon = StudioIcons.Spark,
+                                    onClick = {
+                                        onAttachTextToChat(page.title, page.finalUrl, page.textContent)
+                                        onShowToast("Sent YouTube bundle to AI for analysis")
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                            if (page.isYouTube && page.localThumbUri != null) {
+                                StudioGhostButton(
+                                    label = "Add Cover",
+                                    icon = StudioIcons.Plus,
+                                    compact = true,
+                                    onClick = {
+                                        onAddMediaToTimeline(page.title.take(28), "image", page.localThumbUri, 5000L)
+                                        onShowToast("Cover added offline to timeline")
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                            if (!page.isYouTube) {
+                                StudioGhostButton(
+                                    label = "Attach to AI Chat",
+                                    icon = StudioIcons.Chat,
+                                    compact = true,
+                                    onClick = {
+                                        onAttachTextToChat(page.title, page.finalUrl, page.textContent)
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                            StudioGhostButton(
+                                label = if (page.isYouTube) "Open YouTube" else "Open Link",
+                                icon = StudioIcons.Globe,
+                                compact = true,
+                                onClick = { runCatching { uriHandler.openUri(page.finalUrl) } },
+                            )
+                        }
 
                     // 2-Column Scraped Media Grid
                     if (page.media.isNotEmpty()) {

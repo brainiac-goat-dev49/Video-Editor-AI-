@@ -98,6 +98,7 @@ val ED_TOOLS = listOf(
             EditorSubTool("freeze", "Freeze", StudioIcons.Freeze, isOverlay = true),
             EditorSubTool("reverse", "Reverse", StudioIcons.Reverse, isOverlay = true),
             EditorSubTool("mask", "Mask", StudioIcons.Mask, isOverlay = true),
+            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("link_clip", "Link", StudioIcons.Link, isOverlay = true),
             EditorSubTool("add_vid_track", "+ Layer", StudioIcons.Plus),
             EditorSubTool("layers", "Layers", StudioIcons.Layers, isOverlay = true),
@@ -115,6 +116,7 @@ val ED_TOOLS = listOf(
             EditorSubTool("mute_clip", "Mute", StudioIcons.VolumeOff),
             EditorSubTool("fade", "Fade", StudioIcons.Fade, isOverlay = true),
             EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
+            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("timing", "Timing", StudioIcons.Clock, isOverlay = true),
         ),
     ),
@@ -128,6 +130,7 @@ val ED_TOOLS = listOf(
             EditorSubTool("text_style", "Style", StudioIcons.Spark, isOverlay = true),
             EditorSubTool("fade", "Fade", StudioIcons.Rings, isOverlay = true),
             EditorSubTool("transform", "Position", StudioIcons.Move, isOverlay = true),
+            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("timing", "Timing", StudioIcons.Clock, isOverlay = true),
         ),
     ),
@@ -153,6 +156,7 @@ val ED_TOOLS = listOf(
             EditorSubTool("opacity", "Opacity", StudioIcons.Eye, isOverlay = true),
             EditorSubTool("fade", "Fade", StudioIcons.Rings, isOverlay = true),
             EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
+            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
         ),
     ),
     EditorToolDef(
@@ -505,3 +509,58 @@ fun buildClipColorMatrix(clip: TimelineClip, fxOverride: String? = null): ColorM
 
     return m
 }
+
+data class KeyframePose(
+    val x: Float,
+    val y: Float,
+    val scale: Float,
+    val rotation: Float,
+    val opacity: Float,
+    val volume: Float,
+)
+
+/**
+ * Smoothly interpolates clip transform, opacity, and volume across its sorted ClipKeyframes
+ * at the given absolute timeline [playheadMs]. Shared by Preview Stage, Audio, and MP4 Export.
+ */
+fun interpolateClipKeyframes(clip: TimelineClip, playheadMs: Long): KeyframePose {
+    val base = KeyframePose(
+        x = clip.x,
+        y = clip.y,
+        scale = clip.scale,
+        rotation = clip.rotation,
+        opacity = clip.opacity,
+        volume = clip.volume,
+    )
+    if (clip.keyframes.isEmpty()) return base
+    val sorted = clip.keyframes.sortedBy { it.timeOffsetMs }
+    val relMs = (playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+    if (relMs <= sorted.first().timeOffsetMs) {
+        val k = sorted.first()
+        return KeyframePose(k.x, k.y, k.scale, k.rotation, k.opacity, k.volume)
+    }
+    if (relMs >= sorted.last().timeOffsetMs) {
+        val k = sorted.last()
+        return KeyframePose(k.x, k.y, k.scale, k.rotation, k.opacity, k.volume)
+    }
+    for (i in 0 until sorted.lastIndex) {
+        val a = sorted[i]
+        val b = sorted[i + 1]
+        if (relMs in a.timeOffsetMs..b.timeOffsetMs) {
+            val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
+            val tRaw = ((relMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+            // Smooth ease-in-out cubic curve
+            val t = tRaw * tRaw * (3f - 2f * tRaw)
+            return KeyframePose(
+                x = a.x + (b.x - a.x) * t,
+                y = a.y + (b.y - a.y) * t,
+                scale = a.scale + (b.scale - a.scale) * t,
+                rotation = a.rotation + (b.rotation - a.rotation) * t,
+                opacity = a.opacity + (b.opacity - a.opacity) * t,
+                volume = a.volume + (b.volume - a.volume) * t,
+            )
+        }
+    }
+    return base
+}
+

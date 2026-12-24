@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,6 +39,12 @@ data class ScrapedPageResult(
     val youtubeId: String? = null,
     val youtubeChannel: String? = null,
     val localThumbUri: String? = null,
+    val durationSec: Int = 0,
+    val viewCountText: String = "",
+    val chapters: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val transcript: String = "",
+    val offlineBundleUri: String? = null,
 )
 
 data class WebSearchResult(
@@ -335,7 +343,14 @@ object WebAndMediaTools {
         results
     }
 
-    /** Inspects a YouTube URL via public oEmbed/meta tags and caches the thumbnail locally for offline use. */
+    /**
+     * Levyra-inspired YouTube metadata & transcript analyzer using public oEmbed + InnerTube player
+     * metadata + public caption track XML (when exposed). Packages cover art, chapters, tags, and
+     * timestamped transcript offline for AI analysis.
+     *
+     * Note: Does NOT rip/bypass protected audio/video streams, keeping the app compliant with
+     * Google Play & YouTube policies.
+     */
     suspend fun inspectYouTubeUrl(context: Context, rawUrl: String): Result<ScrapedPageResult> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -345,8 +360,12 @@ object WebAndMediaTools {
                 var channel = "YouTube Creator"
                 var thumbUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
                 var description = ""
+                var durationSec = 0
+                var viewCountText = ""
+                val tags = mutableListOf<String>()
+                var captionBaseUrl: String? = null
 
-                // Public oEmbed endpoint (no API key, no stream ripping)
+                // 1. Public oEmbed endpoint
                 runCatching {
                     val oeUrl = "https://www.youtube.com/oembed?url=${URLEncoder.encode(canonicalUrl, "UTF-8")}&format=json"
                     val req = Request.Builder().url(oeUrl).header("User-Agent", USER_AGENT).get().build()
@@ -360,21 +379,92 @@ object WebAndMediaTools {
                     }
                 }
 
-                // Public OpenGraph description
+                // 2. Public InnerTube player metadata query (inspired by Levyra's InnerTube metadata client)
                 runCatching {
-                    val req = Request.Builder().url(canonicalUrl).header("User-Agent", USER_AGENT).get().build()
+                    val bodyJson = JSONObject()
+                        .put("videoId", ytId)
+                        .put(
+                            "context",
+                            JSONObject().put(
+                                "client",
+                                JSONObject()
+                                    .put("clientName", "WEB")
+                                    .put("clientVersion", "2.20250101.00.00")
+                                    .put("hl", "en")
+                                    .put("gl", "US"),
+                            ),
+                        )
+                    val mediaType = "application/json; charset=utf-8".toMediaType()
+                    val req = Request.Builder()
+                        .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                        .header("User-Agent", USER_AGENT)
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .post(bodyJson.toString().toRequestBody(mediaType))
+                        .build()
                     client.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) {
-                            val html = resp.body?.string().orEmpty().take(250_000)
-                            val metaTags = Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html)
-                            for (tm in metaTags) {
-                                val tag = tm.value
-                                val prop = (extractAttr(tag, "property").ifBlank { extractAttr(tag, "name") }).lowercase(Locale.US)
-                                if (prop == "og:description" || prop == "description") {
-                                    val c = extractAttr(tag, "content")
-                                    if (c.isNotBlank()) {
-                                        description = c
+                            val root = JSONObject(resp.body?.string().orEmpty())
+                            val details = root.optJSONObject("videoDetails")
+                            if (details != null) {
+                                details.optString("title").takeIf { it.isNotBlank() }?.let { title = it }
+                                details.optString("author").takeIf { it.isNotBlank() }?.let { channel = it }
+                                details.optString("shortDescription").takeIf { it.isNotBlank() }?.let { description = it }
+                                durationSec = details.optString("lengthSeconds").toIntOrNull() ?: 0
+                                val rawViews = details.optString("viewCount").toLongOrNull()
+                                if (rawViews != null && rawViews > 0L) {
+                                    viewCountText = formatCompactViews(rawViews)
+                                }
+                                val kw = details.optJSONArray("keywords")
+                                if (kw != null) {
+                                    for (i in 0 until minOf(kw.length(), 14)) {
+                                        val t = kw.optString(i).trim()
+                                        if (t.isNotBlank()) tags.add(t)
+                                    }
+                                }
+                                val thumbs = details.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                                if (thumbs != null && thumbs.length() > 0) {
+                                    val best = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url")
+                                    if (!best.isNullOrBlank()) thumbUrl = best
+                                }
+                            }
+                            val tracks = root.optJSONObject("captions")
+                                ?.optJSONObject("playerCaptionsTracklistRenderer")
+                                ?.optJSONArray("captionTracks")
+                            if (tracks != null && tracks.length() > 0) {
+                                var pickedUrl: String? = null
+                                for (i in 0 until tracks.length()) {
+                                    val tr = tracks.optJSONObject(i) ?: continue
+                                    val lang = tr.optString("languageCode")
+                                    val u = tr.optString("baseUrl")
+                                    if (u.isNotBlank() && lang.startsWith("en", true)) {
+                                        pickedUrl = u
                                         break
+                                    }
+                                    if (pickedUrl == null && u.isNotBlank()) pickedUrl = u
+                                }
+                                captionBaseUrl = pickedUrl
+                            }
+                        }
+                    }
+                }
+
+                // 3. Fallback OpenGraph description if InnerTube omitted it
+                if (description.isBlank()) {
+                    runCatching {
+                        val req = Request.Builder().url(canonicalUrl).header("User-Agent", USER_AGENT).get().build()
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val html = resp.body?.string().orEmpty().take(300_000)
+                                val metaTags = Regex("<meta\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(html)
+                                for (tm in metaTags) {
+                                    val tag = tm.value
+                                    val prop = (extractAttr(tag, "property").ifBlank { extractAttr(tag, "name") }).lowercase(Locale.US)
+                                    if (prop == "og:description" || prop == "description") {
+                                        val c = extractAttr(tag, "content")
+                                        if (c.isNotBlank()) {
+                                            description = c
+                                            break
+                                        }
                                     }
                                 }
                             }
@@ -382,9 +472,64 @@ object WebAndMediaTools {
                     }
                 }
 
-                // Cache thumbnail locally so offline preview & timeline cards always work
+                // 4. Parse timestamped chapters from description (e.g., "01:23 Hook")
+                val chapters = Regex("(?m)^\\s*(?:\\d{1,2}:)?\\d{1,2}:\\d{2}\\s+[-–—]?\\s*.+$")
+                    .findAll(description)
+                    .map { it.value.trim().take(90) }
+                    .take(20)
+                    .toList()
+
+                // 5. Fetch public caption XML transcript if available
+                val transcript = if (!captionBaseUrl.isNullOrBlank()) {
+                    runCatching {
+                        val req = Request.Builder()
+                            .url(captionBaseUrl!!)
+                            .header("User-Agent", USER_AGENT)
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) ""
+                            else parseCaptionXmlToTranscript(resp.body?.string().orEmpty())
+                        }
+                    }.getOrDefault("")
+                } else {
+                    ""
+                }
+
+                // 6. Cache HD thumbnail locally (Levyra-style offline cover art)
                 val cachedThumb = downloadRemoteMedia(context, thumbUrl, kindHint = "image", nameHint = "yt_$ytId")
                 val localThumb = if (cachedThumb.ok) cachedThumb.localUri else null
+
+                val fullContext = buildString {
+                    appendLine("YouTube Video: $title")
+                    appendLine("Channel: $channel")
+                    appendLine("URL: $canonicalUrl")
+                    if (durationSec > 0) appendLine("Duration: ${durationSec / 60}m ${durationSec % 60}s")
+                    if (viewCountText.isNotBlank()) appendLine("Views: $viewCountText")
+                    if (tags.isNotEmpty()) appendLine("Tags: ${tags.joinToString(", ")}")
+                    if (chapters.isNotEmpty()) {
+                        appendLine()
+                        appendLine("Chapters:")
+                        chapters.forEach { appendLine("- $it") }
+                    }
+                    if (description.isNotBlank()) {
+                        appendLine()
+                        appendLine("Description:")
+                        appendLine(description.take(3000))
+                    }
+                    if (transcript.isNotBlank()) {
+                        appendLine()
+                        appendLine("Transcript:")
+                        append(transcript.take(6500))
+                    }
+                }.trim()
+
+                // Save offline metadata + transcript analysis bundle
+                val bundleUri = runCatching {
+                    val f = File(offlineDir(context), "yt_${ytId}_analysis.txt")
+                    f.writeText(fullContext)
+                    Uri.fromFile(f).toString()
+                }.getOrNull()
 
                 ScrapedPageResult(
                     url = rawUrl.trim(),
@@ -393,16 +538,7 @@ object WebAndMediaTools {
                     title = title,
                     description = description.ifBlank { "Channel: $channel" }.take(600),
                     siteName = "YouTube",
-                    textContent = buildString {
-                        appendLine("YouTube Video: $title")
-                        appendLine("Channel: $channel")
-                        appendLine("URL: $canonicalUrl")
-                        if (description.isNotBlank()) {
-                            appendLine()
-                            appendLine("Description:")
-                            append(description.take(4000))
-                        }
-                    }.trim(),
+                    textContent = fullContext,
                     media = listOf(
                         ScrapedMediaItem(
                             kind = "image",
@@ -415,9 +551,38 @@ object WebAndMediaTools {
                     youtubeId = ytId,
                     youtubeChannel = channel,
                     localThumbUri = localThumb,
+                    durationSec = durationSec,
+                    viewCountText = viewCountText,
+                    chapters = chapters,
+                    tags = tags,
+                    transcript = transcript,
+                    offlineBundleUri = bundleUri,
                 )
             }
         }
+
+    private fun parseCaptionXmlToTranscript(xml: String): String {
+        val re = Regex("<text\\b[^>]*start=\"([0-9.]+)\"[^>]*>([\\s\\S]*?)</text>", RegexOption.IGNORE_CASE)
+        val out = StringBuilder()
+        var count = 0
+        for (m in re.findAll(xml)) {
+            if (count >= 260) break
+            val sec = m.groupValues[1].toFloatOrNull()?.toInt() ?: 0
+            val txt = decodeHtmlEntities(m.groupValues[2].replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim())
+            if (txt.isNotBlank()) {
+                out.append(String.format(Locale.US, "[%02d:%02d] %s\n", sec / 60, sec % 60, txt))
+                count++
+            }
+        }
+        return out.toString().trim()
+    }
+
+    private fun formatCompactViews(views: Long): String = when {
+        views >= 1_000_000_000L -> String.format(Locale.US, "%.1fB views", views / 1_000_000_000.0)
+        views >= 1_000_000L -> String.format(Locale.US, "%.1fM views", views / 1_000_000.0)
+        views >= 1_000L -> String.format(Locale.US, "%.1fK views", views / 1_000.0)
+        else -> "$views views"
+    }
 
     /** Scrapes any public webpage, JSON/text resource, direct media URL, or YouTube metadata URL. */
     suspend fun scrapeWebUrl(context: Context, rawUrl: String): Result<ScrapedPageResult> =

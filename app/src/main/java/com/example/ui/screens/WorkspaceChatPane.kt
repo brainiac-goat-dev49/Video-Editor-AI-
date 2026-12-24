@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatArtifact
 import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
+import com.example.data.ChatPollState
 import com.example.data.ChatRole
 import com.example.data.ChatToolChip
 import com.example.data.IMAGE_MODEL_OPTIONS
@@ -116,6 +118,7 @@ fun WorkspaceChatPane(
     var inputText by remember { mutableStateOf("") }
     var showSettingsPop by remember { mutableStateOf(false) }
     var showUrlModal by remember { mutableStateOf(false) }
+    val thinkExpandedMap = remember(project.id) { mutableStateMapOf<String, Boolean>() }
 
     val effAi = viewModel.effectiveAiConfigForCurrentProject()
     val confirmOn = effAi.confirmManual
@@ -349,6 +352,14 @@ fun WorkspaceChatPane(
                     ChatMessageBubble(
                         message = msg,
                         isLastAi = !isGenerating && msg.role == ChatRole.AI && idx == lastAiIndex,
+                        thinkExpanded = thinkExpandedMap[msg.id] ?: false,
+                        onToggleThink = {
+                            val cur = thinkExpandedMap[msg.id] ?: false
+                            thinkExpandedMap[msg.id] = !cur
+                        },
+                        onSubmitPoll = { selected, custom ->
+                            viewModel.submitPollAnswer(msg.id, selected, custom)
+                        },
                         onCopy = {
                             clipboard.setText(AnnotatedString(msg.text))
                             viewModel.showToast("Copied message")
@@ -622,6 +633,9 @@ private fun TogglePillButton(
 private fun ChatMessageBubble(
     message: ChatMessage,
     isLastAi: Boolean,
+    thinkExpanded: Boolean,
+    onToggleThink: () -> Unit,
+    onSubmitPoll: (selectedLabels: List<String>, customText: String) -> Unit,
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
     onOpenSource: (String) -> Unit,
@@ -633,7 +647,6 @@ private fun ChatMessageBubble(
     val timeStr = remember(message.timestamp) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp))
     }
-    var thinkExpanded by remember(message.id) { mutableStateOf(false) }
 
     val bubbleShape = if (isUser) {
         RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 8.dp)
@@ -710,7 +723,7 @@ private fun ChatMessageBubble(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clickable(enabled = hasThought || hasTools) {
-                                thinkExpanded = !thinkExpanded
+                                onToggleThink()
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                             .testTag("ws_think_toggle"),
@@ -724,11 +737,19 @@ private fun ChatMessageBubble(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (message.error) "API Error" else "Thought process",
+                            text = buildString {
+                                append(if (message.error) "API Error" else "Thought process")
+                                if (!thinkExpanded && hasTools) {
+                                    append(" · ${message.tools.size} ")
+                                    append(if (message.tools.size == 1) "action" else "actions")
+                                }
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (message.error) palette.dangerText else palette.txt,
                             modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (message.seconds > 0f) {
                             Box(
@@ -748,28 +769,19 @@ private fun ChatMessageBubble(
                         }
                         if (hasThought || hasTools) {
                             Icon(
-                                imageVector = if (thinkExpanded) StudioIcons.ChevLeft else StudioIcons.ChevRight,
-                                contentDescription = if (thinkExpanded) "Collapse details" else "Expand details",
+                                imageVector = if (thinkExpanded) StudioIcons.ChevUp else StudioIcons.ChevDown,
+                                contentDescription = if (thinkExpanded) "Collapse thought process" else "Expand thought process",
                                 tint = palette.mut,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                     }
 
-                    // Always show tool chips inline inside details.think summary footer, plus full thoughtBody when expanded
-                    if (hasTools && !thinkExpanded) {
-                        FlowRow(
-                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            message.tools.forEach { chip ->
-                                ToolChipPill(chip = chip)
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = thinkExpanded) {
+                    AnimatedVisibility(
+                        visible = thinkExpanded && (hasThought || hasTools),
+                        enter = expandVertically(),
+                        exit = shrinkVertically(),
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -849,6 +861,15 @@ private fun ChatMessageBubble(
                         )
                     }
                 }
+            }
+
+            // Interactive ask_user_input plan poll card
+            if (message.poll != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                AiPlanPollCard(
+                    poll = message.poll,
+                    onSubmit = onSubmitPoll,
+                )
             }
 
             // .srcChips
@@ -1116,6 +1137,148 @@ private fun ArtifactMessageCard(
             onClick = onAddToTimeline,
             modifier = Modifier.testTag("ws_artifact_add_btn"),
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiPlanPollCard(
+    poll: ChatPollState,
+    onSubmit: (selectedLabels: List<String>, customText: String) -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    var selectedSet by remember(poll.question, poll.submitted) {
+        mutableStateOf(poll.selectedLabels.toSet())
+    }
+    var customDraft by remember(poll.question, poll.submitted) {
+        mutableStateOf(poll.customAnswer)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (palette.isLight) Color(0xFFEEF2FF) else Color(0xB30F172A))
+            .border(1.dp, if (poll.submitted) Color(0x6610B981) else Color(0x886366F1), RoundedCornerShape(14.dp))
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = if (poll.submitted) StudioIcons.Check else StudioIcons.Spark,
+                contentDescription = null,
+                tint = if (poll.submitted) Color(0xFF10B981) else palette.acc,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = if (poll.submitted) "Plan choice sent" else "Choose your direction",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (poll.submitted) Color(0xFF10B981) else palette.acc,
+            )
+            if (poll.multiSelect && !poll.submitted) {
+                Text("· Multi-select", fontSize = 10.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Text(
+            text = poll.question,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.txt,
+            lineHeight = 17.sp,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            poll.options.forEach { opt ->
+                val isPicked = opt.label in selectedSet
+                Surface(
+                    onClick = {
+                        if (!poll.submitted) {
+                            selectedSet = if (poll.multiSelect) {
+                                if (isPicked) selectedSet - opt.label else selectedSet + opt.label
+                            } else {
+                                setOf(opt.label)
+                            }
+                        }
+                    },
+                    enabled = !poll.submitted,
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        isPicked -> Color(0x2E6366F1)
+                        palette.isLight -> Color.White
+                        else -> Color(0x80020617)
+                    },
+                    border = BorderStroke(
+                        width = if (isPicked) 1.5.dp else 1.dp,
+                        color = if (isPicked) palette.acc else palette.line,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(if (poll.multiSelect) RoundedCornerShape(5.dp) else CircleShape)
+                                .background(if (isPicked) palette.acc else Color.Transparent)
+                                .border(1.5.dp, if (isPicked) palette.acc else palette.mut, if (poll.multiSelect) RoundedCornerShape(5.dp) else CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isPicked) {
+                                Icon(StudioIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(opt.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                            if (opt.detail.isNotBlank()) {
+                                Text(opt.detail, fontSize = 10.5.sp, color = palette.mut, lineHeight = 14.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (poll.allowCustom && !poll.submitted) {
+            StudioInputField(
+                value = customDraft,
+                onValueChange = { customDraft = it },
+                placeholder = "Or write your own option / note...",
+                singleLine = true,
+                modifier = Modifier.testTag("ws_poll_custom_input"),
+            )
+        } else if (poll.submitted && poll.customAnswer.isNotBlank()) {
+            Text(
+                text = "Custom note: ${poll.customAnswer}",
+                fontSize = 11.sp,
+                color = palette.mut,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (!poll.submitted) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StudioPrimaryButton(
+                    label = "Submit Choice",
+                    icon = StudioIcons.Check,
+                    enabled = selectedSet.isNotEmpty() || customDraft.isNotBlank(),
+                    onClick = { onSubmit(selectedSet.toList(), customDraft.trim()) },
+                )
+                StudioGhostButton(
+                    label = "You Decide",
+                    compact = true,
+                    onClick = { onSubmit(emptyList(), "Proceed with your best autonomous recommendation.") },
+                )
+            }
+        }
     }
 }
 

@@ -8,9 +8,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -35,9 +39,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +102,8 @@ fun WorkspaceTimelinePane(
     var showUrlModal by remember { mutableStateOf(false) }
     var replaceMode by remember { mutableStateOf(false) }
     var holdOriginal by remember { mutableStateOf(false) }
+    var editorPanelHeightDp by remember { mutableFloatStateOf(268f) }
+    var isDraggingSplitter by remember { mutableStateOf(false) }
 
     val visualPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -140,7 +149,7 @@ fun WorkspaceTimelinePane(
         val needsSel = sid in listOf(
             "timing", "transform", "speed", "fade", "volume", "opacity", "text_edit",
             "text_style", "fx_presets", "filter_presets", "adjust_all", "animation",
-            "crop", "replace", "quality", "freeze", "reverse", "mask", "link_clip",
+            "crop", "replace", "quality", "freeze", "reverse", "mask", "keyframes", "link_clip",
         )
         if (needsSel) viewModel.ensureSelectedClip()
     }
@@ -227,7 +236,7 @@ fun WorkspaceTimelinePane(
             return@LaunchedEffect
         }
         val relMs = (playheadMs - clip.startTimeMs).coerceAtLeast(0L).toInt()
-        val vol = clip.volume.coerceIn(0f, 1f)
+        val vol = interpolateClipKeyframes(clip, playheadMs).volume.coerceIn(0f, 1f)
         if (loadedAudioUri != uriStr) {
             loadedAudioUri = uriStr
             audioPrepared = false
@@ -347,45 +356,109 @@ fun WorkspaceTimelinePane(
         }
         HorizontalDivider(thickness = 1.dp, color = palette.line)
 
-        // #edStageWrap (100% full-bleed borderless multi-layer preview stage matching index.html)
-        WorkspacePreviewStage(
-            project = project,
-            aspectFloat = aspectFloat,
-            playheadMs = playheadMs,
-            isPlaying = isPlaying,
-            selectedClipId = selectedClipId,
-            activeSubId = activeSubId,
-            activeAudioClip = activeAudioClip,
-            safeArea = safeArea,
-            holdOriginal = holdOriginal,
-            onHoldOriginalChange = { holdOriginal = it },
-            onToggleSafeArea = { viewModel.toggleSafeArea() },
-            onSelectClip = { viewModel.selectClip(it) },
-            onDragStartUndo = { viewModel.commitUndoSnapshot() },
-            onMoveClip = { clipId, nx, ny ->
-                viewModel.updateClipById(clipId) { it.copy(x = nx, y = ny) }
-            },
-            onCropClip = { clipId, l, t, r, b ->
-                viewModel.updateClipById(clipId) {
-                    it.copy(cropL = l, cropT = t, cropR = r, cropB = b, cropAspect = "custom")
-                }
-            },
-            onEmptyAddClick = {
-                replaceMode = false
-                viewModel.setUploadTargetTrack("V1")
-                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            },
+        // Split Preview Stage + Hand-Draggable Splitter + Transport + Timeline/Tool Pane
+        val density = LocalDensity.current
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-        )
+        ) {
+            val totalAvailDp = maxHeight.value.coerceAtLeast(360f)
+            val minPanelDp = 172f
+            val maxPanelDp = (totalAvailDp - 190f).coerceAtLeast(minPanelDp + 24f)
+            val clampedPanelDp = editorPanelHeightDp.coerceIn(minPanelDp, maxPanelDp)
 
-        // #edTransport
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(if (palette.isLight) Color.White else Color(0xFF090C14))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+            Column(modifier = Modifier.fillMaxSize()) {
+                // #edStageWrap (100% full-bleed borderless multi-layer preview stage matching index.html)
+                WorkspacePreviewStage(
+                    project = project,
+                    aspectFloat = aspectFloat,
+                    playheadMs = playheadMs,
+                    isPlaying = isPlaying,
+                    selectedClipId = selectedClipId,
+                    activeSubId = activeSubId,
+                    activeAudioClip = activeAudioClip,
+                    safeArea = safeArea,
+                    holdOriginal = holdOriginal,
+                    onHoldOriginalChange = { holdOriginal = it },
+                    onToggleSafeArea = { viewModel.toggleSafeArea() },
+                    onSelectClip = { viewModel.selectClip(it) },
+                    onDragStartUndo = { viewModel.commitUndoSnapshot() },
+                    onMoveClip = { clipId, nx, ny ->
+                        viewModel.updateClipById(clipId) { it.copy(x = nx, y = ny) }
+                    },
+                    onCropClip = { clipId, l, t, r, b ->
+                        viewModel.updateClipById(clipId) {
+                            it.copy(cropL = l, cropT = t, cropR = r, cropB = b, cropAspect = "custom")
+                        }
+                    },
+                    onEmptyAddClick = {
+                        replaceMode = false
+                        viewModel.setUploadTargetTrack("V1")
+                        visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+
+                // Mobile-friendly hand-draggable splitter separating preview & tool/timeline pane
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(
+                            if (isDraggingSplitter) Color(0xFF0E1D33)
+                            else if (palette.isLight) Color(0xFFE2E8F0)
+                            else Color(0xFF0D111C),
+                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures(onDoubleTap = { editorPanelHeightDp = 268f })
+                        }
+                        .pointerInput(minPanelDp, maxPanelDp) {
+                            detectVerticalDragGestures(
+                                onDragStart = { isDraggingSplitter = true },
+                                onDragEnd = { isDraggingSplitter = false },
+                                onDragCancel = { isDraggingSplitter = false },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val deltaDp = with(density) { dragAmount.toDp().value }
+                                    editorPanelHeightDp = (editorPanelHeightDp - deltaDp).coerceIn(minPanelDp, maxPanelDp)
+                                },
+                            )
+                        }
+                        .testTag("ed_pane_splitter"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = if (isDraggingSplitter) Color(0xFF22D3EE) else palette.line,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(if (isDraggingSplitter) 64.dp else 44.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (isDraggingSplitter) Color(0xFF22D3EE)
+                                else if (palette.isLight) Color(0xFF94A3B8)
+                                else Color(0xFF475569),
+                            ),
+                    )
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = if (isDraggingSplitter) Color(0xFF22D3EE) else palette.line,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+
+                // #edTransport
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (palette.isLight) Color.White else Color(0xFF090C14))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(1.dp),
         ) {
@@ -422,6 +495,26 @@ fun WorkspaceTimelinePane(
             ) {
                 IconButton(onClick = { viewModel.duplicateSelectedClip() }) {
                     Icon(StudioIcons.Duplicate, contentDescription = "Duplicate clip", tint = palette.txt, modifier = Modifier.size(15.dp))
+                }
+                val hasKfAtPlayhead = selectedClip?.let { sc ->
+                    val rel = playheadMs - sc.startTimeMs
+                    sc.keyframes.any { abs(it.timeOffsetMs - rel) <= 120L }
+                } == true
+                val hasAnyKf = selectedClip?.keyframes?.isNotEmpty() == true
+                IconButton(
+                    onClick = { viewModel.toggleKeyframeAtPlayhead() },
+                    modifier = Modifier.testTag("ws_keyframe_btn"),
+                ) {
+                    Icon(
+                        imageVector = if (hasKfAtPlayhead) StudioIcons.KeyframeFilled else StudioIcons.Keyframe,
+                        contentDescription = if (hasKfAtPlayhead) "Remove keyframe" else "Add keyframe",
+                        tint = when {
+                            hasKfAtPlayhead -> Color(0xFFFACC15)
+                            hasAnyKf -> Color(0xFF22D3EE)
+                            else -> palette.txt
+                        },
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
                 IconButton(onClick = { viewModel.splitAtPlayhead() }) {
                     Icon(StudioIcons.Split, contentDescription = "Split clip", tint = palette.txt, modifier = Modifier.size(15.dp))
@@ -468,70 +561,85 @@ fun WorkspaceTimelinePane(
         }
         HorizontalDivider(thickness = 1.dp, color = palette.line)
 
-        // #edToolOverlay OR #edTimelineWrap
-        if (activeSubId != null) {
-            EditorToolOverlayPanel(
-                toolId = activeToolId,
-                subId = activeSubId.orEmpty(),
-                project = project,
-                selectedClip = selectedClip,
-                playheadMs = playheadMs,
-                uploadTargetTrack = uploadTargetTrack,
-                isGeneratingCaptions = isGeneratingCaptions,
-                viewModel = viewModel,
-                onOpenSub = openToolSub,
-                onPickVisualMedia = { isReplace ->
-                    replaceMode = isReplace
-                    visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                },
-                onPickAudioMedia = { audioPicker.launch("audio/*") },
-                onClose = { activeSubId = null },
-            )
-        } else {
-            TimelineCanvas(
-                project = project,
-                laneList = laneList,
-                activeLaneId = activeLaneId,
-                selectedClipId = selectedClipId,
-                playheadMs = playheadMs,
-                isPlaying = isPlaying,
-                zoomPercent = zoomPercent,
-                quickBarLaneId = quickBarLaneId,
-                viewModel = viewModel,
-                onSetQuickBarLane = { quickBarLaneId = it },
-                onRenameLane = { renameLaneTarget = it },
-                onOpenLaneSettings = { lane ->
-                    val hasClip = project.clips.any { it.trackId == lane.id }
-                    when {
-                        lane.isVideo -> { viewModel.setUploadTargetTrack(lane.id); openToolSub("edit", if (hasClip) "transform" else "media") }
-                        lane.isOverlay -> { viewModel.setUploadTargetTrack("OV"); openToolSub("overlay", if (hasClip) "transform" else "media") }
-                        lane.id == "A1" -> openToolSub("audio", "voiceover")
-                        lane.id == "T1" -> openToolSub("text", "text_edit")
-                        lane.id == "FX" -> openToolSub("effects", "fx_presets")
-                        lane.id == "ADJ" -> openToolSub("filters", "filter_presets")
-                    }
-                },
-                onTriggerAddForLane = { lid ->
-                    if (viewModel.isLaneLocked(lid)) {
-                        viewModel.showToast("Unlock this layer first")
-                    } else when (lid) {
-                        "OV" -> { viewModel.setUploadTargetTrack("OV"); openToolSub("overlay", "media") }
-                        "A1" -> openToolSub("audio", "voiceover")
-                        "T1" -> { viewModel.quickAddText(); openToolSub("text", "text_edit") }
-                        else -> { viewModel.setUploadTargetTrack(lid); openToolSub("edit", "media") }
-                    }
-                },
-                onLaneSelectedSyncTool = syncToolForLane,
-                onRequestDeleteLane = { lane ->
-                    if (viewModel.isLaneLocked(lane.id)) {
-                        viewModel.showToast("Unlock this layer before deleting")
-                    } else if (project.clips.any { it.trackId == lane.id }) {
-                        confirmDeleteLaneTarget = lane
+                // #edToolOverlay OR #edTimelineWrap (height controlled by draggable splitter)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(clampedPanelDp.dp),
+                ) {
+                    if (activeSubId != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            EditorToolOverlayPanel(
+                                toolId = activeToolId,
+                                subId = activeSubId.orEmpty(),
+                                project = project,
+                                selectedClip = selectedClip,
+                                playheadMs = playheadMs,
+                                uploadTargetTrack = uploadTargetTrack,
+                                isGeneratingCaptions = isGeneratingCaptions,
+                                viewModel = viewModel,
+                                onOpenSub = openToolSub,
+                                onPickVisualMedia = { isReplace ->
+                                    replaceMode = isReplace
+                                    visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                },
+                                onPickAudioMedia = { audioPicker.launch("audio/*") },
+                                onClose = { activeSubId = null },
+                            )
+                        }
                     } else {
-                        viewModel.clearOrDeleteLane(lane.id)
+                        TimelineCanvas(
+                            project = project,
+                            laneList = laneList,
+                            activeLaneId = activeLaneId,
+                            selectedClipId = selectedClipId,
+                            playheadMs = playheadMs,
+                            isPlaying = isPlaying,
+                            zoomPercent = zoomPercent,
+                            quickBarLaneId = quickBarLaneId,
+                            viewModel = viewModel,
+                            onSetQuickBarLane = { quickBarLaneId = it },
+                            onRenameLane = { renameLaneTarget = it },
+                            onOpenLaneSettings = { lane ->
+                                val hasClip = project.clips.any { it.trackId == lane.id }
+                                when {
+                                    lane.isVideo -> { viewModel.setUploadTargetTrack(lane.id); openToolSub("edit", if (hasClip) "transform" else "media") }
+                                    lane.isOverlay -> { viewModel.setUploadTargetTrack("OV"); openToolSub("overlay", if (hasClip) "transform" else "media") }
+                                    lane.id == "A1" -> openToolSub("audio", "voiceover")
+                                    lane.id == "T1" -> openToolSub("text", "text_edit")
+                                    lane.id == "FX" -> openToolSub("effects", "fx_presets")
+                                    lane.id == "ADJ" -> openToolSub("filters", "filter_presets")
+                                }
+                            },
+                            onTriggerAddForLane = { lid ->
+                                if (viewModel.isLaneLocked(lid)) {
+                                    viewModel.showToast("Unlock this layer first")
+                                } else when (lid) {
+                                    "OV" -> { viewModel.setUploadTargetTrack("OV"); openToolSub("overlay", "media") }
+                                    "A1" -> openToolSub("audio", "voiceover")
+                                    "T1" -> { viewModel.quickAddText(); openToolSub("text", "text_edit") }
+                                    else -> { viewModel.setUploadTargetTrack(lid); openToolSub("edit", "media") }
+                                }
+                            },
+                            onLaneSelectedSyncTool = syncToolForLane,
+                            onRequestDeleteLane = { lane ->
+                                if (viewModel.isLaneLocked(lane.id)) {
+                                    viewModel.showToast("Unlock this layer before deleting")
+                                } else if (project.clips.any { it.trackId == lane.id }) {
+                                    confirmDeleteLaneTarget = lane
+                                } else {
+                                    viewModel.clearOrDeleteLane(lane.id)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
-                },
-            )
+                }
+            }
         }
 
         // Exact 2-level #edBottomBar (ED_TOOLS <-> back arrow + active tool's subs)

@@ -314,7 +314,6 @@ fun TimelineCanvas(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(268.dp)
             .clipToBounds()
             .background(panelBg),
     ) {
@@ -598,6 +597,7 @@ fun TimelineCanvas(
                                         }
                                         TimelineClipCard(
                                             clip = clip,
+                                            playheadMs = playheadMs,
                                             pinX = pinX,
                                             pxPerSecDp = pxPerSecDp,
                                             pxPerSecPx = pxPerSecPx,
@@ -1156,6 +1156,7 @@ private fun QuickBarBtn(
 @Composable
 private fun TimelineClipCard(
     clip: TimelineClip,
+    playheadMs: Long,
     pinX: Dp,
     pxPerSecDp: Float,
     pxPerSecPx: Float,
@@ -1393,6 +1394,33 @@ private fun TimelineClipCard(
                         .align(Alignment.BottomStart)
                         .padding(start = 6.dp, bottom = 2.dp, end = 8.dp),
                 )
+            }
+
+            // Keyframe diamond markers along the clip timeline
+            if (clip.keyframes.isNotEmpty() && clip.durationMs > 0L) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cy = size.height - 9.dp.toPx()
+                    val r = 4.2.dp.toPx()
+                    val relPlay = playheadMs - clip.startTimeMs
+                    clip.keyframes.forEach { kf ->
+                        val frac = (kf.timeOffsetMs.toFloat() / clip.durationMs.toFloat()).coerceIn(0.02f, 0.98f)
+                        val cx = size.width * frac
+                        val atPlayhead = abs(relPlay - kf.timeOffsetMs) <= 85L
+                        val path = Path().apply {
+                            moveTo(cx, cy - r)
+                            lineTo(cx + r, cy)
+                            lineTo(cx, cy + r)
+                            lineTo(cx - r, cy)
+                            close()
+                        }
+                        drawPath(path, color = if (atPlayhead) Color(0xFFFACC15) else Color(0xFF22D3EE))
+                        drawPath(
+                            path,
+                            color = Color(0xFF0A0D16),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                        )
+                    }
+                }
             }
         }
 

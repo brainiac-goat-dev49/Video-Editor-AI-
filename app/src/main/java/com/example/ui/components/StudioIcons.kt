@@ -451,5 +451,27 @@ object StudioIcons {
             ),
         )
     }
+    val Keyframe: ImageVector by lazy {
+        strokeIcon("keyframe", listOf("M12 3l9 9-9 9-9-9z"))
+    }
+    val KeyframeFilled: ImageVector by lazy {
+        strokeIcon(
+            "keyframeFilled",
+            strokePaths = listOf("M12 3l9 9-9 9-9-9z"),
+            fillPaths = listOf("M12 3l9 9-9 9-9-9z"),
+        )
+    }
+    val Share: ImageVector by lazy {
+        strokeIcon(
+            "share",
+            listOf(
+                circlePath(18f, 5f, 3f),
+                circlePath(6f, 12f, 3f),
+                circlePath(18f, 19f, 3f),
+                "M8.59 13.51l6.83 3.98",
+                "M15.41 6.51l-6.82 3.98",
+            ),
+        )
+    }
 }
 

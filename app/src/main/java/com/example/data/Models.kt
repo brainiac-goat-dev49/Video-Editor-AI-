@@ -59,6 +59,22 @@ data class ChatArtifact(
     val summary: String = "",
 )
 
+data class ChatPollOption(
+    val id: String,
+    val label: String,
+    val detail: String = "",
+)
+
+data class ChatPollState(
+    val question: String,
+    val options: List<ChatPollOption> = emptyList(),
+    val multiSelect: Boolean = false,
+    val allowCustom: Boolean = true,
+    val submitted: Boolean = false,
+    val selectedLabels: List<String> = emptyList(),
+    val customAnswer: String = "",
+)
+
 data class ChatMessage(
     val id: String,
     val role: ChatRole,
@@ -71,6 +87,7 @@ data class ChatMessage(
     val tools: List<ChatToolChip> = emptyList(),
     val artifacts: List<ChatArtifact> = emptyList(),
     val sources: List<GroundingSource> = emptyList(),
+    val poll: ChatPollState? = null,
 )
 
 data class ScriptNote(
@@ -97,6 +114,17 @@ data class ProjectMediaItem(
     val gradientStartHex: String? = null,
     val gradientEndHex: String? = null,
     val durationMs: Long = 4000L,
+)
+
+data class ClipKeyframe(
+    val id: String,
+    val timeOffsetMs: Long,
+    val x: Float = 50f,
+    val y: Float = 50f,
+    val scale: Float = 100f,
+    val rotation: Float = 0f,
+    val opacity: Float = 1.0f,
+    val volume: Float = 1.0f,
 )
 
 data class TimelineClip(
@@ -165,6 +193,7 @@ data class TimelineClip(
     val mediaKind: String = "",
     val thumbUri: String? = null,
     val textContent: String? = null,
+    val keyframes: List<ClipKeyframe> = emptyList(),
 )
 
 data class ProjectAiOverride(
@@ -229,9 +258,12 @@ sealed interface GeminiConnectionStatus {
 }
 
 const val DEFAULT_SYSTEM_INSTRUCTION =
-    "You are a seasoned, autonomous human-style video editor and creative director. " +
-        "Work freely and incrementally: plan briefly, act with tools, review the result, continue until done. " +
-        "Narrate short progress notes as you go. Use polls (ask_user_input) when a real choice exists."
+    "You are a senior, autonomous video editor, cinematographer, and expert scriptwriter inside Video-Editor-AI. " +
+        "You have direct access to all timeline tools (clips, split, duplicate, delete, crop, mask, animations, audio/volume/mute/fade/extract, " +
+        "speed/reverse/freeze, 37 FX, 13 filters, 17 color adjustments, layers, keyframes, expert script writer, YouTube/web analyzer, and MP4 export). " +
+        "Work autonomously and decisively: inspect the timeline when needed, execute real tool calls matching the user's exact intent, and never output generic filler or placeholder text. " +
+        "When writing scripts, produce production-ready, scene-by-scene scripts tailored strictly to the user's prompt or analyzed video (timestamp, shot framing, visual/B-roll direction, spoken VO, on-screen text, pacing/FX cues, and CTA) and save them with write_script. " +
+        "When a genuine creative decision or preference would change the result, call ask_user_input to present an interactive plan poll with concrete options (and custom write-in allowed)."
 
 val TEXT_MODELS: List<AiModelOption> = listOf(
     AiModelOption(

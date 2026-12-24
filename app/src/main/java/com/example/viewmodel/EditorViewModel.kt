@@ -10,8 +10,10 @@ import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateState
 import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
+import com.example.data.ChatPollState
 import com.example.data.ChatRole
 import com.example.data.ChatToolChip
+import com.example.data.ClipKeyframe
 import com.example.data.GeminiByokClient
 import com.example.data.GeminiConnectionStatus
 import com.example.data.GlobalAiConfig
@@ -28,6 +30,7 @@ import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
 import com.example.data.WebAndMediaTools
+import com.example.ui.screens.interpolateClipKeyframes
 import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -117,6 +121,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isGeneratingCaptions = MutableStateFlow(false)
     val isGeneratingCaptions: StateFlow<Boolean> = _isGeneratingCaptions.asStateFlow()
+
+    private val _openExportRequested = MutableStateFlow(false)
+    val openExportRequested: StateFlow<Boolean> = _openExportRequested.asStateFlow()
+
+    fun requestOpenExport() {
+        _openExportRequested.value = true
+    }
+
+    fun clearOpenExportRequest() {
+        _openExportRequested.value = false
+    }
 
     private data class EditorSnapshot(
         val clips: List<TimelineClip>,
@@ -647,20 +662,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updateCurrentProjectAndList { p -> p.copy(aiOverride = existingOv.copy(confirmManual = next)) }
     }
 
-    fun sendChatMessage(rawText: String) {
-        val clean = rawText.trim()
-        if (clean.isEmpty() || _isChatGenerating.value) return
-
-        val userMsg = ChatMessage(
-            id = "u_${System.currentTimeMillis()}",
-            role = ChatRole.USER,
-            text = clean,
-        )
-        val updatedHistory = _currentProject.value.messages + userMsg
-        updateCurrentProjectAndList { p ->
-            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+    private fun buildLiveProjectSnapshot(): String {
+        val p = _currentProject.value
+        return buildString {
+            appendLine("LIVE PROJECT SNAPSHOT:")
+            appendLine("- Title: ${p.title} | Aspect: ${p.aspectRatio} | Duration: ${p.durationMs}ms | Playhead: ${_playheadPositionMs.value}ms")
+            appendLine("- Selected clip: ${_selectedClipId.value ?: "none"} | Active lane: ${_activeLaneId.value}")
+            appendLine("- Clips (${p.clips.size}):")
+            p.clips.take(30).forEach { c ->
+                append("  * [${c.id}] lane=${c.trackId} type=${c.trackType.name} name=\"${c.name}\" ${c.startTimeMs}..${c.startTimeMs + c.durationMs}ms")
+                if (c.fx != "none") append(" fx=${c.fx}")
+                if (c.animation != "none") append(" anim=${c.animation}")
+                if (c.maskShape != "none") append(" mask=${c.maskShape}")
+                if (c.keyframes.isNotEmpty()) append(" kf=${c.keyframes.size}")
+                if (!c.textContent.isNullOrBlank()) append(" text=\"${c.textContent.take(60)}\"")
+                appendLine()
+            }
+            if (p.scripts.isNotEmpty()) {
+                appendLine("- Saved scripts (${p.scripts.size}): " + p.scripts.take(8).joinToString { "\"${it.title}\" (${it.kind})" })
+            }
         }
+    }
 
+    private fun buildAutonomousContents(history: List<ChatMessage>): JSONArray {
+        val arr = JSONArray()
+        history.takeLast(20).forEach { msg ->
+            if (msg.error) return@forEach
+            val role = if (msg.role == ChatRole.USER) "user" else "model"
+            val parts = JSONArray().put(JSONObject().put("text", msg.text))
+            arr.put(JSONObject().put("role", role).put("parts", parts))
+        }
+        return arr
+    }
+
+    private fun launchAutonomousAiTurn(history: List<ChatMessage>) {
         val eff = effectiveAiConfigForCurrentProject()
         val webOn = _currentProject.value.webSearch
 
@@ -669,7 +704,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val offlineMsg = ChatMessage(
                 id = "a_${System.currentTimeMillis()}",
                 role = ChatRole.AI,
-                text = "You're currently offline. Your project \"${proj.title}\" (${proj.clips.size} clips, ${proj.scripts.size} scripts) is safely saved on-device — all timeline editing, layers, effects, scripts, and cached media keep working offline. Reconnect to send prompts to Gemini or search the web.",
+                text = "You're currently offline. Your project \"${proj.title}\" (${proj.clips.size} clips, ${proj.scripts.size} scripts) is safely saved on-device — all timeline editing, layers, effects, keyframes, scripts, and MP4 export keep working offline. Reconnect to send prompts to Gemini.",
                 seconds = 0f,
                 error = false,
             )
@@ -683,48 +718,206 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _isChatGenerating.value = true
         chatJob?.cancel()
         chatJob = viewModelScope.launch {
-            val result = GeminiByokClient.generateChatReply(
-                apiKey = eff.apiKey,
-                selectedModelId = eff.model,
-                systemInstruction = eff.systemInstruction,
-                history = updatedHistory,
-                webSearch = webOn,
-                maxTokens = eff.maxTokens,
-                temperature = eff.temperature,
-            )
-            val toolChips = buildList {
-                if (webOn) {
-                    add(
-                        ChatToolChip(
-                            name = "web_search",
-                            label = if (result.sources.isNotEmpty()) "Searched web (${result.sources.size})" else "Web grounding",
-                            status = if (result.ok) "done" else "err",
-                        ),
-                    )
+            val startedAt = System.currentTimeMillis()
+            val liveSearchResults = if (webOn) {
+                val lastQuery = history.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty().take(160)
+                if (lastQuery.isNotBlank()) WebAndMediaTools.searchWeb(lastQuery, maxResults = 5) else emptyList()
+            } else {
+                emptyList()
+            }
+            val liveSources = liveSearchResults.map { com.example.data.GroundingSource(title = it.title, url = it.url) }
+            val effectiveSystem = buildString {
+                append(eff.systemInstruction.trim())
+                append("\n\n")
+                append(buildLiveProjectSnapshot())
+                if (eff.confirmManual) {
+                    append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input with clear options.")
+                } else {
+                    append("\nAUTONOMOUS MODE: ON. Act directly with tools to complete the user's request, and use ask_user_input only when a genuine creative choice should be confirmed.")
                 }
-                add(
+                if (liveSearchResults.isNotEmpty()) {
+                    append("\n\nLIVE WEB SEARCH CONTEXT (cite relevant links naturally):\n")
+                    liveSearchResults.forEachIndexed { idx, r ->
+                        append("${idx + 1}. ${r.title} (${r.url})\n")
+                        if (r.snippet.isNotBlank()) append("   ${r.snippet}\n")
+                    }
+                }
+            }
+
+            val contents = buildAutonomousContents(history)
+            val allChips = mutableListOf<ChatToolChip>()
+            if (webOn) {
+                allChips.add(
                     ChatToolChip(
-                        name = "gemini",
-                        label = result.modelUsed.ifBlank { eff.model },
-                        status = if (result.ok) "done" else "err",
+                        name = "web_search",
+                        label = if (liveSources.isNotEmpty()) "Searched web (${liveSources.size})" else "Web grounding",
+                        status = "done",
                     ),
                 )
             }
-            val aiMsg = ChatMessage(
-                id = "a_${System.currentTimeMillis()}",
-                role = ChatRole.AI,
-                text = result.text,
-                seconds = result.elapsedSeconds,
-                error = !result.ok,
-                tools = toolChips,
-                sources = result.sources,
-            )
-            updateCurrentProjectAndList { p ->
-                val msgs = p.messages + aiMsg
-                p.copy(messages = msgs, messageCount = msgs.size)
+            val thoughts = mutableListOf<String>()
+            val replyParts = mutableListOf<String>()
+            var pendingPoll: ChatPollState? = null
+            var lastModelUsed = eff.model
+            var succeeded = false
+            var fallbackErrorText = ""
+
+            for (turn in 0 until 6) {
+                val turnRes = GeminiByokClient.generateAutonomousTurn(
+                    apiKey = eff.apiKey,
+                    selectedModelId = eff.model,
+                    systemInstruction = effectiveSystem,
+                    contents = contents,
+                    maxTokens = eff.maxTokens,
+                    temperature = eff.temperature,
+                )
+                if (!turnRes.ok) {
+                    fallbackErrorText = turnRes.text
+                    break
+                }
+                succeeded = true
+                if (turnRes.modelUsed.isNotBlank()) lastModelUsed = turnRes.modelUsed
+                if (turnRes.thoughtText.isNotBlank()) thoughts.add(turnRes.thoughtText)
+                if (turnRes.text.isNotBlank()) replyParts.add(turnRes.text)
+
+                if (turnRes.toolCalls.isEmpty()) break
+
+                // Record model turn parts (with functionCall) in conversation contents
+                val modelParts = turnRes.rawModelParts ?: JSONArray().apply {
+                    turnRes.toolCalls.forEach { tc ->
+                        put(JSONObject().put("functionCall", JSONObject().put("name", tc.name).put("args", tc.args)))
+                    }
+                }
+                contents.put(JSONObject().put("role", "model").put("parts", modelParts))
+
+                val fnRespParts = JSONArray()
+                var shouldPause = false
+                for (tc in turnRes.toolCalls) {
+                    val exec = AiToolExecutor.execute(this@EditorViewModel, tc)
+                    allChips.add(exec.chip)
+                    if (exec.poll != null) pendingPoll = exec.poll
+                    if (exec.pauseLoop) shouldPause = true
+                    fnRespParts.put(
+                        JSONObject().put(
+                            "functionResponse",
+                            JSONObject()
+                                .put("name", tc.name)
+                                .put("response", exec.responseJson),
+                        ),
+                    )
+                }
+                contents.put(JSONObject().put("role", "user").put("parts", fnRespParts))
+
+                if (shouldPause) break
+            }
+
+            if (!succeeded) {
+                // Graceful fallback to plain generateChatReply if tool schema failed for any reason
+                val fallback = GeminiByokClient.generateChatReply(
+                    apiKey = eff.apiKey,
+                    selectedModelId = eff.model,
+                    systemInstruction = effectiveSystem,
+                    history = history,
+                    webSearch = false,
+                    maxTokens = eff.maxTokens,
+                    temperature = eff.temperature,
+                )
+                val finalChips = allChips + ChatToolChip(
+                    name = "gemini",
+                    label = fallback.modelUsed.ifBlank { eff.model },
+                    status = if (fallback.ok) "done" else "err",
+                )
+                val aiMsg = ChatMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    role = ChatRole.AI,
+                    text = if (fallback.ok) fallback.text else fallbackErrorText.ifBlank { fallback.text },
+                    seconds = fallback.elapsedSeconds,
+                    error = !fallback.ok,
+                    tools = finalChips,
+                    sources = liveSources + fallback.sources,
+                )
+                updateCurrentProjectAndList { p ->
+                    val msgs = p.messages + aiMsg
+                    p.copy(messages = msgs, messageCount = msgs.size)
+                }
+            } else {
+                val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
+                allChips.add(ChatToolChip(name = "gemini", label = lastModelUsed, status = "done"))
+                val finalText = when {
+                    replyParts.isNotEmpty() -> replyParts.joinToString("\n\n").trim()
+                    pendingPoll != null -> pendingPoll.question
+                    else -> "Done — updated your project timeline."
+                }
+                val aiMsg = ChatMessage(
+                    id = "a_${System.currentTimeMillis()}",
+                    role = ChatRole.AI,
+                    text = finalText,
+                    thoughtText = thoughts.joinToString("\n\n").trim(),
+                    seconds = elapsed,
+                    error = false,
+                    tools = allChips,
+                    sources = liveSources,
+                    poll = pendingPoll,
+                )
+                updateCurrentProjectAndList { p ->
+                    val msgs = p.messages + aiMsg
+                    p.copy(messages = msgs, messageCount = msgs.size)
+                }
             }
             _isChatGenerating.value = false
         }
+    }
+
+    fun sendChatMessage(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || _isChatGenerating.value) return
+
+        val userMsg = ChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            role = ChatRole.USER,
+            text = clean,
+        )
+        val updatedHistory = _currentProject.value.messages + userMsg
+        updateCurrentProjectAndList { p ->
+            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+        }
+        launchAutonomousAiTurn(updatedHistory)
+    }
+
+    fun submitPollAnswer(messageId: String, selectedLabels: List<String>, customText: String) {
+        if (_isChatGenerating.value) return
+        val cleanCustom = customText.trim()
+        val combined = buildList {
+            addAll(selectedLabels.map { it.trim() }.filter { it.isNotEmpty() })
+            if (cleanCustom.isNotEmpty()) add(cleanCustom)
+        }
+        val answerSummary = if (combined.isEmpty()) {
+            "You decide the best option and proceed."
+        } else {
+            combined.joinToString(", ")
+        }
+        val userMsg = ChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            role = ChatRole.USER,
+            text = answerSummary,
+        )
+        val updatedHistory = _currentProject.value.messages.map { m ->
+            if (m.id == messageId && m.poll != null) {
+                m.copy(
+                    poll = m.poll.copy(
+                        submitted = true,
+                        selectedLabels = selectedLabels,
+                        customAnswer = cleanCustom,
+                    ),
+                )
+            } else {
+                m
+            }
+        } + userMsg
+        updateCurrentProjectAndList { p ->
+            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+        }
+        launchAutonomousAiTurn(updatedHistory)
     }
 
     fun regenerateLastAiMessage() {
@@ -733,57 +926,27 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val lastUser = msgs.lastOrNull { it.role == ChatRole.USER } ?: return
         val trimmed = if (msgs.lastOrNull()?.role == ChatRole.AI) msgs.dropLast(1) else msgs
         updateCurrentProjectAndList { p -> p.copy(messages = trimmed, messageCount = trimmed.size) }
-        val eff = effectiveAiConfigForCurrentProject()
-        val webOn = _currentProject.value.webSearch
         if (!isOnline.value) {
             showToast("Reconnect to regenerate response")
             return
         }
-        _isChatGenerating.value = true
-        chatJob?.cancel()
-        chatJob = viewModelScope.launch {
-            val result = GeminiByokClient.generateChatReply(
-                apiKey = eff.apiKey,
-                selectedModelId = eff.model,
-                systemInstruction = eff.systemInstruction,
-                history = trimmed,
-                webSearch = webOn,
-                maxTokens = eff.maxTokens,
-                temperature = eff.temperature,
-            )
-            val aiMsg = ChatMessage(
-                id = "a_${System.currentTimeMillis()}",
-                role = ChatRole.AI,
-                text = result.text,
-                seconds = result.elapsedSeconds,
-                error = !result.ok,
-                tools = listOf(
-                    ChatToolChip(
-                        name = "regen",
-                        label = result.modelUsed.ifBlank { eff.model },
-                        status = if (result.ok) "done" else "err",
-                    ),
-                ),
-                sources = result.sources,
-            )
-            updateCurrentProjectAndList { p ->
-                val next = trimmed + aiMsg
-                p.copy(messages = next, messageCount = next.size)
-            }
-            _isChatGenerating.value = false
-        }
         if (lastUser.text.isBlank()) showToast("Regenerated")
+        launchAutonomousAiTurn(trimmed)
     }
 
     fun addScrapedContextToChat(title: String, url: String, content: String) {
-        val excerpt = content.trim().take(4500)
+        val excerpt = content.trim().take(6000)
         val kind = if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) "youtube" else "link"
         val body = buildString {
-            appendLine("[Web / YouTube Context] $title")
+            appendLine("[${if (kind == "youtube") "YouTube Analysis Context" else "Web Context"}] $title")
             appendLine("Source: $url")
             if (excerpt.isNotBlank()) {
                 appendLine()
                 append(excerpt)
+            }
+            if (kind == "youtube") {
+                appendLine()
+                appendLine("Analyze this video's structure, hook, pacing, key topics, and give concrete editing/scripting suggestions for my project.")
             }
         }.trim()
         val msg = ChatMessage(
@@ -793,11 +956,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             attachments = listOf(ChatAttachment(name = title.take(44), kind = kind, uri = url)),
             sources = listOf(com.example.data.GroundingSource(title = title.take(40), url = url)),
         )
+        val nextHistory = _currentProject.value.messages + msg
         updateCurrentProjectAndList { p ->
-            val msgs = p.messages + msg
-            p.copy(messages = msgs, messageCount = msgs.size)
+            p.copy(messages = nextHistory, messageCount = nextHistory.size)
         }
-        showToast("Attached web context to chat")
+        if (kind == "youtube" && isOnline.value && effectiveAiConfigForCurrentProject().apiKey.isNotBlank() && !_isChatGenerating.value) {
+            showToast("YouTube context attached — analyzing with AI…")
+            launchAutonomousAiTurn(nextHistory)
+        } else {
+            showToast("Attached web context to chat")
+        }
     }
 
     fun cacheAndAddLocalClip(
@@ -1941,6 +2109,109 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun commitUndoSnapshot() {
         pushUndoSnapshot()
+    }
+
+    fun toggleKeyframeAtPlayhead() {
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a clip first")
+            return
+        }
+        val ph = _playheadPositionMs.value
+        val rel = (ph - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val existing = clip.keyframes.firstOrNull { abs(it.timeOffsetMs - rel) <= 80L }
+        if (existing != null) {
+            removeKeyframeById(existing.id)
+        } else {
+            addOrUpdateKeyframeAtPlayhead()
+        }
+    }
+
+    fun addOrUpdateKeyframeAtPlayhead() {
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a clip first")
+            return
+        }
+        val ph = _playheadPositionMs.value
+        val rel = (ph - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val pose = interpolateClipKeyframes(clip, ph)
+        addOrUpdateKeyframeOnClip(
+            clipId = clip.id,
+            timeOffsetMs = rel,
+            x = pose.x,
+            y = pose.y,
+            scale = pose.scale,
+            rotation = pose.rotation,
+            opacity = pose.opacity,
+            volume = pose.volume,
+        )
+        showToast("Keyframe set @ ${"%.2f".format(java.util.Locale.US, rel / 1000f)}s")
+    }
+
+    fun addOrUpdateKeyframeOnClip(
+        clipId: String,
+        timeOffsetMs: Long,
+        x: Float? = null,
+        y: Float? = null,
+        scale: Float? = null,
+        rotation: Float? = null,
+        opacity: Float? = null,
+        volume: Float? = null,
+    ) {
+        updateClipById(clipId, pushUndo = true) { c ->
+            val clampedOff = timeOffsetMs.coerceIn(0L, c.durationMs.coerceAtLeast(1L))
+            val curPose = interpolateClipKeyframes(c, c.startTimeMs + clampedOff)
+            val existing = c.keyframes.firstOrNull { abs(it.timeOffsetMs - clampedOff) <= 80L }
+            val nextKf = ClipKeyframe(
+                id = existing?.id ?: "kf_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+                timeOffsetMs = clampedOff,
+                x = (x ?: curPose.x).coerceIn(0f, 100f),
+                y = (y ?: curPose.y).coerceIn(0f, 100f),
+                scale = (scale ?: curPose.scale).coerceIn(25f, 300f),
+                rotation = rotation ?: curPose.rotation,
+                opacity = (opacity ?: curPose.opacity).coerceIn(0f, 1f),
+                volume = (volume ?: curPose.volume).coerceIn(0f, 2f),
+            )
+            val merged = (c.keyframes.filterNot { it.id == nextKf.id } + nextKf).sortedBy { it.timeOffsetMs }
+            c.copy(keyframes = merged)
+        }
+    }
+
+    fun removeKeyframeById(kfId: String) {
+        val clipId = _selectedClipId.value ?: return
+        updateClipById(clipId, pushUndo = true) { c ->
+            c.copy(keyframes = c.keyframes.filterNot { it.id == kfId })
+        }
+        showToast("Keyframe removed")
+    }
+
+    fun removeKeyframeNearOffset(clipId: String, timeOffsetMs: Long): Boolean {
+        val clip = _currentProject.value.clips.firstOrNull { it.id == clipId } ?: return false
+        val target = clip.keyframes.minByOrNull { abs(it.timeOffsetMs - timeOffsetMs) }
+            ?.takeIf { abs(it.timeOffsetMs - timeOffsetMs) <= 250L } ?: return false
+        updateClipById(clipId, pushUndo = true) { c ->
+            c.copy(keyframes = c.keyframes.filterNot { it.id == target.id })
+        }
+        return true
+    }
+
+    fun jumpToKeyframe(next: Boolean) {
+        val clip = ensureSelectedClip() ?: return
+        if (clip.keyframes.isEmpty()) return
+        val rel = (_playheadPositionMs.value - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val sorted = clip.keyframes.sortedBy { it.timeOffsetMs }
+        val target = if (next) {
+            sorted.firstOrNull { it.timeOffsetMs > rel + 80L } ?: sorted.first()
+        } else {
+            sorted.lastOrNull { it.timeOffsetMs < rel - 80L } ?: sorted.last()
+        }
+        seekTo(clip.startTimeMs + target.timeOffsetMs)
+    }
+
+    fun clearKeyframesOnSelected() {
+        val clip = ensureSelectedClip() ?: return
+        if (clip.keyframes.isEmpty()) return
+        updateClipById(clip.id, pushUndo = true) { it.copy(keyframes = emptyList()) }
+        showToast("Cleared all keyframes")
     }
 
     fun updateClipTiming(

@@ -583,7 +583,8 @@ private fun StageMediaLayer(
         else -> 0f
     }
 
-    val effAlpha = if (holdOriginal) 1f else (clip.opacity * fadeInAlpha * fadeOutAlpha * animAlpha).coerceIn(0f, 1f)
+    val kfPose = interpolateClipKeyframes(clip, playheadMs)
+    val effAlpha = if (holdOriginal) 1f else (kfPose.opacity * fadeInAlpha * fadeOutAlpha * animAlpha).coerceIn(0f, 1f)
     val composeColorMatrix: ColorMatrix? = if (holdOriginal) null else buildClipColorMatrix(clip, fxKey)
     val colorFilter = composeColorMatrix?.let { ColorFilter.colorMatrix(it) }
     val maskShape: Shape = if (holdOriginal) RoundedCornerShape(0.dp) else buildMaskShape(clip.maskShape)
@@ -616,16 +617,16 @@ private fun StageMediaLayer(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                val sx = if (holdOriginal) 1f else (clip.scale / 100f) * animScale * fxZoom * (if (clip.flipH) -1f else 1f)
-                val sy = if (holdOriginal) 1f else (clip.scale / 100f) * animScale * fxZoom * (if (clip.flipV) -1f else 1f)
+                val sx = if (holdOriginal) 1f else (kfPose.scale / 100f) * animScale * fxZoom * (if (clip.flipH) -1f else 1f)
+                val sy = if (holdOriginal) 1f else (kfPose.scale / 100f) * animScale * fxZoom * (if (clip.flipV) -1f else 1f)
                 scaleX = sx
                 scaleY = sy
-                rotationZ = if (holdOriginal) 0f else clip.rotation + fxRot + animRotZ
+                rotationZ = if (holdOriginal) 0f else kfPose.rotation + fxRot + animRotZ
                 rotationX = if (holdOriginal) 0f else animRotX
                 rotationY = if (holdOriginal) 0f else animRotY
                 cameraDistance = 12f * density
-                translationX = if (holdOriginal) 0f else ((clip.x - 50f) / 100f) * stageWPx + animTransX + fxShakeX
-                translationY = if (holdOriginal) 0f else ((clip.y - 50f) / 100f) * stageHPx + animTransY + fxShakeY
+                translationX = if (holdOriginal) 0f else ((kfPose.x - 50f) / 100f) * stageWPx + animTransX + fxShakeX
+                translationY = if (holdOriginal) 0f else ((kfPose.y - 50f) / 100f) * stageHPx + animTransY + fxShakeY
                 alpha = effAlpha
             }
             .then(if (wipeShape != null) Modifier.clip(wipeShape) else Modifier)
@@ -669,7 +670,7 @@ private fun StageMediaLayer(
 
         if (isVideo && clipMediaUri != null) {
             val relMs = (playheadMs - clip.startTimeMs).coerceAtLeast(0L)
-            val videoVol = if (isMuted) 0f else clip.volume.coerceIn(0f, 1f)
+            val videoVol = if (isMuted) 0f else kfPose.volume.coerceIn(0f, 1f)
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // Poster sits behind only until the TextureView renders its first real frame
                 if (posterUri != null && !videoFirstFrameReady) {
@@ -860,7 +861,8 @@ private fun StageTextLayer(
         "bounce" -> -sin(animT * PI.toFloat()) * 16f * invT
         else -> 0f
     }
-    val txtAlpha = (clip.opacity * (if (animKey == "fade" || animKey == "fade_in" || animKey == "blur_in") animT else 1f)).coerceIn(0f, 1f)
+    val kfPose = interpolateClipKeyframes(clip, playheadMs)
+    val txtAlpha = (kfPose.opacity * (if (animKey == "fade" || animKey == "fade_in" || animKey == "blur_in") animT else 1f)).coerceIn(0f, 1f)
 
     val txtColor = parseCssColor(clip.textColor, Color.White)
     val bgCol = parseCssColor(clip.textBg, Color.Transparent)
@@ -882,11 +884,11 @@ private fun StageTextLayer(
         modifier = Modifier
             .fillMaxWidth(0.9f)
             .graphicsLayer {
-                translationX = ((clip.x - 50f) / 100f) * stageWPx + txtShiftX
-                translationY = ((clip.y - 50f) / 100f) * stageHPx + txtShiftY
-                scaleX = (clip.scale / 100f) * txtScale * (if (clip.flipH) -1f else 1f)
-                scaleY = (clip.scale / 100f) * txtScale * (if (clip.flipV) -1f else 1f)
-                rotationZ = clip.rotation
+                translationX = ((kfPose.x - 50f) / 100f) * stageWPx + txtShiftX
+                translationY = ((kfPose.y - 50f) / 100f) * stageHPx + txtShiftY
+                scaleX = (kfPose.scale / 100f) * txtScale * (if (clip.flipH) -1f else 1f)
+                scaleY = (kfPose.scale / 100f) * txtScale * (if (clip.flipV) -1f else 1f)
+                rotationZ = kfPose.rotation
                 alpha = txtAlpha
             }
             .then(
