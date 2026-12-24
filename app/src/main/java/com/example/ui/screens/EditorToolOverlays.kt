@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,6 +61,7 @@ import coil.compose.AsyncImage
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
+import com.example.data.displayThumbUri
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioInputField
 import com.example.ui.components.StudioPrimaryButton
@@ -126,7 +129,7 @@ fun EditorToolOverlayPanel(
             .background(panelBg),
     ) {
         // Header row matching #edToolOverlay header (standalone redesigned overlays provide their own footer/check bar)
-        if (subId !in listOf("fx_presets", "filter_presets", "adjust_all", "speed", "transform", "animation", "crop")) {
+        if (subId !in listOf("fx_presets", "filter_presets", "adjust_all", "speed", "transform", "animation", "crop", "volume", "opacity", "mask", "freeze", "reverse", "quality", "fade")) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -160,8 +163,21 @@ fun EditorToolOverlayPanel(
                         )
                     }
                 }
-                IconButton(onClick = onClose) {
-                    Icon(StudioIcons.X, contentDescription = "Close overlay", tint = palette.mut, modifier = Modifier.size(16.dp))
+                Surface(
+                    onClick = onClose,
+                    shape = RoundedCornerShape(999.dp),
+                    color = TEAL.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, TEAL.copy(alpha = 0.55f)),
+                    modifier = Modifier.heightIn(min = 36.dp).testTag("ed_overlay_done_btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(StudioIcons.Check, contentDescription = "Done", tint = TEAL, modifier = Modifier.size(14.dp))
+                        Text("Done", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = TEAL)
+                    }
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = palette.line)
@@ -186,7 +202,13 @@ fun EditorToolOverlayPanel(
                 onChangeFxRange = { rg -> viewModel.updateSelectedClip { it.copy(fxRange = rg) } },
                 onResetSheet = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(fxRange = 100f) } },
                 onOpenSub = onOpenSub,
-                onApplyToAll = { viewModel.applyAdjustmentsToAll() },
+                onApplyToAll = {
+                    if (selectedClip != null) {
+                        viewModel.applyFxOrFilterToAll(selectedClip.fx, selectedClip.fxRange, selectedClip.fxSpeed)
+                    } else {
+                        viewModel.applyAdjustmentsToAll()
+                    }
+                },
                 onDone = onClose,
             )
             "adjust_all" -> AdjustColorOverlay(
@@ -386,73 +408,32 @@ fun EditorToolOverlayPanel(
                     }
                 }
             }
-            "layers" -> {
-                val rev = remember(project.clips) { project.clips.reversed() }
-                if (rev.isEmpty()) {
-                    EmptyOverlayNote("No layers yet. Add media, text, or audio from the bottom bar.")
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 180.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        rev.forEach { item ->
-                            val isSel = selectedClip?.id == item.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (isSel) palette.acc.copy(alpha = 0.2f) else palette.card)
-                                    .border(1.dp, if (isSel) palette.acc else palette.line, RoundedCornerShape(9.dp))
-                                    .clickable { viewModel.selectClip(item.id) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                IconButton(onClick = { viewModel.toggleClipVisibility(item.id) }) {
-                                    Icon(
-                                        if (item.visible) StudioIcons.Eye else StudioIcons.EyeOff,
-                                        contentDescription = if (item.visible) "Hide" else "Show",
-                                        tint = if (item.visible) palette.txt else palette.mut,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "${item.name} · ${formatTimecode(item.startTimeMs)}",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.txt,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                OverlayMiniTextBtn("Up") { viewModel.reorderClip(item.id, true) }
-                                OverlayMiniTextBtn("Down") { viewModel.reorderClip(item.id, false) }
-                            }
-                        }
+            "layers" -> LayersOrderOverlayPanel(
+                project = project,
+                selectedClip = selectedClip,
+                viewModel = viewModel,
+                onOpenClipLaneTool = { clip ->
+                    when {
+                        clip.trackType == TrackType.TEXT -> onOpenSub("text", "text_edit")
+                        clip.trackType == TrackType.EFFECT -> onOpenSub("effects", "fx_presets")
+                        clip.trackType == TrackType.FILTER -> onOpenSub("filters", "filter_presets")
+                        clip.trackType == TrackType.AUDIO -> onOpenSub("audio", "volume")
+                        else -> onOpenSub(if (clip.trackId == "OV") "overlay" else "edit", "transform")
                     }
-                }
-            }
+                },
+            )
             "speed" -> SpeedOverlayPanel(
                 clip = selectedClip,
                 onApplySpeedWithRipple = { spd, srcDur -> viewModel.changeSelectedClipSpeedWithRipple(spd, srcDur) },
                 onTogglePitch = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(pitch = !it.pitch) } },
                 onDone = onClose,
             )
-            "fade" -> if (selectedClip == null) EmptyOverlayNote("Select a clip on the timeline.") else Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                FloatSliderRow("Fade In", selectedClip.fadeIn, 0f, 3f, "s") { v ->
-                    viewModel.updateSelectedClip { it.copy(fadeIn = v) }
-                }
-                FloatSliderRow("Fade Out", selectedClip.fadeOut, 0f, 3f, "s") { v ->
-                    viewModel.updateSelectedClip { it.copy(fadeOut = v) }
-                }
-            }
+            "fade" -> FadeOverlayPanel(
+                clip = selectedClip,
+                onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
+                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(fadeIn = 0f, fadeOut = 0f) } },
+                onDone = onClose,
+            )
             "timing" -> if (selectedClip == null) EmptyOverlayNote("Select a clip on the timeline.") else {
                 var nameDraft by remember(selectedClip.id, selectedClip.name) { mutableStateOf(selectedClip.name) }
                 Column(
@@ -488,20 +469,24 @@ fun EditorToolOverlayPanel(
                 },
                 onDone = onClose,
             )
-            "volume" -> if (selectedClip == null) EmptyOverlayNote("Select a clip on the timeline.") else Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                LabeledIntSlider("Volume", (selectedClip.volume * 100).roundToInt(), 0, 100, "%") { v ->
-                    viewModel.updateSelectedClip { it.copy(volume = v / 100f) }
-                }
-            }
-            "opacity" -> if (selectedClip == null) EmptyOverlayNote("Select a clip on the timeline.") else Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                LabeledIntSlider("Opacity", (selectedClip.opacity * 100).roundToInt(), 0, 100, "%") { v ->
-                    viewModel.updateSelectedClip { it.copy(opacity = v / 100f) }
-                }
-            }
+            "volume" -> VolumeOverlayPanel(
+                clip = selectedClip,
+                onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
+                onExtractAudio = { viewModel.extractAudioFromSelectedClip() },
+                onReset = {
+                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(volume = 1f, fadeIn = 0f, fadeOut = 0f) }
+                    viewModel.showToast("Volume & fades reset")
+                },
+                onDone = onClose,
+            )
+            "opacity" -> OpacityOverlayPanel(
+                clip = selectedClip,
+                onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
+                onReset = {
+                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(opacity = 1f) }
+                },
+                onDone = onClose,
+            )
             "text_edit" -> {
                 if (selectedClip?.trackType != TrackType.TEXT) {
                     EmptyOverlayNote("Selected layer is not a text clip. Select a Text clip on T1 or tap Add Text.")
@@ -606,57 +591,87 @@ fun EditorToolOverlayPanel(
                     onClick = { onPickVisualMedia(true) },
                 )
             }
-            "quality" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            "quality" -> StudioSheetPanel(
+                title = "Video quality",
+                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(qualityPreset = "Full HD (1080p)") } },
+                onDone = onClose,
             ) {
-                QUALITY_PRESETS.forEach { q ->
-                    OverlayPillChip(q, selectedClip.qualityPreset == q) {
-                        viewModel.updateSelectedClip(pushUndo = true) { it.copy(qualityPreset = q) }
-                        viewModel.showToast("Quality preset: $q")
+                if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QUALITY_PRESETS.forEach { q ->
+                        OverlayPillChip(q, selectedClip.qualityPreset == q) {
+                            viewModel.updateSelectedClip(pushUndo = true) { it.copy(qualityPreset = q) }
+                            viewModel.showToast("Quality preset: $q")
+                        }
                     }
                 }
             }
-            "freeze" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
-                modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            "freeze" -> StudioSheetPanel(
+                title = "Freeze",
+                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(frozen = false) } },
+                onDone = onClose,
             ) {
-                OverlayPillChip(
-                    if (selectedClip.frozen) "Unfreeze Frame" else "Freeze Frame",
-                    selectedClip.frozen,
+                if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(frozen = !it.frozen) }
-                    viewModel.showToast(if (!selectedClip.frozen) "Frame frozen" else "Frame unfrozen")
-                }
-            }
-            "reverse" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
-                modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OverlayPillChip(
-                    if (selectedClip.reversed) "Reversed: On" else "Reverse Clip",
-                    selectedClip.reversed,
-                ) {
-                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(reversed = !it.reversed) }
-                    viewModel.showToast(if (!selectedClip.reversed) "Clip reversed" else "Playback normal")
-                }
-            }
-            "mask" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MASK_PRESETS.forEach { m ->
-                    OverlayPillChip(m.replace("_", " ").replaceFirstChar { it.uppercase() }, selectedClip.maskShape == m) {
-                        viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = m) }
+                    OverlayPillChip(
+                        if (selectedClip.frozen) "Unfreeze Clip" else "Freeze Clip",
+                        selectedClip.frozen,
+                    ) {
+                        viewModel.updateSelectedClip(pushUndo = true) { it.copy(frozen = !it.frozen) }
+                        viewModel.showToast(if (!selectedClip.frozen) "Frame frozen" else "Frame unfrozen")
+                    }
+                    Surface(
+                        onClick = { viewModel.insertFreezeFrameAtPlayhead() },
+                        shape = RoundedCornerShape(999.dp),
+                        color = TEAL,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(StudioIcons.Freeze, contentDescription = null, tint = Color(0xFF042F2E), modifier = Modifier.size(13.dp))
+                            Text("Insert 2s Freeze", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF042F2E))
+                        }
                     }
                 }
             }
+            "reverse" -> StudioSheetPanel(
+                title = "Reverse",
+                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(reversed = false) } },
+                onDone = onClose,
+            ) {
+                if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Flags this clip for reversed playback order in timeline badges and project export.",
+                        fontSize = 11.sp,
+                        color = palette.mut,
+                    )
+                    OverlayPillChip(
+                        if (selectedClip.reversed) "Reversed: On" else "Enable Reverse",
+                        selectedClip.reversed,
+                    ) {
+                        viewModel.updateSelectedClip(pushUndo = true) { it.copy(reversed = !it.reversed) }
+                        viewModel.showToast(if (!selectedClip.reversed) "Clip reversed" else "Playback normal")
+                    }
+                }
+            }
+            "mask" -> MaskOverlayPanel(
+                clip = selectedClip,
+                onSelectMask = { m -> viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = m) } },
+                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = "none") } },
+                onDone = onClose,
+            )
             "link_clip" -> if (selectedClip == null) EmptyOverlayNote("Select a clip first.") else Row(
                 modifier = Modifier.padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1044,15 +1059,33 @@ private fun TransformBasicOverlay(
                 defaultValue = 100f,
                 onValueChange = { v -> onUpdate { it.copy(scale = v.roundToInt().toFloat()) } },
             )
-            2 -> StudioTickRuler(
-                label = "Rotate",
-                valueText = "${clip.rotation.roundToInt()}°",
-                value = clip.rotation,
-                min = -180f,
-                max = 180f,
-                defaultValue = 0f,
-                onValueChange = { v -> onUpdate { it.copy(rotation = v.roundToInt().toFloat()) } },
-            )
+            2 -> {
+                StudioTickRuler(
+                    label = "Rotate",
+                    valueText = "${clip.rotation.roundToInt()}°",
+                    value = clip.rotation,
+                    min = -180f,
+                    max = 180f,
+                    defaultValue = 0f,
+                    onValueChange = { v -> onUpdate { it.copy(rotation = v.roundToInt().toFloat()) } },
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OverlayPillChip("Rotate 90°", false) {
+                        onUpdate { c ->
+                            val next = ((c.rotation + 90f) + 540f) % 360f - 180f
+                            c.copy(rotation = next)
+                        }
+                    }
+                    OverlayPillChip("Mirror H", clip.flipH) { onUpdate { it.copy(flipH = !it.flipH) } }
+                    OverlayPillChip("Mirror V", clip.flipV) { onUpdate { it.copy(flipV = !it.flipV) } }
+                    OverlayPillChip("Fit 100%", abs(clip.scale - 100f) < 1f) {
+                        onUpdate { it.copy(x = 50f, y = 50f, scale = 100f) }
+                    }
+                }
+            }
         }
         HorizontalDivider(thickness = 1.dp, color = palette.line)
         Row(
@@ -1248,26 +1281,52 @@ private fun AnimationOverlayPanel(
         return
     }
     var modeTab by remember(clip.id, clip.animMode) { mutableStateOf(clip.animMode.ifBlank { "in" }) }
+    var catTab by remember { mutableStateOf("Trending") }
+    var savedAnims by remember { mutableStateOf(setOf<String>()) }
+    var favsOnly by remember { mutableStateOf(false) }
+    val thumbUri = remember(clip.id, clip.mediaUri, clip.thumbUri) { clip.displayThumbUri() }
+
+    val filtered = remember(catTab, favsOnly, savedAnims) {
+        ED_ANIMATIONS.filter { item ->
+            if (favsOnly) item.key == "none" || item.key in savedAnims
+            else item.cats.contains(catTab)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xFF14161C))
             .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Header: In | Out | Combo + Done checkmark matching Screenshot_20261119-150336.png
+        // Header: Bookmark | In | Out | Combo + Done checkmark matching Screenshot_20261119-150336.png
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconButton(onClick = { favsOnly = !favsOnly }) {
+                    Icon(
+                        imageVector = if (favsOnly) StudioIcons.BookmarkFill else StudioIcons.Bookmark,
+                        contentDescription = if (favsOnly) "Show all" else "Show saved",
+                        tint = if (favsOnly) TEAL else palette.mut,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
                 listOf("in" to "In", "out" to "Out", "combo" to "Combo").forEach { (id, label) ->
                     val on = modeTab == id
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable { modeTab = id }
+                            .clickable {
+                                modeTab = id
+                                onSelectAnimation(clip.animation, id)
+                            }
                             .padding(vertical = 4.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -1292,47 +1351,113 @@ private fun AnimationOverlayPanel(
             }
         }
 
-        // Preset tiles grid
+        // Category strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ANIMATION_PRESETS.forEach { anim ->
-                val isOn = clip.animation == anim
-                Column(
+            ANIM_TABS.forEach { tab ->
+                val active = !favsOnly && catTab == tab
+                Text(
+                    text = tab,
+                    fontSize = 11.sp,
+                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = if (active) palette.txt else palette.mut,
                     modifier = Modifier
-                        .width(68.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectAnimation(anim, modeTab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { favsOnly = false; catTab = tab }
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        // 4-Column thumbnail grid
+        val rows = filtered.chunked(4)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 148.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (anim == "none") Color(0xFF1F2937) else Color(0xFF232838))
-                            .border(if (isOn) 2.dp else 1.dp, if (isOn) TEAL else palette.line, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (anim == "none") StudioIcons.X else StudioIcons.Anim,
-                            contentDescription = anim,
-                            tint = if (isOn) TEAL else Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    rowItems.forEach { item ->
+                        val isOn = clip.animation == item.key
+                        val isSaved = item.key in savedAnims
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectAnimation(item.key, modeTab) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Brush.linearGradient(listOf(Color(item.c1), Color(item.c2))))
+                                    .border(if (isOn) 2.dp else 1.dp, if (isOn) TEAL else Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (item.key != "none" && thumbUri != null) {
+                                    AsyncImage(
+                                        model = thumbUri,
+                                        contentDescription = item.label,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Brush.verticalGradient(listOf(Color(0x22000000), Color(0x88000000)))),
+                                    )
+                                }
+                                if (item.key != "none") {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x88000000))
+                                            .clickable {
+                                                savedAnims = if (isSaved) savedAnims - item.key else savedAnims + item.key
+                                            }
+                                            .padding(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSaved) StudioIcons.BookmarkFill else StudioIcons.Bookmark,
+                                            contentDescription = if (isSaved) "Unsave" else "Save",
+                                            tint = if (isSaved) TEAL else Color.White.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(8.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = item.glyph,
+                                    fontSize = if (item.key == "none") 18.sp else 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isOn) TEAL else Color.White,
+                                )
+                            }
+                            Text(
+                                text = item.label,
+                                fontSize = 9.5.sp,
+                                fontWeight = if (isOn) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isOn) TEAL else palette.txt,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    Text(
-                        text = anim.replace("_", " ").replaceFirstChar { it.uppercase() },
-                        fontSize = 10.sp,
-                        fontWeight = if (isOn) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isOn) TEAL else palette.txt,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    repeat(4 - rowItems.size) { Spacer(modifier = Modifier.weight(1f)) }
                 }
             }
         }
@@ -1347,6 +1472,365 @@ private fun AnimationOverlayPanel(
             defaultValue = 0.55f,
             onValueChange = { v -> onChangeDuration(((v * 10f).roundToInt() / 10f).coerceIn(0.2f, 3.0f)) },
         )
+    }
+}
+
+@Composable
+private fun StudioSheetPanel(
+    title: String,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xFF14161C))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        content()
+        HorizontalDivider(thickness = 1.dp, color = palette.line)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onReset)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(StudioIcons.Regen, contentDescription = "Reset", tint = palette.mut, modifier = Modifier.size(13.dp))
+                Text("Reset", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.mut)
+            }
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = palette.txt)
+            IconButton(onClick = onDone) {
+                Icon(StudioIcons.Check, contentDescription = "Done", tint = TEAL, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeOverlayPanel(
+    clip: TimelineClip?,
+    onUpdate: ((TimelineClip) -> TimelineClip) -> Unit,
+    onExtractAudio: () -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    if (clip == null) {
+        EmptyOverlayNote("Select a clip on the timeline to adjust volume.")
+        return
+    }
+    val pct = (clip.volume * 100f).roundToInt()
+    val dbLabel = when {
+        pct <= 0 -> "Muted"
+        pct == 100 -> "0 dB"
+        pct > 100 -> "+${String.format(Locale.US, "%.1f", 20.0 * kotlin.math.log10(clip.volume.toDouble()))} dB"
+        else -> "${String.format(Locale.US, "%.1f", 20.0 * kotlin.math.log10(clip.volume.toDouble()))} dB"
+    }
+    val isVisual = clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.OVERLAY
+
+    StudioSheetPanel(title = "Volume", onReset = onReset, onDone = onDone) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (pct == 0) StudioIcons.VolumeOff else StudioIcons.Volume,
+                contentDescription = null,
+                tint = if (pct == 0) palette.dangerText else TEAL,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "$pct%",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (pct == 0) palette.dangerText else TEAL,
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.line),
+            ) {
+                Text(dbLabel, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.mut, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (isVisual) {
+                Surface(
+                    onClick = onExtractAudio,
+                    shape = RoundedCornerShape(8.dp),
+                    color = TEAL.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, TEAL.copy(alpha = 0.45f)),
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(StudioIcons.ExtractAudio, contentDescription = null, tint = TEAL, modifier = Modifier.size(13.dp))
+                        Text("Extract", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = TEAL)
+                    }
+                }
+            }
+        }
+
+        StudioTickRuler(
+            label = "Gain (0% – 200%)",
+            valueText = "$pct%",
+            value = pct.toFloat().coerceIn(0f, 200f),
+            min = 0f,
+            max = 200f,
+            defaultValue = 100f,
+            onValueChange = { v -> onUpdate { it.copy(volume = (v.roundToInt() / 100f).coerceIn(0f, 2f)) } },
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(0 to "Mute", 25 to "25%", 50 to "50%", 100 to "100%", 150 to "150%", 200 to "200%").forEach { (valPct, lbl) ->
+                OverlayPillChip(lbl, pct == valPct) {
+                    onUpdate { it.copy(volume = valPct / 100f) }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(modifier = Modifier.weight(1f)) {
+                StudioTickRuler(
+                    label = "Fade in",
+                    valueText = "${"%.1f".format(clip.fadeIn)}s",
+                    value = clip.fadeIn,
+                    min = 0f,
+                    max = 3f,
+                    defaultValue = 0f,
+                    onValueChange = { v -> onUpdate { it.copy(fadeIn = (v * 10f).roundToInt() / 10f) } },
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                StudioTickRuler(
+                    label = "Fade out",
+                    valueText = "${"%.1f".format(clip.fadeOut)}s",
+                    value = clip.fadeOut,
+                    min = 0f,
+                    max = 3f,
+                    defaultValue = 0f,
+                    onValueChange = { v -> onUpdate { it.copy(fadeOut = (v * 10f).roundToInt() / 10f) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FadeOverlayPanel(
+    clip: TimelineClip?,
+    onUpdate: ((TimelineClip) -> TimelineClip) -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+) {
+    if (clip == null) {
+        EmptyOverlayNote("Select a clip on the timeline.")
+        return
+    }
+    StudioSheetPanel(title = "Fade", onReset = onReset, onDone = onDone) {
+        StudioTickRuler(
+            label = "Fade in",
+            valueText = "${"%.1f".format(clip.fadeIn)}s",
+            value = clip.fadeIn,
+            min = 0f,
+            max = 3f,
+            defaultValue = 0f,
+            onValueChange = { v -> onUpdate { it.copy(fadeIn = (v * 10f).roundToInt() / 10f) } },
+        )
+        StudioTickRuler(
+            label = "Fade out",
+            valueText = "${"%.1f".format(clip.fadeOut)}s",
+            value = clip.fadeOut,
+            min = 0f,
+            max = 3f,
+            defaultValue = 0f,
+            onValueChange = { v -> onUpdate { it.copy(fadeOut = (v * 10f).roundToInt() / 10f) } },
+        )
+    }
+}
+
+@Composable
+private fun OpacityOverlayPanel(
+    clip: TimelineClip?,
+    onUpdate: ((TimelineClip) -> TimelineClip) -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+) {
+    if (clip == null) {
+        EmptyOverlayNote("Select a clip on the timeline.")
+        return
+    }
+    val pct = (clip.opacity * 100f).roundToInt()
+    StudioSheetPanel(title = "Opacity", onReset = onReset, onDone = onDone) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF334155))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(TEAL.copy(alpha = clip.opacity.coerceIn(0f, 1f))),
+                )
+            }
+            Text("$pct%", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = TEAL)
+            Spacer(modifier = Modifier.weight(1f))
+            listOf(25, 50, 75, 100).forEach { v ->
+                OverlayPillChip("$v%", pct == v) { onUpdate { it.copy(opacity = v / 100f) } }
+            }
+        }
+        StudioTickRuler(
+            label = "Opacity",
+            valueText = "$pct%",
+            value = pct.toFloat(),
+            min = 0f,
+            max = 100f,
+            defaultValue = 100f,
+            onValueChange = { v -> onUpdate { it.copy(opacity = (v.roundToInt() / 100f).coerceIn(0f, 1f)) } },
+        )
+    }
+}
+
+@Composable
+private fun MaskOverlayPanel(
+    clip: TimelineClip?,
+    onSelectMask: (String) -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    if (clip == null) {
+        EmptyOverlayNote("Select a video or overlay clip to apply a mask.")
+        return
+    }
+    StudioSheetPanel(title = "Mask", onReset = onReset, onDone = onDone) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MASK_PRESETS.forEach { m ->
+                val active = clip.maskShape == m
+                Column(
+                    modifier = Modifier
+                        .width(62.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) TEAL.copy(alpha = 0.16f) else if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF1D2230))
+                        .border(if (active) 1.5.dp else 1.dp, if (active) TEAL else palette.line, RoundedCornerShape(10.dp))
+                        .clickable { onSelectMask(m) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Canvas(modifier = Modifier.size(26.dp)) {
+                        val col = if (active) TEAL else Color.White
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        when (m) {
+                            "none" -> {
+                                drawCircle(col.copy(alpha = 0.55f), radius = 9.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx()))
+                                drawLine(col.copy(alpha = 0.7f), Offset(6.dp.toPx(), 20.dp.toPx()), Offset(20.dp.toPx(), 6.dp.toPx()), 1.6.dp.toPx())
+                            }
+                            "circle" -> drawCircle(col, radius = 10.dp.toPx())
+                            "rounded" -> drawRoundRect(col, Offset(3.dp.toPx(), 4.dp.toPx()), androidx.compose.ui.geometry.Size(20.dp.toPx(), 18.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+                            "split_h" -> drawRect(col, Offset(1.dp.toPx(), 6.dp.toPx()), androidx.compose.ui.geometry.Size(24.dp.toPx(), 14.dp.toPx()))
+                            "split_v" -> drawRect(col, Offset(6.dp.toPx(), 1.dp.toPx()), androidx.compose.ui.geometry.Size(14.dp.toPx(), 24.dp.toPx()))
+                            "mirror" -> {
+                                drawRect(col, Offset(4.dp.toPx(), 4.dp.toPx()), androidx.compose.ui.geometry.Size(18.dp.toPx(), 18.dp.toPx()))
+                                drawLine(Color(0xFF14161C), Offset(cx, 3.dp.toPx()), Offset(cx, 23.dp.toPx()), 1.5.dp.toPx())
+                            }
+                            "filmstrip" -> {
+                                drawRect(col, Offset(1.dp.toPx(), 5.dp.toPx()), androidx.compose.ui.geometry.Size(24.dp.toPx(), 16.dp.toPx()))
+                                drawLine(Color(0xFF14161C), Offset(1.dp.toPx(), 9.dp.toPx()), Offset(25.dp.toPx(), 9.dp.toPx()), 1.4.dp.toPx())
+                                drawLine(Color(0xFF14161C), Offset(1.dp.toPx(), 17.dp.toPx()), Offset(25.dp.toPx(), 17.dp.toPx()), 1.4.dp.toPx())
+                            }
+                            "diagonal" -> {
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(2.dp.toPx(), 6.dp.toPx())
+                                    lineTo(24.dp.toPx(), 2.dp.toPx())
+                                    lineTo(24.dp.toPx(), 20.dp.toPx())
+                                    lineTo(2.dp.toPx(), 24.dp.toPx())
+                                    close()
+                                }
+                                drawPath(p, col)
+                            }
+                            "diamond" -> {
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(cx, 2.dp.toPx())
+                                    lineTo(24.dp.toPx(), cy)
+                                    lineTo(cx, 24.dp.toPx())
+                                    lineTo(2.dp.toPx(), cy)
+                                    close()
+                                }
+                                drawPath(p, col)
+                            }
+                            "heart" -> {
+                                val w = size.width; val h = size.height
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(w * 0.5f, h * 0.88f)
+                                    cubicTo(w * 0.08f, h * 0.6f, w * 0.05f, h * 0.18f, w * 0.32f, h * 0.18f)
+                                    cubicTo(w * 0.45f, h * 0.18f, w * 0.5f, h * 0.3f, w * 0.5f, h * 0.35f)
+                                    cubicTo(w * 0.5f, h * 0.3f, w * 0.55f, h * 0.18f, w * 0.68f, h * 0.18f)
+                                    cubicTo(w * 0.95f, h * 0.18f, w * 0.92f, h * 0.6f, w * 0.5f, h * 0.88f)
+                                    close()
+                                }
+                                drawPath(p, col)
+                            }
+                            "star" -> {
+                                val outerR = 11.dp.toPx()
+                                val innerR = 4.8.dp.toPx()
+                                val p = androidx.compose.ui.graphics.Path().apply {
+                                    for (i in 0 until 10) {
+                                        val ang = Math.toRadians(-90.0 + i * 36.0)
+                                        val r = if (i % 2 == 0) outerR else innerR
+                                        val px = cx + (kotlin.math.cos(ang) * r).toFloat()
+                                        val py = cy + (kotlin.math.sin(ang) * r).toFloat()
+                                        if (i == 0) moveTo(px, py) else lineTo(px, py)
+                                    }
+                                    close()
+                                }
+                                drawPath(p, col)
+                            }
+                        }
+                    }
+                    Text(
+                        text = m.replace("_", " ").replaceFirstChar { it.uppercase() },
+                        fontSize = 9.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) TEAL else palette.txt,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1409,5 +1893,324 @@ private fun OverlayMiniTextBtn(
         border = BorderStroke(1.dp, palette.line),
     ) {
         Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+    }
+}
+
+private fun layerBadgeColor(clip: TimelineClip): Color = when {
+    clip.trackId == "OV" || clip.trackType == TrackType.OVERLAY -> Color(0xFF16A34A)
+    clip.trackType == TrackType.AUDIO -> Color(0xFF0D9488)
+    clip.trackType == TrackType.TEXT -> Color(0xFF7C3AED)
+    clip.trackType == TrackType.EFFECT -> Color(0xFF4F46E5)
+    clip.trackType == TrackType.FILTER -> Color(0xFFC026D3)
+    else -> Color(0xFF2563EB)
+}
+
+@Composable
+private fun LayersOrderOverlayPanel(
+    project: VideoProject,
+    selectedClip: TimelineClip?,
+    viewModel: EditorViewModel,
+    onOpenClipLaneTool: (TimelineClip) -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    val rev = remember(project.clips) { project.clips.reversed() }
+    val videoTracks = remember(project.extraVideoTracks, project.clips) {
+        viewModel.videoTrackIds(project)
+    }
+
+    if (rev.isEmpty()) {
+        EmptyOverlayNote("No layers yet. Add media, text, or audio from the bottom bar.")
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 260.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rev.forEach { item ->
+            val isSel = selectedClip?.id == item.id
+            val isLocked = project.laneMeta[item.trackId]?.locked == true
+            val isVisual = item.trackType == TrackType.VIDEO || item.trackType == TrackType.OVERLAY
+            val laneClips = project.clips.filter { it.trackId == item.trackId }
+            val laneIdx = laneClips.indexOfFirst { it.id == item.id }
+            val canMoveUp = !isLocked && laneIdx in 0 until (laneClips.size - 1)
+            val canMoveDown = !isLocked && laneIdx > 0
+            val badgeCol = layerBadgeColor(item)
+            var showMoveMenu by remember(item.id) { mutableStateOf(false) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isSel) palette.acc.copy(alpha = 0.18f) else palette.card)
+                    .border(
+                        width = if (isSel) 1.5.dp else 1.dp,
+                        color = if (isSel) TEAL else palette.line,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable {
+                        viewModel.selectClip(item.id)
+                        viewModel.selectLaneById(item.trackId)
+                    }
+                    .padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    IconButton(
+                        onClick = { viewModel.toggleClipVisibility(item.id) },
+                        modifier = Modifier.testTag("layer_vis_${item.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (item.visible) StudioIcons.Eye else StudioIcons.EyeOff,
+                            contentDescription = if (item.visible) "Hide ${item.name}" else "Show ${item.name}",
+                            tint = if (item.visible) palette.txt else palette.mut.copy(alpha = 0.6f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    // Thumbnail / color swatch chip
+                    val thumb = item.displayThumbUri()
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        parseCssColor(item.colorHex, badgeCol),
+                                        parseCssColor(item.gradientEndHex ?: item.colorHex, badgeCol.copy(alpha = 0.72f)),
+                                    ),
+                                ),
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = item.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = when (item.trackType) {
+                                    TrackType.AUDIO -> StudioIcons.Music
+                                    TrackType.TEXT -> StudioIcons.Type
+                                    TrackType.EFFECT, TrackType.FILTER -> StudioIcons.Spark
+                                    TrackType.OVERLAY -> StudioIcons.Layers
+                                    TrackType.VIDEO -> StudioIcons.Film
+                                },
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+
+                    // Name, lane pill, lock indicator, timecode
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                viewModel.selectClip(item.id)
+                                viewModel.selectLaneById(item.trackId)
+                                onOpenClipLaneTool(item)
+                            },
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = badgeCol.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, badgeCol.copy(alpha = 0.55f)),
+                            ) {
+                                Text(
+                                    text = item.trackId,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = badgeCol,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Text(
+                                text = item.name,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (item.visible) palette.txt else palette.mut,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (isLocked) {
+                                Icon(
+                                    StudioIcons.Lock,
+                                    contentDescription = "Layer locked",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                            if (!item.visible) {
+                                Text("Hidden", fontSize = 9.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Text(
+                            text = "${formatTimecode(item.startTimeMs)} · ${fmtDurSec(item.durationMs)}",
+                            fontSize = 10.sp,
+                            color = palette.mut,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Compact action row with 48dp accessible touch targets
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (isVisual) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Surface(
+                                onClick = {
+                                    if (isLocked) viewModel.showToast("Layer is locked")
+                                    else showMoveMenu = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.optionBg,
+                                border = BorderStroke(1.dp, palette.line),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("layer_move_${item.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Move: ${viewModel.laneDisplayName(project, item.trackId)}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isLocked) palette.mut else palette.txt,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        StudioIcons.ChevDown,
+                                        contentDescription = "Choose layer",
+                                        tint = if (isLocked) palette.mut else palette.txt,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showMoveMenu,
+                                onDismissRequest = { showMoveMenu = false },
+                            ) {
+                                videoTracks.forEach { tid ->
+                                    val lbl = viewModel.laneDisplayName(project, tid)
+                                    val current = item.trackId == tid
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (current) "$lbl (current)" else lbl,
+                                                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoveMenu = false
+                                            if (!current) viewModel.moveClipToLane(item.id, tid)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        val ovLabel = viewModel.laneDisplayName(project, "OV")
+                                        Text(
+                                            text = if (item.trackId == "OV") "$ovLabel (current)" else ovLabel,
+                                            fontWeight = if (item.trackId == "OV") FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoveMenu = false
+                                        if (item.trackId != "OV") viewModel.moveClipToLane(item.id, "OV")
+                                    },
+                                )
+                                HorizontalDivider(color = palette.line)
+                                DropdownMenuItem(
+                                    text = { Text("+ New video layer", fontWeight = FontWeight.Bold, color = TEAL) },
+                                    onClick = {
+                                        showMoveMenu = false
+                                        viewModel.moveClipToLane(item.id, "NEW_VID")
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    IconButton(
+                        onClick = { viewModel.reorderClip(item.id, true) },
+                        enabled = canMoveUp,
+                        modifier = Modifier.testTag("layer_up_${item.id}"),
+                    ) {
+                        Icon(
+                            StudioIcons.ChevUp,
+                            contentDescription = "Bring forward",
+                            tint = if (canMoveUp) palette.txt else palette.mut.copy(alpha = 0.35f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.reorderClip(item.id, false) },
+                        enabled = canMoveDown,
+                        modifier = Modifier.testTag("layer_down_${item.id}"),
+                    ) {
+                        Icon(
+                            StudioIcons.ChevDown,
+                            contentDescription = "Send backward",
+                            tint = if (canMoveDown) palette.txt else palette.mut.copy(alpha = 0.35f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.duplicateClipById(item.id) },
+                        modifier = Modifier.testTag("layer_dup_${item.id}"),
+                    ) {
+                        Icon(
+                            StudioIcons.Duplicate,
+                            contentDescription = "Duplicate ${item.name}",
+                            tint = if (isLocked) palette.mut.copy(alpha = 0.45f) else palette.txt,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.deleteClipById(item.id) },
+                        modifier = Modifier.testTag("layer_del_${item.id}"),
+                    ) {
+                        Icon(
+                            StudioIcons.Trash,
+                            contentDescription = "Delete ${item.name}",
+                            tint = if (isLocked) palette.mut.copy(alpha = 0.45f) else palette.dangerText,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

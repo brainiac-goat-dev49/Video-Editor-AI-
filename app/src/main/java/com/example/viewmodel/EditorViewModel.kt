@@ -1151,6 +1151,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val copies = laneClips.map { c ->
                     c.copy(
                         id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+                        trackType = TrackType.VIDEO,
                         trackId = nid,
                         name = "${c.name} copy",
                     )
@@ -1234,8 +1235,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Canvas $aspect")
     }
 
-    private fun freeSpotOnLane(clips: List<TimelineClip>, laneId: String, desiredMs: Long, durMs: Long): Long {
-        val same = clips.filter { it.trackId == laneId }.sortedBy { it.startTimeMs }
+    private fun freeSpotOnLane(
+        clips: List<TimelineClip>,
+        laneId: String,
+        desiredMs: Long,
+        durMs: Long,
+        skipClipId: String? = null,
+    ): Long {
+        val same = clips
+            .filter { it.trackId == laneId && it.id != skipClipId }
+            .sortedBy { it.startTimeMs }
         var t = desiredMs.coerceAtLeast(0L)
         for (c in same) {
             val end = c.startTimeMs + c.durationMs
@@ -1245,6 +1254,107 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         return t
+    }
+
+    /**
+     * Exact HTML port of cross-lane drag/drop (index.html:7974-7991).
+     * Supports moving visual clips across V1, V2..Vn, OV, or "NEW_VID" (creates a new V(n+1) track).
+     */
+    fun moveClipToLane(
+        clipId: String,
+        targetLaneId: String,
+        desiredStartMs: Long? = null,
+        pushUndo: Boolean = true,
+    ): Boolean {
+        val p = _currentProject.value
+        val clip = p.clips.firstOrNull { it.id == clipId } ?: return false
+        val isVisual = clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.OVERLAY
+        if (!isVisual) {
+            showToast("Only video, image, and overlay clips can change lanes")
+            return false
+        }
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return false
+        }
+        val destLane = if (targetLaneId == "NEW_VID") {
+            val existing = videoTrackIds(p)
+            var n = 2
+            while ("V$n" in existing) n++
+            "V$n"
+        } else {
+            targetLaneId
+        }
+        if (destLane != "OV" && !destLane.matches(Regex("^V\\d+$"))) return false
+        if (isLaneLocked(destLane)) {
+            showToast("Destination layer is locked")
+            return false
+        }
+        if (destLane == clip.trackId && desiredStartMs == null) {
+            settleClipOverlapOnLane(clipId)
+            return false
+        }
+        if (pushUndo) pushUndoSnapshot()
+        val rawStart = (desiredStartMs ?: clip.startTimeMs).coerceAtLeast(0L)
+        val freeStart = freeSpotOnLane(p.clips, destLane, rawStart, clip.durationMs, skipClipId = clipId)
+        val slidForward = freeStart > rawStart + 40L
+        val nextTrackType = if (destLane == "OV") TrackType.OVERLAY else TrackType.VIDEO
+        val addedExtra = targetLaneId == "NEW_VID"
+        updateCurrentProjectAndList { cur ->
+            val updatedClips = cur.clips.map {
+                if (it.id == clipId) {
+                    it.copy(
+                        trackId = destLane,
+                        trackType = nextTrackType,
+                        startTimeMs = freeStart,
+                    )
+                } else {
+                    it
+                }
+            }
+            val maxDur = updatedClips.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+            cur.copy(
+                clips = updatedClips,
+                durationMs = maxDur,
+                extraVideoTracks = if (addedExtra && destLane !in cur.extraVideoTracks) {
+                    cur.extraVideoTracks + destLane
+                } else {
+                    cur.extraVideoTracks
+                },
+            )
+        }
+        _selectedClipId.value = clipId
+        _activeLaneId.value = destLane
+        _activeLane.value = nextTrackType
+        _uploadTargetTrack.value = destLane
+        val label = laneDisplayName(_currentProject.value, destLane)
+        showToast(
+            when {
+                addedExtra -> "Created $label & moved clip"
+                slidForward -> "Moved to $label (slid past overlap)"
+                else -> "Moved to $label"
+            },
+        )
+        return true
+    }
+
+    /**
+     * Exact HTML freeSpotOnLane settle step after finishing a clip move drag.
+     */
+    fun settleClipOverlapOnLane(clipId: String) {
+        val p = _currentProject.value
+        val clip = p.clips.firstOrNull { it.id == clipId } ?: return
+        val freeStart = freeSpotOnLane(p.clips, clip.trackId, clip.startTimeMs, clip.durationMs, skipClipId = clipId)
+        if (freeStart > clip.startTimeMs + 40L) {
+            updateCurrentProjectAndList { cur ->
+                val updated = cur.clips.map {
+                    if (it.id == clipId) it.copy(startTimeMs = freeStart) else it
+                }
+                val maxDur = updated.maxOfOrNull { it.startTimeMs + it.durationMs }?.coerceAtLeast(5000L) ?: 5000L
+                cur.copy(clips = updated, durationMs = maxDur)
+            }
+            showToast("Slid forward past overlapping clip")
+        }
     }
 
     fun addClipToCurrentProject(
@@ -1523,20 +1633,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Select a layer on timeline first")
             return
         }
+        duplicateClipById(clip.id)
+    }
+
+    fun duplicateClipById(clipId: String) {
+        val proj = _currentProject.value
+        val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
         if (isLaneLocked(clip.trackId)) {
             showToast("Layer is locked")
             return
         }
         pushUndoSnapshot()
+        val desiredStart = clip.startTimeMs + clip.durationMs
+        val safeStart = freeSpotOnLane(proj.clips, clip.trackId, desiredStart, clip.durationMs)
         val copy = clip.copy(
             id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
             name = "${clip.name} copy",
-            startTimeMs = clip.startTimeMs + clip.durationMs,
+            startTimeMs = safeStart,
         )
-        val all = _currentProject.value.clips + copy
+        val all = proj.clips + copy
         val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
         updateCurrentProjectAndList { it.copy(clips = all, durationMs = maxDur, mediaCount = all.size) }
         _selectedClipId.value = copy.id
+        _activeLane.value = copy.trackType
+        _activeLaneId.value = copy.trackId
         showToast("Duplicated")
     }
 
@@ -1545,6 +1665,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Select a layer on timeline first")
             return
         }
+        deleteClipById(clipId)
+    }
+
+    fun deleteClipById(clipId: String) {
         val proj = _currentProject.value
         val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
         if (isLaneLocked(clip.trackId)) {
@@ -1557,7 +1681,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updateCurrentProjectAndList { p ->
             p.copy(clips = remaining, durationMs = maxDur, mediaCount = remaining.size)
         }
-        _selectedClipId.value = null
+        if (_selectedClipId.value == clipId) {
+            _selectedClipId.value = null
+        }
         showToast("Deleted")
     }
 
@@ -1565,12 +1691,191 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val list = _currentProject.value.clips.toMutableList()
         val idx = list.indexOfFirst { it.id == clipId }
         if (idx < 0) return
-        val newIdx = if (moveUp) idx + 1 else idx - 1
-        if (newIdx !in list.indices) return
+        val item = list[idx]
+        if (isLaneLocked(item.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        // Swap with the nearest neighbor in the same lane so stage z-order visibly updates!
+        val sameLaneIndices = list.indices.filter { list[it].trackId == item.trackId }
+        val posInLane = sameLaneIndices.indexOf(idx)
+        val neighborPos = if (moveUp) posInLane + 1 else posInLane - 1
+        if (neighborPos !in sameLaneIndices.indices) return
+        val targetIdx = sameLaneIndices[neighborPos]
         pushUndoSnapshot()
-        val item = list.removeAt(idx)
-        list.add(newIdx, item)
+        val other = list[targetIdx]
+        list[idx] = other
+        list[targetIdx] = item
         updateCurrentProjectAndList { it.copy(clips = list) }
+    }
+
+    fun toggleMuteSelectedClip() {
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a clip on the timeline first")
+            return
+        }
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        val nextVol = if (clip.volume > 0.01f) 0f else 1f
+        updateClipById(clip.id) { it.copy(volume = nextVol) }
+        showToast(if (nextVol == 0f) "Clip muted" else "Clip unmuted")
+    }
+
+    fun extractAudioFromSelectedClip() {
+        val proj = _currentProject.value
+        val clip = ensureSelectedClip()?.takeIf { it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY }
+            ?: proj.clips.lastOrNull {
+                (it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY) &&
+                    _playheadPositionMs.value >= it.startTimeMs &&
+                    _playheadPositionMs.value <= it.startTimeMs + it.durationMs
+            }
+            ?: run {
+                showToast("Select a video clip to extract audio")
+                return
+            }
+        if (isLaneLocked(clip.trackId) || isLaneLocked("A1")) {
+            showToast("Unlock video and audio layers first")
+            return
+        }
+        pushUndoSnapshot()
+        val audioId = "clip_${System.currentTimeMillis()}_aud"
+        val startMs = freeSpotOnLane(proj.clips, "A1", clip.startTimeMs, clip.durationMs)
+        val extracted = TimelineClip(
+            id = audioId,
+            trackType = TrackType.AUDIO,
+            trackId = "A1",
+            name = "Extracted audio",
+            startTimeMs = startMs,
+            durationMs = clip.durationMs,
+            colorHex = "#0891b2",
+            gradientEndHex = "#14b8a6",
+            volume = clip.volume.coerceAtLeast(0.8f),
+            speed = clip.speed,
+            fadeIn = clip.fadeIn,
+            fadeOut = clip.fadeOut,
+            mediaUri = clip.mediaUri,
+            mediaKind = "audio",
+            linkedGroupId = clip.linkedGroupId ?: "lnk_${System.currentTimeMillis()}",
+        )
+        val updated = proj.clips.map {
+            if (it.id == clip.id) it.copy(volume = 0f, linkedGroupId = extracted.linkedGroupId) else it
+        } + extracted
+        val maxDur = updated.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        updateCurrentProjectAndList { it.copy(clips = updated, durationMs = maxDur, mediaCount = updated.size) }
+        _selectedClipId.value = extracted.id
+        _activeLane.value = TrackType.AUDIO
+        _activeLaneId.value = "A1"
+        showToast("Audio extracted to A1")
+    }
+
+    fun insertFreezeFrameAtPlayhead() {
+        val proj = _currentProject.value
+        val ph = _playheadPositionMs.value
+        val clip = ensureSelectedClip()?.takeIf { it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY }
+            ?: run {
+                showToast("Select a video or image clip first")
+                return
+            }
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        val freezeDur = 2000L
+        val insertAt = ph.coerceIn(clip.startTimeMs, clip.startTimeMs + clip.durationMs)
+        val freezeClip = clip.copy(
+            id = "clip_${System.currentTimeMillis()}_frz",
+            name = "${clip.name} (Freeze)",
+            startTimeMs = insertAt,
+            durationMs = freezeDur,
+            frozen = true,
+            speed = 1f,
+            volume = 0f,
+        )
+        val updated = if (insertAt > clip.startTimeMs + 150L && insertAt < clip.startTimeMs + clip.durationMs - 150L) {
+            val left = clip.copy(durationMs = insertAt - clip.startTimeMs)
+            val right = clip.copy(
+                id = "clip_${System.currentTimeMillis()}_r",
+                name = "${clip.name} (2)",
+                startTimeMs = insertAt + freezeDur,
+                durationMs = (clip.startTimeMs + clip.durationMs) - insertAt,
+            )
+            proj.clips.flatMap { c ->
+                when {
+                    c.id == clip.id -> listOf(left, freezeClip, right)
+                    c.trackId == clip.trackId && c.startTimeMs >= insertAt -> listOf(c.copy(startTimeMs = c.startTimeMs + freezeDur))
+                    else -> listOf(c)
+                }
+            }
+        } else {
+            val endAt = freeSpotOnLane(proj.clips, clip.trackId, clip.startTimeMs + clip.durationMs, freezeDur)
+            proj.clips + freezeClip.copy(startTimeMs = endAt)
+        }
+        val maxDur = updated.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        updateCurrentProjectAndList { it.copy(clips = updated, durationMs = maxDur, mediaCount = updated.size) }
+        _selectedClipId.value = freezeClip.id
+        showToast("2.0s freeze frame inserted")
+    }
+
+    fun rotateSelectedClip90() {
+        val clip = ensureSelectedClip() ?: return
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        updateSelectedClip(pushUndo = true) { c ->
+            val next = ((c.rotation + 90f) + 540f) % 360f - 180f
+            c.copy(rotation = next)
+        }
+    }
+
+    fun deleteSideAtPlayhead(keepRight: Boolean) {
+        val proj = _currentProject.value
+        val ph = _playheadPositionMs.value
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a clip first")
+            return
+        }
+        if (isLaneLocked(clip.trackId)) {
+            showToast("Layer is locked")
+            return
+        }
+        if (ph <= clip.startTimeMs + 150L || ph >= clip.startTimeMs + clip.durationMs - 150L) {
+            showToast("Move the playhead inside the clip first")
+            return
+        }
+        pushUndoSnapshot()
+        val trimmed = if (keepRight) {
+            val newDur = (clip.startTimeMs + clip.durationMs) - ph
+            clip.copy(startTimeMs = ph, durationMs = newDur)
+        } else {
+            clip.copy(durationMs = ph - clip.startTimeMs)
+        }
+        val updated = proj.clips.map { if (it.id == clip.id) trimmed else it }
+        updateCurrentProjectAndList { it.copy(clips = updated) }
+        showToast(if (keepRight) "Left side removed" else "Right side removed")
+    }
+
+    fun applyFxOrFilterToAll(fxKey: String, fxRange: Float, fxSpeed: Float) {
+        val proj = _currentProject.value
+        val targets = proj.clips.filter { (it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY) && !isLaneLocked(it.trackId) }
+        if (targets.isEmpty()) {
+            showToast("No unlocked video clips to update")
+            return
+        }
+        pushUndoSnapshot()
+        val updated = proj.clips.map { c ->
+            if ((c.trackType == TrackType.VIDEO || c.trackType == TrackType.OVERLAY) && !isLaneLocked(c.trackId)) {
+                c.copy(fx = fxKey, filterName = fxKey, fxRange = fxRange, fxSpeed = fxSpeed)
+            } else {
+                c
+            }
+        }
+        updateCurrentProjectAndList { it.copy(clips = updated) }
+        showToast("Applied to ${targets.size} clip(s)")
     }
 
     fun toggleClipVisibility(clipId: String) {
@@ -1622,6 +1927,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSelectedClip(pushUndo: Boolean = false, transform: (TimelineClip) -> TimelineClip) {
         val clipId = _selectedClipId.value ?: return
+        updateClipById(clipId, pushUndo, transform)
+    }
+
+    fun updateClipById(clipId: String, pushUndo: Boolean = false, transform: (TimelineClip) -> TimelineClip) {
         if (pushUndo) pushUndoSnapshot()
         updateCurrentProjectAndList { p ->
             val updated = p.clips.map { if (it.id == clipId) transform(it) else it }

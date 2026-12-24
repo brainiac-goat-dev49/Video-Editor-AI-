@@ -84,16 +84,23 @@ val ED_TOOLS = listOf(
             EditorSubTool("delete", "Delete", StudioIcons.Trash, danger = true),
             EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
             EditorSubTool("crop", "Crop", StudioIcons.Crop, isOverlay = true),
+            EditorSubTool("duplicate", "Duplicate", StudioIcons.Duplicate),
             EditorSubTool("replace", "Replace", StudioIcons.Replace, isOverlay = true),
             EditorSubTool("overlay_go", "Overlay", StudioIcons.Layers),
+            EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
+            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
             EditorSubTool("adjust_all", "Adjust", StudioIcons.Sliders, isOverlay = true),
             EditorSubTool("filter_presets", "Filters", StudioIcons.Rings, isOverlay = true),
-            EditorSubTool("quality", "Video quality", StudioIcons.Quality, isOverlay = true),
+            EditorSubTool("quality", "Quality", StudioIcons.Quality, isOverlay = true),
             EditorSubTool("opacity", "Opacity", StudioIcons.Eye, isOverlay = true),
+            EditorSubTool("mute_clip", "Mute clip", StudioIcons.VolumeOff),
+            EditorSubTool("fade", "Fade", StudioIcons.Fade, isOverlay = true),
             EditorSubTool("freeze", "Freeze", StudioIcons.Freeze, isOverlay = true),
             EditorSubTool("reverse", "Reverse", StudioIcons.Reverse, isOverlay = true),
             EditorSubTool("mask", "Mask", StudioIcons.Mask, isOverlay = true),
             EditorSubTool("link_clip", "Link", StudioIcons.Link, isOverlay = true),
+            EditorSubTool("add_vid_track", "+ Layer", StudioIcons.Plus),
+            EditorSubTool("layers", "Layers", StudioIcons.Layers, isOverlay = true),
         ),
     ),
     EditorToolDef(
@@ -102,9 +109,11 @@ val ED_TOOLS = listOf(
         icon = StudioIcons.Music,
         subs = listOf(
             EditorSubTool("voiceover", "AI Voice", StudioIcons.Mic, isOverlay = true),
+            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
             EditorSubTool("upload_aud", "Upload", StudioIcons.Upload),
             EditorSubTool("volume", "Volume", StudioIcons.Volume, isOverlay = true),
-            EditorSubTool("fade", "Fade", StudioIcons.Rings, isOverlay = true),
+            EditorSubTool("mute_clip", "Mute", StudioIcons.VolumeOff),
+            EditorSubTool("fade", "Fade", StudioIcons.Fade, isOverlay = true),
             EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
             EditorSubTool("timing", "Timing", StudioIcons.Clock, isOverlay = true),
         ),
@@ -353,8 +362,46 @@ val TEXT_BG_PRESETS = listOf(
     "Yellow" to "#facc15",
 )
 
-val ANIMATION_PRESETS = listOf("none", "fade_in", "slide_up", "zoom_in", "pop", "bounce", "shake")
-val MASK_PRESETS = listOf("none", "circle", "rounded", "split_h", "split_v", "mirror")
+data class AnimPresetItem(
+    val key: String,
+    val label: String,
+    val glyph: String,
+    val cats: List<String>,
+    val c1: Long,
+    val c2: Long,
+)
+
+val ANIM_TABS = listOf("Trending", "Basic", "Light", "Glitch", "3D", "Motion")
+
+val ED_ANIMATIONS = listOf(
+    AnimPresetItem("none", "None", "⊘", ANIM_TABS, 0xFF1F2937, 0xFF111827),
+    AnimPresetItem("fade_in", "Fade", "◐", listOf("Trending", "Basic", "Light"), 0xFF334155, 0xFF0F172A),
+    AnimPresetItem("zoom_in", "Zoom In", "⊕", listOf("Trending", "Basic", "Motion"), 0xFF0EA5E9, 0xFF1E3A8A),
+    AnimPresetItem("zoom_out", "Zoom Out", "⊖", listOf("Trending", "Basic", "Motion"), 0xFF0284C7, 0xFF312E81),
+    AnimPresetItem("pop", "Pop", "✦", listOf("Trending", "Basic"), 0xFFF59E0B, 0xFFBE185D),
+    AnimPresetItem("slide_up", "Slide Up", "↑", listOf("Trending", "Basic", "Motion"), 0xFF6366F1, 0xFF1E1B4B),
+    AnimPresetItem("slide_down", "Slide Down", "↓", listOf("Basic", "Motion"), 0xFF4F46E5, 0xFF0F172A),
+    AnimPresetItem("slide_left", "Slide Left", "←", listOf("Trending", "Basic", "Motion"), 0xFF0D9488, 0xFF164E63),
+    AnimPresetItem("slide_right", "Slide Right", "→", listOf("Basic", "Motion"), 0xFF14B8A6, 0xFF1E293B),
+    AnimPresetItem("flash", "Flash", "⚡", listOf("Trending", "Light"), 0xFFFDE047, 0xFFB45309),
+    AnimPresetItem("bounce", "Bounce", "⤴", listOf("Trending", "Motion"), 0xFFEC4899, 0xFF6D28D9),
+    AnimPresetItem("shake", "Shake", "⇄", listOf("Trending", "Motion", "Glitch"), 0xFF64748B, 0xFF1E293B),
+    AnimPresetItem("pulse", "Pulse", "◉", listOf("Light", "Motion"), 0xFF22D3EE, 0xFF2563EB),
+    AnimPresetItem("spin", "Spin", "↻", listOf("Trending", "3D", "Motion"), 0xFFA855F7, 0xFF1E1B4B),
+    AnimPresetItem("swing", "Swing", "∿", listOf("Motion", "3D"), 0xFF38BDF8, 0xFF0F766E),
+    AnimPresetItem("drop", "Drop", "⤓", listOf("Motion", "Basic"), 0xFFF97316, 0xFF7C2D12),
+    AnimPresetItem("blur_in", "Focus", "◎", listOf("Trending", "Light"), 0xFF7DD3FC, 0xFF1E3A8A),
+    AnimPresetItem("glitch_in", "Glitch", "▤", listOf("Trending", "Glitch", "3D"), 0xFF22D3EE, 0xFFE879F9),
+    AnimPresetItem("flip_x", "Flip 3D", "⇆", listOf("3D", "Motion"), 0xFF818CF8, 0xFF0F172A),
+    AnimPresetItem("flip_y", "Tilt 3D", "⇅", listOf("3D", "Motion"), 0xFFC084FC, 0xFF1E1B4B),
+    AnimPresetItem("rotate_zoom", "Vortex", "⟳", listOf("3D", "Trending", "Motion"), 0xFFFB7185, 0xFF4C1D95),
+    AnimPresetItem("wipe_left", "Wipe L", "◧", listOf("Basic", "Motion"), 0xFF10B981, 0xFF064E3B),
+    AnimPresetItem("wipe_up", "Wipe Up", "⬒", listOf("Basic", "Light"), 0xFF06B6D4, 0xFF164E63),
+    AnimPresetItem("typewriter", "Type", "▏", listOf("Basic", "Glitch"), 0xFFE2E8F0, 0xFF334155),
+)
+
+val ANIMATION_PRESETS = ED_ANIMATIONS.map { it.key }
+val MASK_PRESETS = listOf("none", "circle", "rounded", "split_h", "split_v", "mirror", "filmstrip", "diagonal", "diamond", "heart", "star")
 val QUALITY_PRESETS = listOf("Standard (720p)", "Full HD (1080p)", "Ultra HD (4K)", "Denoise + Sharpen")
 
 fun parseCssColor(raw: String, fallback: Color = Color.Transparent): Color {

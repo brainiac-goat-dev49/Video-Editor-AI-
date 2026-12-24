@@ -55,6 +55,19 @@ data class OfflineModelStatus(
     val filePath: String = "",
 )
 
+data class VoiceEngineOption(
+    val id: String,
+    val name: String,
+    val task: String, // "TTS" | "STT"
+    val languages: String,
+    val sizeLabel: String,
+    val isBuiltIn: Boolean = false,
+    val modelSpec: OfflineVoiceModelSpec? = null,
+)
+
+const val ENGINE_ANDROID_TTS = "android_tts"
+const val ENGINE_ANDROID_STT = "android_stt"
+
 val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
     OfflineVoiceModelSpec(
         id = "kokoro-82m-onnx",
@@ -64,7 +77,7 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         sizeLabel = "~88 MB (q8 ONNX)",
         fileName = "kokoro-82m-q8.onnx",
         downloadUrl = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx",
-        notes = "Compact open-weight multilingual TTS model saved directly inside private offline app storage.",
+        notes = "Compact open-weight multilingual TTS weights saved in private app storage. Note: synthesis currently renders via Android offline TTS until an ONNX runtime is bundled.",
     ),
     OfflineVoiceModelSpec(
         id = "whisper-tiny-encoder",
@@ -74,7 +87,7 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         sizeLabel = "~10 MB (encoder q8)",
         fileName = "whisper-tiny-encoder-q8.onnx",
         downloadUrl = "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx",
-        notes = "Lightweight open-weight speech encoder for private offline transcription.",
+        notes = "Lightweight open-weight speech encoder weights saved offline. Note: dictation currently runs via Android offline speech recognition until an ONNX runtime is bundled.",
     ),
     OfflineVoiceModelSpec(
         id = "piper-en-us-lessac",
@@ -84,7 +97,7 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         sizeLabel = "~63 MB (ONNX)",
         fileName = "en_US-lessac-medium.onnx",
         downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
-        notes = "Clean, natural English studio narrator voice pack stored completely offline.",
+        notes = "Open-weight English studio narrator pack stored completely offline inside private app storage.",
     ),
     OfflineVoiceModelSpec(
         id = "piper-es-sharvard",
@@ -94,7 +107,7 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         sizeLabel = "~77 MB (ONNX)",
         fileName = "es_ES-sharvard-medium.onnx",
         downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx",
-        notes = "Natural Spanish narration model weights downloaded locally for offline use.",
+        notes = "Open-weight Spanish narration model weights downloaded locally for offline storage.",
     ),
 )
 
@@ -147,6 +160,72 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val dir = File(modelsDir(), spec.id)
         if (dir.exists()) dir.deleteRecursively() else true
     }.getOrDefault(false)
+
+    fun getSelectedTtsModelId(): String =
+        prefs.getString("selected_tts_model_id", ENGINE_ANDROID_TTS) ?: ENGINE_ANDROID_TTS
+
+    fun setSelectedTtsModelId(modelId: String) {
+        prefs.edit().putString("selected_tts_model_id", modelId).apply()
+    }
+
+    fun getSelectedSttModelId(): String =
+        prefs.getString("selected_stt_model_id", ENGINE_ANDROID_STT) ?: ENGINE_ANDROID_STT
+
+    fun setSelectedSttModelId(modelId: String) {
+        prefs.edit().putString("selected_stt_model_id", modelId).apply()
+    }
+
+    fun ttsModelOptions(): List<VoiceEngineOption> = buildList {
+        add(
+            VoiceEngineOption(
+                id = ENGINE_ANDROID_TTS,
+                name = "Android Built-in TTS",
+                task = "TTS",
+                languages = "System offline voice packs",
+                sizeLabel = "Ready",
+                isBuiltIn = true,
+            ),
+        )
+        OFFLINE_MODEL_LIBRARY.filter { it.task == "TTS" }.forEach { spec ->
+            add(
+                VoiceEngineOption(
+                    id = spec.id,
+                    name = spec.name,
+                    task = "TTS",
+                    languages = spec.languages,
+                    sizeLabel = spec.sizeLabel,
+                    isBuiltIn = false,
+                    modelSpec = spec,
+                ),
+            )
+        }
+    }
+
+    fun sttModelOptions(): List<VoiceEngineOption> = buildList {
+        add(
+            VoiceEngineOption(
+                id = ENGINE_ANDROID_STT,
+                name = "Android Offline Speech",
+                task = "STT",
+                languages = "System offline language packs",
+                sizeLabel = "Ready",
+                isBuiltIn = true,
+            ),
+        )
+        OFFLINE_MODEL_LIBRARY.filter { it.task == "STT" }.forEach { spec ->
+            add(
+                VoiceEngineOption(
+                    id = spec.id,
+                    name = spec.name,
+                    task = "STT",
+                    languages = spec.languages,
+                    sizeLabel = spec.sizeLabel,
+                    isBuiltIn = false,
+                    modelSpec = spec,
+                ),
+            )
+        }
+    }
 
     suspend fun downloadOfflineModel(
         spec: OfflineVoiceModelSpec,
@@ -314,6 +393,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
     suspend fun synthesizeToTimelineWav(
         text: String,
         profile: VoiceCloneProfile,
+        selectedTtsModelId: String = getSelectedTtsModelId(),
     ): TtsSynthResult = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -334,6 +414,17 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 ok = false,
                 error = "On-device TTS engine not ready. Open Offline Models to download voice packs.",
             )
+        }
+
+        val selectedSpec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == selectedTtsModelId && it.task == "TTS" }
+        val selectedInstalled = selectedSpec != null && modelStatus(selectedSpec).installed
+        val engineLabel = when {
+            selectedSpec != null && selectedInstalled ->
+                "Android offline TTS (${profile.languageTag}) · ${selectedSpec.name} weights saved (ONNX runtime not bundled)"
+            selectedSpec != null ->
+                "Android offline TTS (${profile.languageTag}) · ${selectedSpec.name} not downloaded yet"
+            else ->
+                "Android offline TTS (${profile.languageTag})"
         }
 
         val fileName = "vo_${profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14)}_${System.currentTimeMillis() % 100_000}.wav"
@@ -365,7 +456,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 localUri = outFile.toURI().toString(),
                 fileName = fileName,
                 estimatedDurationMs = estMs,
-                engineUsed = "Offline TTS (${profile.languageTag})",
+                engineUsed = engineLabel,
             )
         } else {
             runCatching { outFile.delete() }

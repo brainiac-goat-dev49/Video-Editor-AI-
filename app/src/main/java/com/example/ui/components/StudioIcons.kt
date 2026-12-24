@@ -196,6 +196,12 @@ object StudioIcons {
     val ChevLeft: ImageVector by lazy {
         strokeIcon("chevLeft", listOf("m15 18-6-6 6-6"))
     }
+    val ChevDown: ImageVector by lazy {
+        strokeIcon("chevDown", listOf("m6 9 6 6 6-6"))
+    }
+    val ChevUp: ImageVector by lazy {
+        strokeIcon("chevUp", listOf("m6 15 6-6 6 6"))
+    }
     val Send: ImageVector by lazy {
         strokeIcon("send", listOf("M12 19V5M5 12l7-7 7 7"))
     }
@@ -344,6 +350,105 @@ object StudioIcons {
         strokeIcon(
             "quality",
             listOf("M12 2l2.9 6.3 6.9.8-5.1 4.7 1.4 6.8-6.1-3.4-6.1 3.4 1.4-6.8L2.2 9.1l6.9-.8z"),
+        )
+    }
+    val Bookmark: ImageVector by lazy {
+        strokeIcon("bookmark", listOf("M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v17l-6-4-6 4z"))
+    }
+    val BookmarkFill: ImageVector by lazy {
+        strokeIcon("bookmarkFill", fillPaths = listOf("M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v17l-6-4-6 4z"))
+    }
+    val ExtractAudio: ImageVector by lazy {
+        strokeIcon(
+            "extractAudio",
+            listOf("M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"),
+        )
+    }
+    val RotateCw: ImageVector by lazy {
+        strokeIcon("rotateCw", listOf("M21 12a9 9 0 1 1-2.6-6.4", "M21 4v5h-5"))
+    }
+    val FlipH: ImageVector by lazy {
+        strokeIcon("flipH", listOf("M12 3v18", "M4 8l5 4-5 4z", "M20 8l-5 4 5 4z"))
+    }
+    val FlipV: ImageVector by lazy {
+        strokeIcon("flipV", listOf("M3 12h18", "M8 4l4 5 4-5z", "M8 20l4-5 4 5z"))
+    }
+    val Contrast: ImageVector by lazy {
+        strokeIcon(
+            "contrast",
+            strokePaths = listOf(circlePath(12f, 12f, 9f)),
+            fillPaths = listOf("M12 3a9 9 0 0 1 0 18z"),
+        )
+    }
+    val Droplet: ImageVector by lazy {
+        strokeIcon("droplet", listOf("M12 3s6 6.8 6 11a6 6 0 0 1-12 0c0-4.2 6-11 6-11z"))
+    }
+    val Brilliance: ImageVector by lazy {
+        strokeIcon(
+            "brilliance",
+            listOf(
+                circlePath(12f, 12f, 5f),
+                "M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2",
+            ),
+            fillPaths = listOf("M12 7a5 5 0 0 1 0 10z"),
+        )
+    }
+    val Triangle: ImageVector by lazy {
+        strokeIcon("triangle", listOf("M12 4l9 16H3z"))
+    }
+    val Clarity: ImageVector by lazy {
+        strokeIcon("clarity", listOf("M12 4l9 16H3z", "M12 4v16"))
+    }
+    val Curve: ImageVector by lazy {
+        strokeIcon("curve", listOf(rectPath(4f, 4f, 16f, 16f, 2f), "M6 18c4 0 5-12 12-12"))
+    }
+    val Highlights: ImageVector by lazy {
+        strokeIcon(
+            "highlights",
+            strokePaths = listOf(circlePath(12f, 12f, 8f), "M6 9h12M5 12h14"),
+        )
+    }
+    val Shadows: ImageVector by lazy {
+        strokeIcon(
+            "shadows",
+            strokePaths = listOf(circlePath(12f, 12f, 8f), "M5 12h14M6 15h12M8 18h8"),
+        )
+    }
+    val Whites: ImageVector by lazy {
+        strokeIcon("whites", listOf(rectPath(4f, 5f, 16f, 14f, 2f), "M8 15V9M12 15v-4M16 15v-6"))
+    }
+    val Blacks: ImageVector by lazy {
+        strokeIcon("blacks", listOf(rectPath(4f, 5f, 16f, 14f, 2f), "M8 9v6M12 11v4M16 13v2"))
+    }
+    val Temp: ImageVector by lazy {
+        strokeIcon("temp", listOf("M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z", "M12 10v5"))
+    }
+    val Hue: ImageVector by lazy {
+        strokeIcon("hue", listOf(circlePath(12f, 12f, 9f), "M3 12h18", "M12 3a9 9 0 0 0 0 18", "M12 3a9 9 0 0 1 0 18"))
+    }
+    val Fade: ImageVector by lazy {
+        strokeIcon(
+            "fade",
+            strokePaths = listOf(circlePath(12f, 12f, 8f), "M4 12h16M5.5 16h13"),
+            fillPaths = listOf("M4 12a8 8 0 0 1 16 0z"),
+        )
+    }
+    val Vignette: ImageVector by lazy {
+        strokeIcon("vignette", listOf(rectPath(3f, 4f, 18f, 16f, 3f), circlePath(12f, 12f, 5f)))
+    }
+    val Grain: ImageVector by lazy {
+        strokeIcon(
+            "grain",
+            strokePaths = listOf(circlePath(12f, 12f, 9f)),
+            fillPaths = listOf(
+                circlePath(9f, 9f, 1.1f),
+                circlePath(15f, 9f, 1.1f),
+                circlePath(12f, 12f, 1.1f),
+                circlePath(9f, 15f, 1.1f),
+                circlePath(15f, 15f, 1.1f),
+                circlePath(12f, 7f, 0.9f),
+                circlePath(12f, 17f, 0.9f),
+            ),
         )
     }
 }

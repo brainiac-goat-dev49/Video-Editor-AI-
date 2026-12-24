@@ -8,6 +8,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,11 +33,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,6 +61,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -198,6 +204,8 @@ fun TimelineCanvas(
     onRenameLane: (TimelineLaneSpec) -> Unit,
     onOpenLaneSettings: (TimelineLaneSpec) -> Unit,
     onTriggerAddForLane: (String) -> Unit,
+    onLaneSelectedSyncTool: (String) -> Unit,
+    onRequestDeleteLane: (TimelineLaneSpec) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
@@ -219,6 +227,23 @@ fun TimelineCanvas(
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var lastUserScrollEndMs by remember { mutableLongStateOf(0L) }
     var snapLineMs by remember { mutableStateOf<Long?>(null) }
+
+    // Cross-lane drag & drop state (matching index.html:7914-7992)
+    val laneTopYPx = remember { mutableStateMapOf<String, Float>() }
+    val laneHeightPx = remember { mutableStateMapOf<String, Float>() }
+    var draggingClipId by remember { mutableStateOf<String?>(null) }
+    var dragSourceLaneId by remember { mutableStateOf<String?>(null) }
+    var hoveredDropLaneId by remember { mutableStateOf<String?>(null) }
+
+    fun resolveDropLaneAtRootY(rootY: Float): String? {
+        for ((lid, top) in laneTopYPx) {
+            val h = laneHeightPx[lid] ?: continue
+            if (rootY >= top && rootY <= top + h) {
+                return lid
+            }
+        }
+        return null
+    }
 
     // Ruler scrub drag state
     var rulerDragStartX by remember { mutableFloatStateOf(0f) }
@@ -289,7 +314,7 @@ fun TimelineCanvas(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(248.dp)
+            .height(268.dp)
             .clipToBounds()
             .background(panelBg),
     ) {
@@ -300,14 +325,10 @@ fun TimelineCanvas(
         // Sticky rail starts at 45dp on scroll=0 and locks cleanly at 0dp once scrolled >= 45dp
         val railScreenX = (STAGE_PAD_L - scrollXDp).coerceAtLeast(0.dp)
         val rulerLeftPad = railScreenX + RAIL_WIDTH
-        val rulerViewportW = (viewportW - rulerLeftPad).coerceAtLeast(100.dp)
         val timelineContentW = ((totalMs / 1000f) * pxPerSecDp).dp
         // Trailing room ends EXACTLY at totalMs (max scroll parks playhead pin at totalMs with 100% end clipping)
         val trailingPad = (viewportW - pinX).coerceAtLeast(0.dp)
-        val contentOffsetFromRail = (railScreenX - STAGE_PAD_L)
         val maxScrollDp = timelineContentW
-        val totalTrackSpanW = (TIMELINE_PAD_L + timelineContentW + trailingPad + STAGE_PAD_L)
-            .coerceAtLeast(viewportW)
 
         Column(modifier = Modifier.fillMaxSize().clipToBounds()) {
             // === TOP PINNED HEADER: [Sticky Rail Left Cap] + [Clipped Time Ruler] ===
@@ -488,6 +509,10 @@ fun TimelineCanvas(
                                     animationSpec = tween(durationMillis = 180),
                                     label = "laneHeight_${lane.id}",
                                 )
+                                val isDropTarget = hoveredDropLaneId == lane.id &&
+                                    draggingClipId != null &&
+                                    dragSourceLaneId != lane.id &&
+                                    (lane.isVideo || lane.isOverlay)
                                 val clipsInLane = project.clips.filter { it.trackId == lane.id }
                                 val maxEndMs = clipsInLane.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L
 
@@ -495,11 +520,25 @@ fun TimelineCanvas(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(laneH)
+                                        .onGloballyPositioned { coords ->
+                                            if (lane.isVideo || lane.isOverlay) {
+                                                laneTopYPx[lane.id] = coords.positionInRoot().y
+                                                laneHeightPx[lane.id] = coords.size.height.toFloat()
+                                            }
+                                        }
                                         .background(
                                             when {
+                                                isDropTarget -> Color(0x2922D3EE)
                                                 isAct && palette.isLight -> Color(0x166366F1)
                                                 isAct -> Color(0xFF6366F1).copy(alpha = 0.09f)
                                                 else -> Color.White.copy(alpha = if (palette.isLight) 0.0f else 0.015f)
+                                            },
+                                        )
+                                        .then(
+                                            if (isDropTarget) {
+                                                Modifier.border(1.5.dp, Color(0xD922D3EE))
+                                            } else {
+                                                Modifier
                                             },
                                         )
                                         .clickable(
@@ -508,6 +547,7 @@ fun TimelineCanvas(
                                         ) {
                                             onSetQuickBarLane(null)
                                             viewModel.selectLaneById(lane.id)
+                                            onLaneSelectedSyncTool(lane.id)
                                         },
                                 ) {
                                     if (isLocked) {
@@ -526,7 +566,7 @@ fun TimelineCanvas(
                                         }
                                     }
 
-                                    if (isAct) {
+                                    if (isAct && !isDropTarget) {
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
@@ -535,18 +575,22 @@ fun TimelineCanvas(
                                                 .background(Color(0x38818CF8)),
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .fillMaxWidth()
-                                            .height(1.dp)
-                                            .background(if (isAct) Color(0x38818CF8) else palette.line.copy(alpha = 0.35f)),
-                                    )
+                                    if (!isDropTarget) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(if (isAct) Color(0x38818CF8) else palette.line.copy(alpha = 0.35f)),
+                                        )
+                                    }
 
                                     // Layer Cards (.edBlock) positioned relative to pinX (STAGE_PAD_L + RAIL_WIDTH + TIMELINE_PAD_L)
                                     clipsInLane.forEach { clip ->
                                         val isSel = clip.id == selectedClipId
+                                        val isBeingDragged = draggingClipId == clip.id
                                         val clipAlpha = when {
+                                            isBeingDragged -> 0.88f
                                             isMutedOff -> 0.36f
                                             isLocked -> 0.75f
                                             hasSel && !isSel -> 0.68f
@@ -566,16 +610,49 @@ fun TimelineCanvas(
                                             onSelect = {
                                                 onSetQuickBarLane(null)
                                                 viewModel.selectClip(clip.id)
+                                                onLaneSelectedSyncTool(clip.trackId)
+                                            },
+                                            onLockedTap = {
+                                                viewModel.showToast("Layer is locked")
                                             },
                                             onStartDrag = {
                                                 onSetQuickBarLane(null)
                                                 viewModel.commitUndoSnapshot()
+                                                draggingClipId = clip.id
+                                                dragSourceLaneId = clip.trackId
+                                                hoveredDropLaneId = null
                                             },
-                                            onDragMove = { newStart, newDur, hit ->
+                                            onDragMove = { newStart, newDur, hit, dragRootY ->
+                                                snapLineMs = hit
+                                                viewModel.updateClipTiming(clip.id, newStart, newDur, pushUndo = false)
+                                                val isVisual = clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.OVERLAY
+                                                if (isVisual && dragRootY != null) {
+                                                    val target = resolveDropLaneAtRootY(dragRootY)
+                                                    hoveredDropLaneId = if (target != null && target != clip.trackId) target else null
+                                                } else {
+                                                    hoveredDropLaneId = null
+                                                }
+                                            },
+                                            onEndDrag = {
+                                                val dropTarget = hoveredDropLaneId
+                                                val movedId = draggingClipId
+                                                snapLineMs = null
+                                                draggingClipId = null
+                                                dragSourceLaneId = null
+                                                hoveredDropLaneId = null
+                                                if (movedId != null && dropTarget != null && dropTarget != clip.trackId) {
+                                                    viewModel.moveClipToLane(movedId, dropTarget, desiredStartMs = null, pushUndo = false)
+                                                } else if (movedId != null) {
+                                                    viewModel.settleClipOverlapOnLane(movedId)
+                                                }
+                                            },
+                                            onTrimMove = { newStart, newDur, hit ->
                                                 snapLineMs = hit
                                                 viewModel.updateClipTiming(clip.id, newStart, newDur, pushUndo = false)
                                             },
-                                            onEndDrag = { snapLineMs = null },
+                                            onTrimEnd = {
+                                                snapLineMs = null
+                                            },
                                         )
                                     }
 
@@ -586,6 +663,7 @@ fun TimelineCanvas(
                                             modifier = Modifier
                                                 .align(Alignment.CenterStart)
                                                 .offset(x = plusX)
+                                                .minimumInteractiveComponentSize()
                                                 .size(26.dp)
                                                 .shadow(4.dp, RoundedCornerShape(7.dp))
                                                 .clip(RoundedCornerShape(7.dp))
@@ -604,12 +682,24 @@ fun TimelineCanvas(
                                 }
                             }
 
-                            // Exact .edLaneAddRow at the bottom of all lanes
+                            // Exact .edLaneAddRow at the bottom of all lanes (also a valid drag-drop target: NEW_VID!)
+                            val isNewVidDrop = hoveredDropLaneId == "NEW_VID" && draggingClipId != null
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(ADD_ROW_HEIGHT)
-                                    .background(Color(0xFF6366F1).copy(alpha = 0.04f))
+                                    .onGloballyPositioned { coords ->
+                                        laneTopYPx["NEW_VID"] = coords.positionInRoot().y
+                                        laneHeightPx["NEW_VID"] = coords.size.height.toFloat()
+                                    }
+                                    .background(if (isNewVidDrop) Color(0x2E22D3EE) else Color(0xFF6366F1).copy(alpha = 0.04f))
+                                    .then(
+                                        if (isNewVidDrop) {
+                                            Modifier.border(1.5.dp, Color(0xCC22D3EE))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .clickable {
                                         onSetQuickBarLane(null)
                                         viewModel.addVideoTrack()
@@ -619,7 +709,7 @@ fun TimelineCanvas(
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                                     drawLine(
-                                        color = Color(0x4094A3B8),
+                                        color = if (isNewVidDrop) Color(0xCC22D3EE) else Color(0x4094A3B8),
                                         start = Offset(0f, size.height - 1f),
                                         end = Offset(size.width, size.height - 1f),
                                         strokeWidth = 1.dp.toPx(),
@@ -627,10 +717,10 @@ fun TimelineCanvas(
                                     )
                                 }
                                 Text(
-                                    text = "+ Add video layer",
+                                    text = if (isNewVidDrop) "Drop to create new video layer" else "+ Add video layer (or drag a video clip here)",
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = palette.mut,
+                                    color = if (isNewVidDrop) Color(0xFF67E8F9) else palette.mut,
                                     modifier = Modifier.padding(start = pinX),
                                 )
                             }
@@ -714,6 +804,7 @@ fun TimelineCanvas(
                                 )
                                 .clickable {
                                     viewModel.selectLaneById(lane.id)
+                                    onLaneSelectedSyncTool(lane.id)
                                     onSetQuickBarLane(if (quickBarLaneId == lane.id) null else lane.id)
                                 },
                         ) {
@@ -847,13 +938,12 @@ fun TimelineCanvas(
                                     .background(palette.line.copy(alpha = 0.25f)),
                             )
 
-                            // Floating .edLaneQuickBar Popup anchored beside tapped lane cell
+                            // Floating .edLaneQuickBar Popup anchored vertically centered beside tapped lane cell
                             if (quickBarLaneId == lane.id) {
                                 val popupOffsetX = with(density) { (RAIL_WIDTH + 8.dp).roundToPx() }
-                                val popupOffsetY = with(density) { 4.dp.roundToPx() }
                                 Popup(
-                                    alignment = Alignment.TopStart,
-                                    offset = IntOffset(popupOffsetX, popupOffsetY),
+                                    alignment = Alignment.CenterStart,
+                                    offset = IntOffset(popupOffsetX, 0),
                                     onDismissRequest = { onSetQuickBarLane(null) },
                                     properties = PopupProperties(focusable = true),
                                 ) {
@@ -870,7 +960,7 @@ fun TimelineCanvas(
                                             onSetQuickBarLane(null)
                                         },
                                         onDuplicate = { viewModel.duplicateLane(lane.id); onSetQuickBarLane(null) },
-                                        onDelete = { viewModel.clearOrDeleteLane(lane.id); onSetQuickBarLane(null) },
+                                        onDelete = { onSetQuickBarLane(null); onRequestDeleteLane(lane) },
                                     )
                                 }
                             }
@@ -1051,6 +1141,7 @@ private fun QuickBarBtn(
     val border = if (active) Color(0x73F59E0B) else Color.Transparent
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(32.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
@@ -1073,9 +1164,12 @@ private fun TimelineClipCard(
     alpha: Float,
     allSnapTargets: List<Long>,
     onSelect: () -> Unit,
+    onLockedTap: () -> Unit,
     onStartDrag: () -> Unit,
-    onDragMove: (newStartMs: Long, newDurMs: Long, snapHitMs: Long?) -> Unit,
+    onDragMove: (newStartMs: Long, newDurMs: Long, snapHitMs: Long?, dragRootY: Float?) -> Unit,
     onEndDrag: () -> Unit,
+    onTrimMove: (newStartMs: Long, newDurMs: Long, snapHitMs: Long?) -> Unit,
+    onTrimEnd: () -> Unit,
 ) {
     val startDp = pinX + ((clip.startTimeMs / 1000f) * pxPerSecDp).dp
     val widthDp = ((clip.durationMs / 1000f) * pxPerSecDp).coerceAtLeast(24f).dp
@@ -1084,8 +1178,11 @@ private fun TimelineClipCard(
     val currentClip by rememberUpdatedState(clip)
     val currentSnapTargets by rememberUpdatedState(allSnapTargets)
     var dragAccumPx by remember { mutableFloatStateOf(0f) }
+    var dragAccumYPx by remember { mutableFloatStateOf(0f) }
     var origStartMs by remember { mutableLongStateOf(0L) }
     var origDurMs by remember { mutableLongStateOf(0L) }
+    var cardRootTopY by remember { mutableFloatStateOf(0f) }
+    var cardHeightPx by remember { mutableFloatStateOf(0f) }
 
     val tagText = remember(clip.fx, clip.speed, clip.trackType) {
         when {
@@ -1096,12 +1193,36 @@ private fun TimelineClipCard(
         }
     }
 
+    fun dispatchMove(deltaX: Float, deltaY: Float, pointerLocalY: Float) {
+        dragAccumPx += deltaX
+        dragAccumYPx += deltaY
+        val dtMs = ((dragAccumPx / pxPerSecPx.coerceAtLeast(1f)) * 1000f).roundToLong()
+        val rawS = (origStartMs + dtMs).coerceAtLeast(0L)
+        val (sL, hL) = snapTimeMs(rawS, currentSnapTargets, tolMs)
+        val (sR, hR) = snapTimeMs(rawS + origDurMs, currentSnapTargets, tolMs)
+        val (finalS, hit) = when {
+            hL != null && (hR == null || abs(hL - rawS) <= abs(hR - (rawS + origDurMs))) -> sL to hL
+            hR != null -> (sR - origDurMs).coerceAtLeast(0L) to hR
+            else -> rawS to null
+        }
+        val rootY = if (abs(dragAccumYPx) > 14f) {
+            cardRootTopY + pointerLocalY
+        } else {
+            null
+        }
+        onDragMove(finalS, origDurMs, hit, rootY)
+    }
+
     Box(
         modifier = Modifier
             .offset(x = startDp)
             .width(widthDp)
             .fillMaxHeight()
             .padding(vertical = 4.dp)
+            .onGloballyPositioned { coords ->
+                cardRootTopY = coords.positionInRoot().y
+                cardHeightPx = coords.size.height.toFloat()
+            }
             .alpha(alpha),
     ) {
         // Inner clip body (.edBlock)
@@ -1119,35 +1240,58 @@ private fun TimelineClipCard(
                     },
                     shape = RoundedCornerShape(6.dp),
                 )
-                .clickable(onClick = onSelect)
-                .pointerInput(clip.id, isLocked, pxPerSecPx) {
-                    if (isLocked) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            onSelect()
-                            onStartDrag()
-                            dragAccumPx = 0f
-                            origStartMs = currentClip.startTimeMs
-                            origDurMs = currentClip.durationMs
-                        },
-                        onDragEnd = { onEndDrag() },
-                        onDragCancel = { onEndDrag() },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            dragAccumPx += dragAmount
-                            val dtMs = ((dragAccumPx / pxPerSecPx.coerceAtLeast(1f)) * 1000f).roundToLong()
-                            val rawS = (origStartMs + dtMs).coerceAtLeast(0L)
-                            val (sL, hL) = snapTimeMs(rawS, currentSnapTargets, tolMs)
-                            val (sR, hR) = snapTimeMs(rawS + origDurMs, currentSnapTargets, tolMs)
-                            val (finalS, hit) = when {
-                                hL != null && (hR == null || abs(hL - rawS) <= abs(hR - (rawS + origDurMs))) -> sL to hL
-                                hR != null -> (sR - origDurMs).coerceAtLeast(0L) to hR
-                                else -> rawS to null
-                            }
-                            onDragMove(finalS, origDurMs, hit)
-                        },
-                    )
-                },
+                .clickable {
+                    onSelect()
+                    if (isLocked) onLockedTap()
+                }
+                .then(
+                    if (isSelected && !isLocked) {
+                        // Selected clip: immediate 2D move + cross-lane drop
+                        Modifier.pointerInput(clip.id, pxPerSecPx) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    onSelect()
+                                    onStartDrag()
+                                    dragAccumPx = 0f
+                                    dragAccumYPx = 0f
+                                    origStartMs = currentClip.startTimeMs
+                                    origDurMs = currentClip.durationMs
+                                },
+                                onDragEnd = { onEndDrag() },
+                                onDragCancel = { onEndDrag() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dispatchMove(dragAmount.x, dragAmount.y, change.position.y)
+                                },
+                            )
+                        }
+                    } else {
+                        // Unselected clip: long-press to pick up & drag across lanes (keeps normal horizontal scroll smooth!)
+                        Modifier.pointerInput(clip.id, isLocked, pxPerSecPx) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    onSelect()
+                                    if (isLocked) {
+                                        onLockedTap()
+                                        return@detectDragGesturesAfterLongPress
+                                    }
+                                    onStartDrag()
+                                    dragAccumPx = 0f
+                                    dragAccumYPx = 0f
+                                    origStartMs = currentClip.startTimeMs
+                                    origDurMs = currentClip.durationMs
+                                },
+                                onDragEnd = { if (!isLocked) onEndDrag() },
+                                onDragCancel = { if (!isLocked) onEndDrag() },
+                                onDrag = { change, dragAmount ->
+                                    if (isLocked) return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    dispatchMove(dragAmount.x, dragAmount.y, change.position.y)
+                                },
+                            )
+                        }
+                    },
+                ),
         ) {
             // Tiled filmstrip thumbnails for video/image/overlay (.edFilm)
             val thumbModel = clip.displayThumbUri()
@@ -1256,7 +1400,7 @@ private fun TimelineClipCard(
         if (isSelected) {
             ClipTrimHandle(
                 isLeft = true,
-                modifier = Modifier.align(Alignment.CenterStart).offset(x = (-6).dp),
+                modifier = Modifier.align(Alignment.CenterStart).offset(x = (-11).dp),
                 onStart = {
                     if (!isLocked) {
                         onStartDrag()
@@ -1273,14 +1417,14 @@ private fun TimelineClipCard(
                         val rawL = (origStartMs + dtMs).coerceIn(0L, origEnd - 200L)
                         val (snapped, hit) = snapTimeMs(rawL, currentSnapTargets, tolMs)
                         val finalS = snapped.coerceIn(0L, origEnd - 200L)
-                        onDragMove(finalS, origEnd - finalS, hit)
+                        onTrimMove(finalS, origEnd - finalS, hit)
                     }
                 },
-                onEnd = onEndDrag,
+                onEnd = onTrimEnd,
             )
             ClipTrimHandle(
                 isLeft = false,
-                modifier = Modifier.align(Alignment.CenterEnd).offset(x = 6.dp),
+                modifier = Modifier.align(Alignment.CenterEnd).offset(x = 11.dp),
                 onStart = {
                     if (!isLocked) {
                         onStartDrag()
@@ -1296,10 +1440,10 @@ private fun TimelineClipCard(
                         val rawE = (origStartMs + origDurMs + dtMs).coerceAtLeast(origStartMs + 200L)
                         val (snapped, hit) = snapTimeMs(rawE, currentSnapTargets, tolMs)
                         val finalDur = (snapped - origStartMs).coerceAtLeast(200L)
-                        onDragMove(origStartMs, finalDur, hit)
+                        onTrimMove(origStartMs, finalDur, hit)
                     }
                 },
-                onEnd = onEndDrag,
+                onEnd = onTrimEnd,
             )
         }
     }
@@ -1313,14 +1457,11 @@ private fun ClipTrimHandle(
     onDrag: (Float) -> Unit,
     onEnd: () -> Unit,
 ) {
+    // 22.dp touch target centered cleanly over the crisp 12.dp white handle pill (.edHdl)
     Box(
         modifier = modifier
-            .width(12.dp)
+            .width(22.dp)
             .fillMaxHeight()
-            .padding(vertical = 0.dp)
-            .shadow(4.dp, RoundedCornerShape(4.dp))
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color.White)
             .pointerInput(isLeft) {
                 detectHorizontalDragGestures(
                     onDragStart = { onStart() },
@@ -1336,10 +1477,20 @@ private fun ClipTrimHandle(
     ) {
         Box(
             modifier = Modifier
-                .width(2.dp)
-                .height(12.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(0xFF0F172A)),
-        )
+                .width(12.dp)
+                .fillMaxHeight()
+                .shadow(4.dp, RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xFF0F172A)),
+            )
+        }
     }
 }

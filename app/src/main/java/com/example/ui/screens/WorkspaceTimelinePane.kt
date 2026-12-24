@@ -1,30 +1,19 @@
 package com.example.ui.screens
 
-import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
-import android.media.PlaybackParams
 import android.net.Uri
-import android.os.Build
-import android.view.Surface as AndroidSurface
-import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,9 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -53,36 +40,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
-import com.example.data.displayThumbUri
 import com.example.data.isAudioMedia
-import com.example.data.isVideoMedia
+import com.example.ui.components.ConfirmActionModal
 import com.example.ui.components.RenameProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.UrlImportModal
@@ -91,7 +63,6 @@ import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.sin
 
 @Composable
 fun WorkspaceTimelinePane(
@@ -119,6 +90,7 @@ fun WorkspaceTimelinePane(
     var activeSubId by remember { mutableStateOf<String?>(null) }
     var quickBarLaneId by remember { mutableStateOf<String?>(null) }
     var renameLaneTarget by remember { mutableStateOf<TimelineLaneSpec?>(null) }
+    var confirmDeleteLaneTarget by remember { mutableStateOf<TimelineLaneSpec?>(null) }
     var showAspectMenu by remember { mutableStateOf(false) }
     var showUrlModal by remember { mutableStateOf(false) }
     var replaceMode by remember { mutableStateOf(false) }
@@ -173,6 +145,19 @@ fun WorkspaceTimelinePane(
         if (needsSel) viewModel.ensureSelectedClip()
     }
 
+    val syncToolForLane: (String) -> Unit = { lid ->
+        val mapped = when (lid) {
+            "OV" -> "overlay"
+            "A1" -> "audio"
+            "T1" -> "text"
+            "FX" -> "effects"
+            "ADJ" -> "filters"
+            else -> "edit"
+        }
+        activeToolId = mapped
+        quickBarLaneId = null
+    }
+
     val selectedClip = remember(project.clips, selectedClipId) {
         project.clips.firstOrNull { it.id == selectedClipId }
     }
@@ -208,28 +193,7 @@ fun WorkspaceTimelinePane(
     val headerBg = if (palette.isLight) Color.White else Color(0xFF0C1226)
     val barBg = if (palette.isLight) Color.White else Color(0xFF070A11)
 
-    // Active clips on stage (respecting lane hidden & clip visible)
-    val activeVideoClip = remember(project.clips, project.laneMeta, playheadMs) {
-        project.clips.lastOrNull {
-            it.visible && project.laneMeta[it.trackId]?.hidden != true &&
-                (it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY) &&
-                playheadMs >= it.startTimeMs && playheadMs <= it.startTimeMs + it.durationMs
-        }
-    }
-    val activeFxClip = remember(project.clips, project.laneMeta, playheadMs) {
-        project.clips.lastOrNull {
-            it.visible && project.laneMeta[it.trackId]?.hidden != true &&
-                (it.trackType == TrackType.EFFECT || it.trackType == TrackType.FILTER) &&
-                it.fx != "none" && playheadMs >= it.startTimeMs && playheadMs <= it.startTimeMs + it.durationMs
-        }
-    }
-    val activeTextClip = remember(project.clips, project.laneMeta, playheadMs) {
-        project.clips.lastOrNull {
-            it.visible && project.laneMeta[it.trackId]?.hidden != true &&
-                it.trackType == TrackType.TEXT &&
-                playheadMs >= it.startTimeMs && playheadMs <= it.startTimeMs + it.durationMs
-        }
-    }
+    // Active audio clip synced with timeline playhead, volume & mute
     val activeAudioClip = remember(project.clips, project.laneMeta, playheadMs) {
         project.clips.lastOrNull {
             it.visible && project.laneMeta[it.trackId]?.muted != true &&
@@ -383,480 +347,38 @@ fun WorkspaceTimelinePane(
         }
         HorizontalDivider(thickness = 1.dp, color = palette.line)
 
-        // #edStageWrap (100% full-bleed borderless preview stage matching index.html)
-        BoxWithConstraints(
+        // #edStageWrap (100% full-bleed borderless multi-layer preview stage matching index.html)
+        WorkspacePreviewStage(
+            project = project,
+            aspectFloat = aspectFloat,
+            playheadMs = playheadMs,
+            isPlaying = isPlaying,
+            selectedClipId = selectedClipId,
+            activeSubId = activeSubId,
+            activeAudioClip = activeAudioClip,
+            safeArea = safeArea,
+            holdOriginal = holdOriginal,
+            onHoldOriginalChange = { holdOriginal = it },
+            onToggleSafeArea = { viewModel.toggleSafeArea() },
+            onSelectClip = { viewModel.selectClip(it) },
+            onDragStartUndo = { viewModel.commitUndoSnapshot() },
+            onMoveClip = { clipId, nx, ny ->
+                viewModel.updateClipById(clipId) { it.copy(x = nx, y = ny) }
+            },
+            onCropClip = { clipId, l, t, r, b ->
+                viewModel.updateClipById(clipId) {
+                    it.copy(cropL = l, cropT = t, cropR = r, cropB = b, cropAspect = "custom")
+                }
+            },
+            onEmptyAddClick = {
+                replaceMode = false
+                viewModel.setUploadTargetTrack("V1")
+                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .background(Color.Black),
-        ) {
-            val boxW = maxWidth
-            val boxH = maxHeight
-            val stagePair = if (boxH > 0.dp && (boxW / boxH) > aspectFloat) {
-                (boxH * aspectFloat) to boxH
-            } else {
-                boxW to (boxW / aspectFloat)
-            }
-            val stageW = stagePair.first
-            val stageH = stagePair.second
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(width = stageW, height = stageH)
-                    .clipToBounds()
-                    .background(Brush.linearGradient(listOf(Color(0xFF141B38), Color(0xFF1E1038))))
-                    .pointerInput(activeVideoClip?.id) {
-                        if (activeVideoClip != null) {
-                            detectTapGestures(
-                                onPress = {
-                                    holdOriginal = true
-                                    tryAwaitRelease()
-                                    holdOriginal = false
-                                },
-                            )
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (activeVideoClip != null) {
-                    val elapsedSec = ((playheadMs - activeVideoClip.startTimeMs) / 1000f).coerceAtLeast(0f)
-                    val remSec = ((activeVideoClip.startTimeMs + activeVideoClip.durationMs - playheadMs) / 1000f).coerceAtLeast(0f)
-                    val fxKey = if (holdOriginal) "none" else (if (activeVideoClip.fx != "none") activeVideoClip.fx else activeFxClip?.fx ?: "none").lowercase()
-                    val fxSpeed = activeVideoClip.fxSpeed.coerceIn(0.25f, 4f)
-                    val fxStrength = (activeVideoClip.fxRange / 100f).coerceIn(0f, 1f)
-                    val phase = elapsedSec * fxSpeed * 6.283f
-
-                    val fadeInAlpha = if (activeVideoClip.fadeIn > 0.05f) (elapsedSec / activeVideoClip.fadeIn).coerceIn(0f, 1f) else 1f
-                    val fadeOutAlpha = if (activeVideoClip.fadeOut > 0.05f) (remSec / activeVideoClip.fadeOut).coerceIn(0f, 1f) else 1f
-                    val clipAnim = if (holdOriginal) "none" else activeVideoClip.animation.lowercase()
-
-                    // Entry animation math
-                    val animProg = (elapsedSec / 0.55f).coerceIn(0f, 1f)
-                    val animScale = when (clipAnim) {
-                        "zoom_in", "zoomin" -> 0.85f + 0.15f * animProg
-                        "pop" -> if (animProg < 0.7f) 0.78f + 0.3f * (animProg / 0.7f) else 1.08f - 0.08f * ((animProg - 0.7f) / 0.3f)
-                        else -> 1f
-                    }
-                    val animTransY = when (clipAnim) {
-                        "slide_up" -> (1f - animProg) * 52f
-                        "bounce" -> -abs(sin(elapsedSec * 7f)) * (1f - animProg) * 28f
-                        else -> 0f
-                    }
-                    val animTransX = when (clipAnim) {
-                        "slideleft" -> (1f - animProg) * 60f
-                        "shake" -> sin(elapsedSec * 36f) * (1f - animProg) * 14f
-                        else -> 0f
-                    }
-                    val animAlpha = when (clipAnim) {
-                        "fade_in", "fade" -> animProg
-                        else -> 1f
-                    }
-
-                    // Dynamic FX motion
-                    val fxZoom = when (fxKey) {
-                        "minizoom" -> 1f + 0.06f * fxStrength * (0.5f + 0.5f * sin(phase))
-                        "beatzoom" -> 1f + 0.12f * fxStrength * abs(sin(phase * 1.6f))
-                        "slamzoom" -> 1f + 0.18f * fxStrength * (1f - (elapsedSec * fxSpeed % 1f))
-                        "tunnelzoom", "slowzooms" -> 1f + 0.16f * fxStrength * ((elapsedSec * 0.25f * fxSpeed) % 1f)
-                        "zoomlens" -> 1f + 0.1f * fxStrength * abs(sin(phase * 0.8f))
-                        else -> 1f
-                    }
-                    val fxShakeX = when (fxKey) {
-                        "shake", "camerashake", "flashshake", "kinetic" -> sin(phase * 5.2f) * 8f * fxStrength
-                        "glitch", "chromatic" -> if (sin(phase * 7.5f) > 0.78f) 6f * fxStrength else 0f
-                        else -> 0f
-                    }
-                    val fxShakeY = when (fxKey) {
-                        "camerashake", "flashshake" -> sin(phase * 4.3f) * 5f * fxStrength
-                        else -> 0f
-                    }
-                    val fxRot = when (fxKey) {
-                        "wobblyflash" -> sin(phase * 2.5f) * 2.5f * fxStrength
-                        else -> 0f
-                    }
-                    val fxBlurDp = when (fxKey) {
-                        "blur" -> (6f * fxStrength).dp
-                        "camfocus" -> (2.5f * fxStrength * abs(sin(phase * 0.4f))).dp
-                        else -> 0.dp
-                    }
-
-                    val effAlpha = if (holdOriginal) 1f else (activeVideoClip.opacity * fadeInAlpha * fadeOutAlpha * animAlpha).coerceIn(0f, 1f)
-                    val colorFilter = if (holdOriginal) null else ColorFilter.colorMatrix(buildClipColorMatrix(activeVideoClip, fxKey))
-                    val maskShape: Shape = if (holdOriginal) RoundedCornerShape(0.dp) else buildMaskShape(activeVideoClip.maskShape)
-
-                    // Real crop rect applied via GenericShape when any crop edge > 0
-                    val cropActive = !holdOriginal && activeSubId != "crop" &&
-                        (activeVideoClip.cropL > 0.5f || activeVideoClip.cropT > 0.5f || activeVideoClip.cropR > 0.5f || activeVideoClip.cropB > 0.5f)
-                    val cropShape: Shape = if (cropActive) {
-                        GenericShape { sz, _ ->
-                            val l = sz.width * (activeVideoClip.cropL.coerceIn(0f, 45f) / 100f)
-                            val t = sz.height * (activeVideoClip.cropT.coerceIn(0f, 45f) / 100f)
-                            val r = sz.width * (1f - activeVideoClip.cropR.coerceIn(0f, 45f) / 100f)
-                            val b = sz.height * (1f - activeVideoClip.cropB.coerceIn(0f, 45f) / 100f)
-                            addRect(Rect(l, t, r.coerceAtLeast(l + 4f), b.coerceAtLeast(t + 4f)))
-                        }
-                    } else {
-                        RoundedCornerShape(0.dp)
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(cropShape)
-                            .clip(maskShape)
-                            .graphicsLayer {
-                                val sx = if (holdOriginal) 1f else (activeVideoClip.scale / 100f) * animScale * fxZoom * (if (activeVideoClip.flipH) -1f else 1f)
-                                val sy = if (holdOriginal) 1f else (activeVideoClip.scale / 100f) * animScale * fxZoom * (if (activeVideoClip.flipV) -1f else 1f)
-                                scaleX = sx
-                                scaleY = sy
-                                rotationZ = if (holdOriginal) 0f else activeVideoClip.rotation + fxRot
-                                translationX = if (holdOriginal) 0f else (activeVideoClip.x - 50f) * 2.5f + animTransX + fxShakeX
-                                translationY = if (holdOriginal) 0f else (activeVideoClip.y - 50f) * 2.0f + animTransY + fxShakeY
-                                alpha = effAlpha
-                            }
-                            .then(if (fxBlurDp > 0.dp) Modifier.blur(fxBlurDp) else Modifier),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val clipMediaUri = activeVideoClip.mediaUri
-                        val isVideo = activeVideoClip.isVideoMedia() && !clipMediaUri.isNullOrBlank()
-                        val posterUri = activeVideoClip.displayThumbUri()
-                        if (isVideo && clipMediaUri != null) {
-                            val relMs = (playheadMs - activeVideoClip.startTimeMs).coerceAtLeast(0L)
-                            val videoVol = if (project.laneMeta[activeVideoClip.trackId]?.muted == true) 0f else activeVideoClip.volume.coerceIn(0f, 1f)
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                if (posterUri != null) {
-                                    AsyncImage(
-                                        model = posterUri,
-                                        contentDescription = activeVideoClip.name,
-                                        contentScale = ContentScale.Crop,
-                                        colorFilter = colorFilter,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                                TimelineVideoSurface(
-                                    uriString = clipMediaUri,
-                                    positionMs = relMs,
-                                    isPlaying = isPlaying && !activeVideoClip.frozen,
-                                    speed = activeVideoClip.speed,
-                                    volume = videoVol,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        } else if (posterUri != null) {
-                            AsyncImage(
-                                model = posterUri,
-                                contentDescription = activeVideoClip.name,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            val c1 = parseCssColor(activeVideoClip.colorHex, Color(0xFF4F46E5))
-                            val c2 = parseCssColor(activeVideoClip.gradientEndHex ?: activeVideoClip.colorHex, Color(0xFF1E1038))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Brush.linearGradient(listOf(c1, c2))),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = activeVideoClip.name,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                )
-                            }
-                        }
-                    }
-
-                    // Visual post-process overlays (Vignette, Grain, Light Leak, Old TV, Flash, Chromatic)
-                    if (!holdOriginal) {
-                        val vigAmount = ((activeVideoClip.vignette / 100f).coerceIn(0f, 1f)) +
-                            if (activeVideoClip.maskShape == "vignette" || fxKey == "noir") 0.45f else 0f
-                        if (vigAmount > 0.04f) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.radialGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                Color.Black.copy(alpha = (vigAmount * 0.78f).coerceIn(0f, 0.85f)),
-                                            ),
-                                        ),
-                                    ),
-                            )
-                        }
-                        if (fxKey == "leak") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                Color(0x66FB923C).copy(alpha = 0.4f * fxStrength),
-                                                Color.Transparent,
-                                                Color(0x55F43F5E).copy(alpha = 0.3f * fxStrength),
-                                            ),
-                                        ),
-                                    ),
-                            )
-                        }
-                        if (fxKey == "disco") {
-                            val dCol = if (sin(phase * 1.4f) > 0f) Color(0x44A855F7) else Color(0x4422D3EE)
-                            Box(modifier = Modifier.fillMaxSize().background(dCol.copy(alpha = 0.28f * fxStrength)))
-                        }
-                        if (fxKey == "partyflash" || fxKey == "wobblyflash" || fxKey == "flashshake" || fxKey == "onoff") {
-                            val pulse = (abs(sin(phase * 2.2f)) - 0.58f).coerceAtLeast(0f) * 1.4f * fxStrength
-                            if (pulse > 0.02f) {
-                                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = pulse.coerceIn(0f, 0.5f))))
-                            }
-                        }
-                        if (fxKey == "oldtv" || fxKey == "rollfilm") {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val step = 7f
-                                var y = 0f
-                                while (y < size.height) {
-                                    drawLine(Color.Black.copy(alpha = 0.18f * fxStrength), Offset(0f, y), Offset(size.width, y), 1.5f)
-                                    y += step
-                                }
-                            }
-                        }
-                        val grainAmt = (activeVideoClip.grainAdj / 100f).coerceIn(0f, 1f) +
-                            if (fxKey == "grain") 0.55f * fxStrength else 0f
-                        if (grainAmt > 0.08f) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val count = (grainAmt * 180).toInt()
-                                val seedBase = (playheadMs / 90L).toInt()
-                                for (i in 0 until count) {
-                                    val px = (((i * 73 + seedBase * 31) % 997) / 997f) * size.width
-                                    val py = (((i * 151 + seedBase * 47) % 991) / 991f) * size.height
-                                    val light = (i + seedBase) % 2 == 0
-                                    drawCircle(
-                                        color = if (light) Color.White.copy(alpha = 0.16f * grainAmt) else Color.Black.copy(alpha = 0.2f * grainAmt),
-                                        radius = 1.4f,
-                                        center = Offset(px, py),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Active status badges (speed / frozen / reversed / quality / A1 audio)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (abs(activeVideoClip.speed - 1f) > 0.05f) {
-                            StageBadge("${String.format(Locale.US, "%.2f", activeVideoClip.speed)}x", Color(0xCC0F766E))
-                        }
-                        if (activeVideoClip.reversed) {
-                            StageBadge("REV", Color(0xCC6D28D9))
-                        }
-                        if (activeVideoClip.frozen) {
-                            StageBadge("FREEZE", Color(0xCC0284C7))
-                        }
-                        if (activeVideoClip.qualityPreset != "Full HD (1080p)") {
-                            val shortQ = when {
-                                activeVideoClip.qualityPreset.contains("4K") -> "4K"
-                                activeVideoClip.qualityPreset.contains("720") -> "720p"
-                                else -> "HQ"
-                            }
-                            StageBadge(shortQ, Color(0xCC334155))
-                        }
-                        if (activeAudioClip != null) {
-                            StageBadge("♪ ${activeAudioClip.name.take(14)}", Color(0xCC0E7490))
-                        }
-                    }
-
-                    // Crop guide thirds overlay when Crop sub-tool is open
-                    if (activeSubId == "crop" && selectedClip?.id == activeVideoClip.id) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val l = size.width * (activeVideoClip.cropL / 100f)
-                            val t = size.height * (activeVideoClip.cropT / 100f)
-                            val r = size.width * (1f - activeVideoClip.cropR / 100f)
-                            val b = size.height * (1f - activeVideoClip.cropB / 100f)
-                            val w = (r - l).coerceAtLeast(10f)
-                            val h = (b - t).coerceAtLeast(10f)
-                            val guide = Color(0xCCFFFFFF)
-                            drawLine(guide, Offset(l, t), Offset(r, t), 2.5f)
-                            drawLine(guide, Offset(l, b), Offset(r, b), 2.5f)
-                            drawLine(guide, Offset(l, t), Offset(l, b), 2.5f)
-                            drawLine(guide, Offset(r, t), Offset(r, b), 2.5f)
-                            drawLine(guide.copy(alpha = 0.5f), Offset(l + w / 3f, t), Offset(l + w / 3f, b), 1f)
-                            drawLine(guide.copy(alpha = 0.5f), Offset(l + 2f * w / 3f, t), Offset(l + 2f * w / 3f, b), 1f)
-                            drawLine(guide.copy(alpha = 0.5f), Offset(l, t + h / 3f), Offset(r, t + h / 3f), 1f)
-                            drawLine(guide.copy(alpha = 0.5f), Offset(l, t + 2f * h / 3f), Offset(r, t + 2f * h / 3f), 1f)
-                        }
-                    }
-                } else if (project.clips.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                replaceMode = false
-                                viewModel.setUploadTargetTrack("V1")
-                                visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x336366F1))
-                                .border(1.dp, Color(0xFF6366F1), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(StudioIcons.Plus, contentDescription = "Add to Cover", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                        Text("Tap + to add to Cover", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text("video · image · text", fontSize = 10.sp, color = Color(0xFF94A3B8))
-                    }
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(StudioIcons.Film, contentDescription = null, tint = Color(0xFF818CF8), modifier = Modifier.size(24.dp))
-                        Text(formatTimecode(playheadMs), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                }
-
-                // Styled text overlay on stage
-                if (activeTextClip != null) {
-                    val txtColor = parseCssColor(activeTextClip.textColor, Color.White)
-                    val bgCol = parseCssColor(activeTextClip.textBg, Color.Transparent)
-                    val align = when (activeTextClip.textAlign) {
-                        "left" -> TextAlign.Start
-                        "right" -> TextAlign.End
-                        else -> TextAlign.Center
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp, start = 10.dp, end = 10.dp)
-                            .graphicsLayer {
-                                translationX = (activeTextClip.x - 50f) * 2.0f
-                                translationY = (activeTextClip.y - 78f) * 1.4f
-                                alpha = activeTextClip.opacity.coerceIn(0f, 1f)
-                                rotationZ = activeTextClip.rotation
-                            }
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(bgCol)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = activeTextClip.textContent ?: activeTextClip.name,
-                            color = txtColor,
-                            fontSize = (activeTextClip.fontSize * 0.52f).coerceIn(11f, 34f).sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = align,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (safeArea) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                        val strokeColor = Color(0x88FACC15)
-                        drawLine(strokeColor, Offset(size.width * 0.1f, size.height * 0.1f), Offset(size.width * 0.9f, size.height * 0.1f), 1.5f, pathEffect = dash)
-                        drawLine(strokeColor, Offset(size.width * 0.1f, size.height * 0.9f), Offset(size.width * 0.9f, size.height * 0.9f), 1.5f, pathEffect = dash)
-                        drawLine(strokeColor, Offset(size.width * 0.1f, size.height * 0.1f), Offset(size.width * 0.1f, size.height * 0.9f), 1.5f, pathEffect = dash)
-                        drawLine(strokeColor, Offset(size.width * 0.9f, size.height * 0.1f), Offset(size.width * 0.9f, size.height * 0.9f), 1.5f, pathEffect = dash)
-                    }
-                }
-            }
-
-            // Overlaid .edPrevBar with subtle scrim so controls float cleanly over 100% full-bleed preview
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0x99000000), Color.Transparent),
-                        ),
-                    )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = if (holdOriginal) "ORIGINAL (Unedited)" else "Preview · ${project.aspectRatio}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (holdOriginal) Color(0xFFFACC15) else Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (activeVideoClip != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (holdOriginal) Color(0x66FACC15) else Color(0x55000000))
-                            .border(1.dp, if (holdOriginal) Color(0xFFFACC15) else Color(0x44FFFFFF), RoundedCornerShape(8.dp))
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        holdOriginal = true
-                                        tryAwaitRelease()
-                                        holdOriginal = false
-                                    },
-                                )
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = if (holdOriginal) "Original" else "Compare",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = { viewModel.toggleSafeArea() },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (safeArea) Color(0x666366F1) else Color(0x55000000),
-                    border = BorderStroke(1.dp, if (safeArea) Color(0xFF818CF8) else Color(0x44FFFFFF)),
-                ) {
-                    Text(
-                        text = if (safeArea) "Safe: On" else "Safe: Off",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            // #edHoldHint matching index.html when FX / Filter / Adjust / Quality is active
-            if (activeVideoClip != null && activeSubId in listOf("fx_presets", "filter_presets", "adjust_all", "quality")) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xAA000000),
-                    border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp),
-                ) {
-                    Text(
-                        text = if (holdOriginal) "Showing original clip" else "Press and hold to see original version",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-            }
-        }
+                .weight(1f),
+        )
 
         // #edTransport
         Row(
@@ -999,6 +521,16 @@ fun WorkspaceTimelinePane(
                         else -> { viewModel.setUploadTargetTrack(lid); openToolSub("edit", "media") }
                     }
                 },
+                onLaneSelectedSyncTool = syncToolForLane,
+                onRequestDeleteLane = { lane ->
+                    if (viewModel.isLaneLocked(lane.id)) {
+                        viewModel.showToast("Unlock this layer before deleting")
+                    } else if (project.clips.any { it.trackId == lane.id }) {
+                        confirmDeleteLaneTarget = lane
+                    } else {
+                        viewModel.clearOrDeleteLane(lane.id)
+                    }
+                },
             )
         }
 
@@ -1077,6 +609,13 @@ fun WorkspaceTimelinePane(
                             onClick = {
                                 when (sub.id) {
                                     "split" -> viewModel.splitAtPlayhead()
+                                    "duplicate" -> viewModel.duplicateSelectedClip()
+                                    "extract_audio" -> viewModel.extractAudioFromSelectedClip()
+                                    "mute_clip" -> viewModel.toggleMuteSelectedClip()
+                                    "add_vid_track" -> {
+                                        val newId = viewModel.addVideoTrack()
+                                        viewModel.selectLaneById(newId)
+                                    }
                                     "delete" -> { viewModel.deleteSelectedClip(); if (activeSubId != null) activeSubId = null }
                                     "overlay_go" -> openToolSub("overlay", "media")
                                     "upload_aud" -> audioPicker.launch("audio/*")
@@ -1114,8 +653,25 @@ fun WorkspaceTimelinePane(
     renameLaneTarget?.let { lane ->
         RenameProjectModal(
             currentName = lane.label,
+            title = "Rename layer",
             onRename = { viewModel.renameLane(lane.id, it) },
             onDismiss = { renameLaneTarget = null },
+        )
+    }
+
+    confirmDeleteLaneTarget?.let { lane ->
+        val isExtra = lane.isExtraVideo
+        ConfirmActionModal(
+            title = if (isExtra) "Delete ${lane.label}?" else "Clear ${lane.label}?",
+            message = if (isExtra) {
+                "Remove this video layer and all clips placed on it?"
+            } else {
+                "Delete all clips on this layer?"
+            },
+            confirmLabel = if (isExtra) "Delete layer" else "Clear layer",
+            isDanger = true,
+            onConfirm = { viewModel.clearOrDeleteLane(lane.id) },
+            onDismiss = { confirmDeleteLaneTarget = null },
         )
     }
 
@@ -1169,166 +725,11 @@ private fun BottomBarToolItem(
     }
 }
 
-@Composable
-private fun StageBadge(text: String, bg: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    ) {
-        Text(text, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)
-    }
-}
-
-private fun buildMaskShape(maskKey: String): Shape = when (maskKey.lowercase()) {
-    "circle" -> CircleShape
-    "rounded" -> RoundedCornerShape(24.dp)
-    "split_h" -> GenericShape { sz, _ ->
-        addRect(Rect(0f, sz.height * 0.14f, sz.width, sz.height * 0.86f))
-    }
-    "split_v" -> GenericShape { sz, _ ->
-        addRect(Rect(sz.width * 0.14f, 0f, sz.width * 0.86f, sz.height))
-    }
-    "mirror" -> GenericShape { sz, _ ->
-        addRect(Rect(sz.width * 0.08f, sz.height * 0.08f, sz.width * 0.92f, sz.height * 0.92f))
-    }
-    "filmstrip" -> GenericShape { sz, _ ->
-        addRect(Rect(0f, sz.height * 0.12f, sz.width, sz.height * 0.88f))
-    }
-    "diagonal" -> GenericShape { sz, _ ->
-        moveTo(0f, sz.height * 0.12f)
-        lineTo(sz.width, 0f)
-        lineTo(sz.width, sz.height * 0.88f)
-        lineTo(0f, sz.height)
-        close()
-    }
-    "diamond" -> GenericShape { sz, _ ->
-        moveTo(sz.width / 2f, 0f)
-        lineTo(sz.width, sz.height / 2f)
-        lineTo(sz.width / 2f, sz.height)
-        lineTo(0f, sz.height / 2f)
-        close()
-    }
-    else -> RoundedCornerShape(0.dp)
-}
-
 fun formatTimecode(ms: Long): String {
     val totalSec = ms / 1000L
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     val centis = (ms % 1000L) / 10L
     return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
-}
-
-/**
- * Renders real local/cached video frames inside a TextureView so Compose clip(), mask shapes,
- * crop, scale, rotation, opacity, vignette, and caption overlays all composite cleanly on top.
- */
-@Composable
-private fun TimelineVideoSurface(
-    uriString: String,
-    positionMs: Long,
-    isPlaying: Boolean,
-    speed: Float,
-    volume: Float,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val player = remember { MediaPlayer() }
-    var prepared by remember { mutableStateOf(false) }
-    var loadedUri by remember { mutableStateOf<String?>(null) }
-    var surfaceReady by remember { mutableStateOf(false) }
-
-    fun applyPlaybackState(mp: MediaPlayer, targetPosMs: Long, play: Boolean, spd: Float, vol: Float) {
-        runCatching {
-            val safeVol = vol.coerceIn(0f, 1f)
-            mp.setVolume(safeVol, safeVol)
-            val dur = mp.duration.coerceAtLeast(0)
-            val clampedTarget = targetPosMs.coerceAtLeast(0L).toInt().let { if (dur > 0) it.coerceAtMost(dur) else it }
-            if (abs(mp.currentPosition - clampedTarget) > if (play) 420 else 120) {
-                mp.seekTo(clampedTarget)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && play) {
-                val safeSpd = spd.coerceIn(0.25f, 4.0f)
-                val params = mp.playbackParams ?: PlaybackParams()
-                if (abs(params.speed - safeSpd) > 0.05f) {
-                    params.speed = safeSpd
-                    mp.playbackParams = params
-                }
-            }
-            if (play && !mp.isPlaying) {
-                mp.start()
-            } else if (!play && mp.isPlaying) {
-                mp.pause()
-            }
-        }
-    }
-
-    LaunchedEffect(uriString, surfaceReady) {
-        if (!surfaceReady) return@LaunchedEffect
-        if (loadedUri != uriString) {
-            loadedUri = uriString
-            prepared = false
-            runCatching {
-                player.reset()
-                val uri = Uri.parse(uriString)
-                if (uri.scheme == "file" && uri.path != null) {
-                    player.setDataSource(uri.path)
-                } else {
-                    player.setDataSource(context, uri)
-                }
-                player.setOnPreparedListener { mp ->
-                    prepared = true
-                    applyPlaybackState(mp, positionMs, isPlaying, speed, volume)
-                }
-                player.setOnErrorListener { _, _, _ ->
-                    prepared = false
-                    true
-                }
-                player.prepareAsync()
-            }
-        }
-    }
-
-    LaunchedEffect(prepared, positionMs / 100L, isPlaying, speed, volume) {
-        if (prepared) {
-            applyPlaybackState(player, positionMs, isPlaying, speed, volume)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                player.stop()
-                player.release()
-            }
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                isOpaque = false
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        runCatching { player.setSurface(AndroidSurface(surface)) }
-                        surfaceReady = true
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
-
-                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        surfaceReady = false
-                        runCatching { player.setSurface(null) }
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
-                }
-            }
-        },
-        modifier = modifier,
-    )
 }
 

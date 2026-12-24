@@ -708,10 +708,11 @@ fun RenameProjectModal(
     currentName: String,
     onRename: (String) -> Unit,
     onDismiss: () -> Unit,
+    title: String = "Rename project",
 ) {
     val palette = LocalStudioPalette.current
     var name by remember { mutableStateOf(currentName) }
-    StudioModalShell(title = "Rename project", onDismiss = onDismiss) {
+    StudioModalShell(title = title, onDismiss = onDismiss) {
         Text(
             text = "Name",
             fontSize = 12.sp,
