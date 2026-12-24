@@ -1,11 +1,15 @@
 package com.example.viewmodel
 
+import android.content.Context
 import com.example.data.ChatPollOption
 import com.example.data.ChatPollState
 import com.example.data.ChatToolChip
 import com.example.data.GeminiToolCall
+import com.example.data.LaneMeta
+import com.example.data.StudioRuntime
 import com.example.data.TrackType
 import com.example.data.WebAndMediaTools
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,20 +21,30 @@ data class AiToolExecutionResult(
 )
 
 /**
- * Dispatches Gemini autonomous function calls to live EditorViewModel actions.
- * Covers all 20 declared editor tools cleanly outside EditorViewModel.kt.
+ * Dispatches Gemini autonomous function calls strictly against the target [projectId]
+ * inside [StudioRuntime], so multiple AI conversations can modify different projects
+ * concurrently without ever mutating another open project.
  */
 object AiToolExecutor {
 
-    suspend fun execute(
-        vm: EditorViewModel,
+    suspend fun executeForProject(
+        context: Context,
+        projectId: String,
         call: GeminiToolCall,
     ): AiToolExecutionResult {
         val a = call.args
+        val p = StudioRuntime.getProject(projectId)
+            ?: return AiToolExecutionResult(
+                JSONObject().put("ok", false).put("error", "Project no longer exists"),
+                ChatToolChip(call.name, "Project missing", "err"),
+            )
+        val isOpen = StudioRuntime.activeEditorProjectId.value == projectId
+        val activePlayhead = if (isOpen) StudioRuntime.playheadMsHint.value else 0L
+        val activeSel = if (isOpen) StudioRuntime.selectedClipIdHint.value else null
+
         return runCatching {
             when (call.name) {
                 "get_timeline_state" -> {
-                    val p = vm.currentProject.value
                     val clipsArr = JSONArray()
                     p.clips.forEach { c ->
                         clipsArr.put(
@@ -53,22 +67,24 @@ object AiToolExecutor {
                         )
                     }
                     val scriptsArr = JSONArray()
-                    p.scripts.take(10).forEach { s ->
-                        scriptsArr.put(
-                            JSONObject()
-                                .put("id", s.id)
-                                .put("title", s.title)
-                                .put("kind", s.kind)
-                                .put("chars", s.body.length),
-                        )
+                    if (a.optBoolean("includeScripts", true)) {
+                        p.scripts.take(10).forEach { s ->
+                            scriptsArr.put(
+                                JSONObject()
+                                    .put("id", s.id)
+                                    .put("title", s.title)
+                                    .put("kind", s.kind)
+                                    .put("chars", s.body.length),
+                            )
+                        }
                     }
                     val resp = JSONObject()
                         .put("ok", true)
                         .put("title", p.title)
                         .put("aspectRatio", p.aspectRatio)
-                        .put("playheadMs", vm.playheadPositionMs.value)
+                        .put("playheadMs", activePlayhead)
                         .put("durationMs", p.durationMs)
-                        .put("selectedClipId", vm.selectedClipId.value ?: "")
+                        .put("selectedClipId", activeSel ?: "")
                         .put("clips", clipsArr)
                         .put("scripts", scriptsArr)
                     AiToolExecutionResult(
@@ -93,89 +109,102 @@ object AiToolExecutor {
                     val startOverride = if (a.has("startTimeMs")) a.optLong("startTimeMs").coerceAtLeast(0L) else null
                     val textBody = a.optString("textContent").takeIf { it.isNotBlank() }
                     val fx = a.optString("fx", "none").ifBlank { "none" }
-                    val anim = a.optString("animation").takeIf { it.isNotBlank() }
+                    val anim = a.optString("animation").takeIf { it.isNotBlank() } ?: "none"
 
-                    vm.addClipToCurrentProject(
+                    val created = StudioRuntime.addClipToProject(
+                        projectId = projectId,
                         trackType = type,
                         name = name,
                         durationMs = durMs,
                         colorHex = colorHex,
+                        desiredStartMs = startOverride,
                         textContent = textBody,
                         targetTrackId = targetLane,
                         fx = fx,
+                        animation = anim,
                     )
-                    val newId = vm.selectedClipId.value
-                    if (newId != null && (startOverride != null || anim != null)) {
-                        vm.updateClipById(newId) { c ->
-                            c.copy(
-                                startTimeMs = startOverride ?: c.startTimeMs,
-                                animation = anim ?: c.animation,
-                            )
-                        }
+                    if (created == null) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Target lane $targetLane is locked"),
+                            ChatToolChip(call.name, "$targetLane is locked", "err"),
+                        )
+                    } else {
+                        AiToolExecutionResult(
+                            responseJson = JSONObject().put("ok", true).put("clipId", created.id).put("lane", targetLane),
+                            chip = ChatToolChip(call.name, "Added \"$name\" to $targetLane", "done"),
+                        )
                     }
-                    AiToolExecutionResult(
-                        responseJson = JSONObject().put("ok", true).put("clipId", newId ?: "").put("lane", targetLane),
-                        chip = ChatToolChip(call.name, "Added \"$name\" to $targetLane", "done"),
-                    )
                 }
 
                 "split_clip" -> {
-                    if (a.has("atTimeMs")) {
-                        vm.seekTo(a.optLong("atTimeMs").coerceAtLeast(0L))
+                    val atMs = if (a.has("atTimeMs")) a.optLong("atTimeMs").coerceAtLeast(0L) else null
+                    val splitPos = StudioRuntime.splitClipInProject(projectId, atMs)
+                    if (splitPos == null) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "No unlocked clip spans that timestamp"),
+                            ChatToolChip(call.name, "Could not split clip", "err"),
+                        )
+                    } else {
+                        AiToolExecutionResult(
+                            responseJson = JSONObject().put("ok", true).put("playheadMs", splitPos),
+                            chip = ChatToolChip(call.name, "Split clip at ${"%.1f".format(Locale.US, splitPos / 1000f)}s", "done"),
+                        )
                     }
-                    vm.splitAtPlayhead()
-                    AiToolExecutionResult(
-                        responseJson = JSONObject().put("ok", true).put("playheadMs", vm.playheadPositionMs.value),
-                        chip = ChatToolChip(call.name, "Split clip at ${vm.playheadPositionMs.value / 1000f}s", "done"),
-                    )
                 }
 
                 "duplicate_clip" -> {
-                    val id = a.optString("clipId").takeIf { it.isNotBlank() } ?: vm.selectedClipId.value
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                     if (id.isNullOrBlank()) {
                         AiToolExecutionResult(
-                            JSONObject().put("ok", false).put("error", "No clip selected"),
+                            JSONObject().put("ok", false).put("error", "No clip to duplicate"),
                             ChatToolChip(call.name, "No clip to duplicate", "err"),
                         )
                     } else {
-                        vm.duplicateClipById(id)
-                        AiToolExecutionResult(
-                            JSONObject().put("ok", true).put("newClipId", vm.selectedClipId.value ?: ""),
-                            ChatToolChip(call.name, "Duplicated clip", "done"),
-                        )
+                        val copy = StudioRuntime.duplicateClipInProject(projectId, id)
+                        if (copy == null) {
+                            AiToolExecutionResult(
+                                JSONObject().put("ok", false).put("error", "Layer locked or clip missing"),
+                                ChatToolChip(call.name, "Duplicate failed", "err"),
+                            )
+                        } else {
+                            AiToolExecutionResult(
+                                JSONObject().put("ok", true).put("newClipId", copy.id),
+                                ChatToolChip(call.name, "Duplicated clip", "done"),
+                            )
+                        }
                     }
                 }
 
                 "delete_clip" -> {
-                    val id = a.optString("clipId").takeIf { it.isNotBlank() } ?: vm.selectedClipId.value
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                     if (id.isNullOrBlank()) {
                         AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No clip selected"),
                             ChatToolChip(call.name, "No clip to delete", "err"),
                         )
                     } else {
-                        vm.deleteClipById(id)
+                        val ok = StudioRuntime.deleteClipInProject(projectId, id)
                         AiToolExecutionResult(
-                            JSONObject().put("ok", true).put("deletedId", id),
-                            ChatToolChip(call.name, "Deleted clip", "done"),
+                            JSONObject().put("ok", ok).put("deletedId", id),
+                            ChatToolChip(call.name, if (ok) "Deleted clip" else "Layer locked", if (ok) "done" else "err"),
                         )
                     }
                 }
 
                 "trim_or_move_clip" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    val cur = vm.currentProject.value.clips.firstOrNull { it.id == id }
+                    val cur = p.clips.firstOrNull { it.id == id }
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "Clip missing"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    val start = if (a.has("startTimeMs")) a.optLong("startTimeMs") else cur.startTimeMs
-                    val dur = if (a.has("durationMs")) a.optLong("durationMs") else cur.durationMs
-                    vm.updateClipTiming(id, start, dur, pushUndo = true)
+                    val start = if (a.has("startTimeMs")) a.optLong("startTimeMs").coerceAtLeast(0L) else cur.startTimeMs
+                    val dur = if (a.has("durationMs")) a.optLong("durationMs").coerceAtLeast(200L) else cur.durationMs
+                    StudioRuntime.updateClipInProject(projectId, id) { it.copy(startTimeMs = start, durationMs = dur) }
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id).put("startTimeMs", start).put("durationMs", dur),
                         ChatToolChip(call.name, "Moved/trimmed ${cur.name}", "done"),
@@ -183,21 +212,19 @@ object AiToolExecutor {
                 }
 
                 "transform_clip" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    if (a.optBoolean("rotate90", false)) {
-                        vm.selectClip(id)
-                        vm.rotateSelectedClip90()
-                    }
-                    vm.updateClipById(id, pushUndo = true) { c ->
+                    val rotate90 = a.optBoolean("rotate90", false)
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
+                        val rotated = if (rotate90) ((c.rotation + 90f) + 540f) % 360f - 180f else c.rotation
                         c.copy(
                             x = if (a.has("x")) a.optDouble("x", c.x.toDouble()).toFloat().coerceIn(0f, 100f) else c.x,
                             y = if (a.has("y")) a.optDouble("y", c.y.toDouble()).toFloat().coerceIn(0f, 100f) else c.y,
                             scale = if (a.has("scale")) a.optDouble("scale", c.scale.toDouble()).toFloat().coerceIn(25f, 300f) else c.scale,
-                            rotation = if (a.has("rotation")) a.optDouble("rotation", c.rotation.toDouble()).toFloat() else c.rotation,
+                            rotation = if (a.has("rotation")) a.optDouble("rotation", rotated.toDouble()).toFloat() else rotated,
                             flipH = if (a.has("flipH")) a.optBoolean("flipH", c.flipH) else c.flipH,
                             flipV = if (a.has("flipV")) a.optBoolean("flipV", c.flipV) else c.flipV,
                             opacity = if (a.has("opacity")) a.optDouble("opacity", c.opacity.toDouble()).toFloat().coerceIn(0f, 1f) else c.opacity,
@@ -210,12 +237,12 @@ object AiToolExecutor {
                 }
 
                 "crop_clip" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    vm.updateClipById(id, pushUndo = true) { c ->
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
                         c.copy(
                             cropL = if (a.has("cropL")) a.optDouble("cropL").toFloat().coerceIn(0f, 45f) else c.cropL,
                             cropT = if (a.has("cropT")) a.optDouble("cropT").toFloat().coerceIn(0f, 45f) else c.cropT,
@@ -230,13 +257,13 @@ object AiToolExecutor {
                 }
 
                 "set_mask" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
                     val shape = a.optString("maskShape", "none")
-                    vm.updateClipById(id, pushUndo = true) { it.copy(maskShape = shape) }
+                    StudioRuntime.updateClipInProject(projectId, id) { it.copy(maskShape = shape) }
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("maskShape", shape),
                         ChatToolChip(call.name, "Mask → $shape", "done"),
@@ -244,7 +271,7 @@ object AiToolExecutor {
                 }
 
                 "set_animation" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
@@ -252,7 +279,7 @@ object AiToolExecutor {
                     val anim = a.optString("animation", "none")
                     val mode = a.optString("animMode").takeIf { it in listOf("in", "out", "combo") }
                     val dur = if (a.has("animDuration")) a.optDouble("animDuration").toFloat().coerceIn(0.2f, 3f) else null
-                    vm.updateClipById(id, pushUndo = true) { c ->
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
                         c.copy(
                             animation = anim,
                             animMode = mode ?: c.animMode,
@@ -266,20 +293,19 @@ object AiToolExecutor {
                 }
 
                 "set_audio_params" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
                     if (a.optBoolean("extractAudio", false)) {
-                        vm.selectClip(id)
-                        vm.extractAudioFromSelectedClip()
+                        val ok = StudioRuntime.extractAudioInProject(projectId, id)
                         return AiToolExecutionResult(
-                            JSONObject().put("ok", true).put("extracted", true),
-                            ChatToolChip(call.name, "Extracted audio to A1", "done"),
+                            JSONObject().put("ok", ok).put("extracted", ok),
+                            ChatToolChip(call.name, if (ok) "Extracted audio to A1" else "Audio extract failed", if (ok) "done" else "err"),
                         )
                     }
-                    vm.updateClipById(id, pushUndo = true) { c ->
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
                         val nextVol = when {
                             a.has("muted") && a.optBoolean("muted") -> 0f
                             a.has("volume") -> a.optDouble("volume", c.volume.toDouble()).toFloat().coerceIn(0f, 2f)
@@ -299,28 +325,26 @@ object AiToolExecutor {
                 }
 
                 "set_speed" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
                     if (a.optBoolean("insertFreezeFrame", false)) {
-                        vm.selectClip(id)
-                        vm.insertFreezeFrameAtPlayhead()
+                        val ok = StudioRuntime.insertFreezeFrameInProject(projectId, id, activePlayhead)
                         return AiToolExecutionResult(
-                            JSONObject().put("ok", true).put("freezeInserted", true),
-                            ChatToolChip(call.name, "Inserted 2s freeze frame", "done"),
+                            JSONObject().put("ok", ok).put("freezeInserted", ok),
+                            ChatToolChip(call.name, if (ok) "Inserted 2s freeze frame" else "Freeze frame failed", if (ok) "done" else "err"),
                         )
                     }
-                    val cur = vm.currentProject.value.clips.firstOrNull { it.id == id }
+                    val cur = p.clips.firstOrNull { it.id == id }
                     if (a.has("speed") && cur != null) {
                         val spd = a.optDouble("speed", 1.0).toFloat().coerceIn(0.1f, 100f)
-                        vm.selectClip(id)
                         val srcDur = (cur.durationMs * cur.speed).toLong().coerceAtLeast(200L)
-                        vm.changeSelectedClipSpeedWithRipple(spd, srcDur)
+                        StudioRuntime.changeClipSpeedWithRippleInProject(projectId, id, spd, srcDur)
                     }
                     if (a.has("reversed") || a.has("frozen")) {
-                        vm.updateClipById(id, pushUndo = true) { c ->
+                        StudioRuntime.updateClipInProject(projectId, id) { c ->
                             c.copy(
                                 reversed = if (a.has("reversed")) a.optBoolean("reversed") else c.reversed,
                                 frozen = if (a.has("frozen")) a.optBoolean("frozen") else c.frozen,
@@ -338,18 +362,18 @@ object AiToolExecutor {
                     val range = a.optDouble("fxRange", 85.0).toFloat().coerceIn(0f, 100f)
                     val speed = a.optDouble("fxSpeed", 1.0).toFloat().coerceIn(0.25f, 4f)
                     if (a.optBoolean("applyToAll", false)) {
-                        vm.applyFxOrFilterToAll(fx, range, speed)
+                        val cnt = StudioRuntime.applyFxOrFilterToAllInProject(projectId, fx, range, speed)
                         return AiToolExecutionResult(
-                            JSONObject().put("ok", true).put("fx", fx).put("appliedToAll", true),
-                            ChatToolChip(call.name, "Applied $fx to all clips", "done"),
+                            JSONObject().put("ok", cnt > 0).put("fx", fx).put("appliedCount", cnt),
+                            ChatToolChip(call.name, "Applied $fx to $cnt clips", if (cnt > 0) "done" else "err"),
                         )
                     }
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    vm.updateClipById(id, pushUndo = true) {
+                    StudioRuntime.updateClipInProject(projectId, id) {
                         it.copy(fx = fx, filterName = fx, fxRange = range, fxSpeed = speed)
                     }
                     AiToolExecutionResult(
@@ -359,27 +383,41 @@ object AiToolExecutor {
                 }
 
                 "adjust_color" -> {
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
-                    vm.selectClip(id)
                     if (a.optBoolean("resetAll", false)) {
-                        vm.resetSelectedAdjustments(includeFx = false)
+                        StudioRuntime.updateClipInProject(projectId, id) { c ->
+                            c.copy(
+                                brightness = 100, contrast = 100, saturate = 100,
+                                brilliance = 0, sharpen = 0, clarity = 0, graphs = 0,
+                                highlights = 0, shadows = 0, whites = 0, blacks = 0,
+                                temp = 0, hueAdj = 0, fadeAdj = 0, vignette = 0,
+                                grainAdj = 0, hslH = 0, hslS = 0, hslL = 0,
+                            )
+                        }
                         return AiToolExecutionResult(
                             JSONObject().put("ok", true).put("reset", true),
                             ChatToolChip(call.name, "Reset color adjustments", "done"),
                         )
                     }
                     if (a.optBoolean("applySmart", false)) {
-                        vm.applySmartAdjustToSelected()
+                        StudioRuntime.updateClipInProject(projectId, id) { c ->
+                            c.copy(
+                                brightness = 106, contrast = 112, saturate = 114,
+                                brilliance = 18, sharpen = 22, clarity = 16,
+                                highlights = 8, shadows = 20, whites = 6,
+                                blacks = 4, temp = 4, graphs = 10,
+                            )
+                        }
                         return AiToolExecutionResult(
                             JSONObject().put("ok", true).put("smart", true),
                             ChatToolChip(call.name, "Applied smart color grade", "done"),
                         )
                     }
-                    vm.updateClipById(id, pushUndo = true) { c ->
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
                         c.copy(
                             brightness = if (a.has("brightness")) (100 + a.optInt("brightness")).coerceIn(0, 200) else c.brightness,
                             contrast = if (a.has("contrast")) (100 + a.optInt("contrast")).coerceIn(0, 200) else c.contrast,
@@ -408,53 +446,67 @@ object AiToolExecutor {
                 "manage_layers" -> {
                     val action = a.optString("action")
                     val lane = a.optString("laneId", "V1")
-                    val clipId = a.optString("clipId").takeIf { it.isNotBlank() } ?: vm.selectedClipId.value
+                    val clipId = resolveClipId(projectId, a.optString("clipId"))
                     when (action) {
                         "add_video_track" -> {
-                            val newLane = vm.addVideoTrack()
+                            val newLane = StudioRuntime.addVideoTrackInProject(projectId)
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("laneId", newLane),
                                 ChatToolChip(call.name, "Added layer $newLane", "done"),
                             )
                         }
                         "move_clip" -> {
-                            val ok = if (clipId != null) vm.moveClipToLane(clipId, lane) else false
+                            val ok = if (clipId != null) StudioRuntime.moveClipToLaneInProject(projectId, clipId, lane) else false
                             AiToolExecutionResult(
                                 JSONObject().put("ok", ok).put("laneId", lane),
                                 ChatToolChip(call.name, if (ok) "Moved clip to $lane" else "Move failed", if (ok) "done" else "err"),
                             )
                         }
                         "reorder_up", "reorder_down" -> {
-                            if (clipId != null) vm.reorderClip(clipId, moveUp = action == "reorder_up")
+                            val ok = if (clipId != null) StudioRuntime.reorderClipInProject(projectId, clipId, moveUp = action == "reorder_up") else false
                             AiToolExecutionResult(
-                                JSONObject().put("ok", clipId != null),
-                                ChatToolChip(call.name, "Reordered layer", if (clipId != null) "done" else "err"),
+                                JSONObject().put("ok", ok),
+                                ChatToolChip(call.name, if (ok) "Reordered layer" else "Cannot reorder", if (ok) "done" else "err"),
                             )
                         }
                         "rename_lane" -> {
                             val lbl = a.optString("label").trim()
-                            if (lbl.isNotBlank()) vm.renameLane(lane, lbl)
+                            if (lbl.isNotBlank()) {
+                                StudioRuntime.updateProjectById(projectId) { cur ->
+                                    val prev = cur.laneMeta[lane] ?: LaneMeta()
+                                    cur.copy(laneMeta = cur.laneMeta + (lane to prev.copy(label = lbl)))
+                                }
+                            }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", lbl.isNotBlank()).put("laneId", lane),
                                 ChatToolChip(call.name, "Renamed $lane → $lbl", "done"),
                             )
                         }
                         "toggle_mute" -> {
-                            vm.toggleLaneMuted(lane)
+                            StudioRuntime.updateProjectById(projectId) { cur ->
+                                val prev = cur.laneMeta[lane] ?: LaneMeta()
+                                cur.copy(laneMeta = cur.laneMeta + (lane to prev.copy(muted = !prev.muted)))
+                            }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("laneId", lane),
                                 ChatToolChip(call.name, "Toggled mute on $lane", "done"),
                             )
                         }
                         "toggle_hide" -> {
-                            vm.toggleLaneHidden(lane)
+                            StudioRuntime.updateProjectById(projectId) { cur ->
+                                val prev = cur.laneMeta[lane] ?: LaneMeta()
+                                cur.copy(laneMeta = cur.laneMeta + (lane to prev.copy(hidden = !prev.hidden)))
+                            }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("laneId", lane),
                                 ChatToolChip(call.name, "Toggled visibility on $lane", "done"),
                             )
                         }
                         "toggle_lock" -> {
-                            vm.toggleLaneLocked(lane)
+                            StudioRuntime.updateProjectById(projectId) { cur ->
+                                val prev = cur.laneMeta[lane] ?: LaneMeta()
+                                cur.copy(laneMeta = cur.laneMeta + (lane to prev.copy(locked = !prev.locked)))
+                            }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("laneId", lane),
                                 ChatToolChip(call.name, "Toggled lock on $lane", "done"),
@@ -462,7 +514,7 @@ object AiToolExecutor {
                         }
                         "set_aspect_ratio" -> {
                             val ar = a.optString("aspectRatio", "16:9")
-                            vm.setAspectRatio(ar)
+                            StudioRuntime.updateProjectById(projectId) { it.copy(aspectRatio = ar) }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("aspectRatio", ar),
                                 ChatToolChip(call.name, "Canvas → $ar", "done"),
@@ -477,15 +529,14 @@ object AiToolExecutor {
 
                 "manage_keyframes" -> {
                     val action = a.optString("action", "add")
-                    val id = resolveClipId(vm, a.optString("clipId"))
+                    val id = resolveClipId(projectId, a.optString("clipId"))
                         ?: return AiToolExecutionResult(
                             JSONObject().put("ok", false).put("error", "No matching clip"),
                             ChatToolChip(call.name, "Clip not found", "err"),
                         )
                     when (action) {
                         "clear" -> {
-                            vm.selectClip(id)
-                            vm.clearKeyframesOnSelected()
+                            StudioRuntime.updateClipInProject(projectId, id) { it.copy(keyframes = emptyList()) }
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("cleared", true),
                                 ChatToolChip(call.name, "Cleared keyframes", "done"),
@@ -493,15 +544,17 @@ object AiToolExecutor {
                         }
                         "remove" -> {
                             val off = a.optLong("timeOffsetMs", 0L)
-                            val ok = vm.removeKeyframeNearOffset(id, off)
+                            val ok = StudioRuntime.removeKeyframeNearOffsetInProject(projectId, id, off)
                             AiToolExecutionResult(
                                 JSONObject().put("ok", ok),
                                 ChatToolChip(call.name, if (ok) "Removed keyframe" else "No keyframe at ${off}ms", if (ok) "done" else "err"),
                             )
                         }
                         else -> {
-                            val off = a.optLong("timeOffsetMs", (vm.playheadPositionMs.value - (vm.currentProject.value.clips.firstOrNull { it.id == id }?.startTimeMs ?: 0L)).coerceAtLeast(0L))
-                            vm.addOrUpdateKeyframeOnClip(
+                            val clipStart = p.clips.firstOrNull { it.id == id }?.startTimeMs ?: 0L
+                            val off = a.optLong("timeOffsetMs", (activePlayhead - clipStart).coerceAtLeast(0L))
+                            StudioRuntime.addOrUpdateKeyframeInProject(
+                                projectId = projectId,
                                 clipId = id,
                                 timeOffsetMs = off,
                                 x = if (a.has("x")) a.optDouble("x").toFloat() else null,
@@ -513,7 +566,7 @@ object AiToolExecutor {
                             )
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("clipId", id).put("timeOffsetMs", off),
-                                ChatToolChip(call.name, "Keyframe @ ${"%.1f".format(java.util.Locale.US, off / 1000f)}s", "done"),
+                                ChatToolChip(call.name, "Keyframe @ ${"%.1f".format(Locale.US, off / 1000f)}s", "done"),
                             )
                         }
                     }
@@ -523,9 +576,9 @@ object AiToolExecutor {
                     val title = a.optString("title", "AI Script").take(100)
                     val kind = a.optString("kind", "script")
                     val body = a.optString("body")
-                    val id = vm.addOrUpdateScript(title = title, kind = kind, body = body)
+                    val id = StudioRuntime.addOrUpdateScriptInProject(projectId, title = title, kind = kind, body = body)
                     val imported = if (a.optBoolean("importAsCaptions", false)) {
-                        vm.importCaptionsFromScriptBody(body)
+                        StudioRuntime.importCaptionsFromScriptBodyInProject(projectId, body)
                     } else {
                         0
                     }
@@ -539,9 +592,9 @@ object AiToolExecutor {
                     val url = a.optString("url").trim()
                     val isYt = WebAndMediaTools.extractYouTubeId(url) != null
                     val fetched = if (isYt) {
-                        WebAndMediaTools.inspectYouTubeUrl(vm.getApplication(), url)
+                        WebAndMediaTools.inspectYouTubeUrl(context, url)
                     } else {
-                        WebAndMediaTools.scrapeWebUrl(vm.getApplication(), url)
+                        WebAndMediaTools.scrapeWebUrl(context, url)
                     }
                     val res = fetched.getOrNull()
                     if (res == null) {
@@ -571,7 +624,7 @@ object AiToolExecutor {
                 }
 
                 "open_export" -> {
-                    vm.requestOpenExport()
+                    StudioRuntime.requestExportForProject(projectId)
                     val note = a.optString("note", "Ready to export")
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("opened", true).put("note", note),
@@ -626,11 +679,11 @@ object AiToolExecutor {
         }
     }
 
-    private fun resolveClipId(vm: EditorViewModel, requestedId: String?): String? {
+    private fun resolveClipId(projectId: String, requestedId: String?): String? {
         val clean = requestedId?.trim().orEmpty()
-        val p = vm.currentProject.value
+        val p = StudioRuntime.getProject(projectId) ?: return null
         if (clean.isNotBlank() && p.clips.any { it.id == clean }) return clean
-        val sel = vm.selectedClipId.value
+        val sel = if (StudioRuntime.activeEditorProjectId.value == projectId) StudioRuntime.selectedClipIdHint.value else null
         if (!sel.isNullOrBlank() && p.clips.any { it.id == sel }) return sel
         return p.clips.firstOrNull { it.trackType == TrackType.VIDEO }?.id ?: p.clips.firstOrNull()?.id
     }

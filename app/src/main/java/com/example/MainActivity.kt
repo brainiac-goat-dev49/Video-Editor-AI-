@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppPage
 import com.example.data.AppUpdateManager
+import com.example.data.StudioRuntime
 import com.example.ui.CineAiApp
 import com.example.viewmodel.EditorViewModel
 
@@ -22,9 +23,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATES, false) == true) {
-            openUpdatesSignal.intValue += 1
-        }
+        StudioRuntime.ensureInitialized(applicationContext)
+        handleLaunchIntent(intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -63,8 +63,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATES, false)) {
             openUpdatesSignal.intValue += 1
+        }
+        val projectId = intent.getStringExtra(StudioRuntime.EXTRA_OPEN_PROJECT_ID)
+        if (!projectId.isNullOrBlank()) {
+            StudioRuntime.triggerOpenProjectFromNotification(projectId)
         }
     }
 }

@@ -1,15 +1,22 @@
 package com.example.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class GeminiChatResult(
     val ok: Boolean,
@@ -32,9 +39,30 @@ object GeminiByokClient {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
+
+    private suspend fun executeCancellable(req: Request): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            val call: Call = client.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { resp ->
+                            val code = resp.code
+                            val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                            if (cont.isActive) cont.resume(code to body)
+                        }
+                    }
+                },
+            )
+        }
 
     suspend fun checkModelStatus(apiKey: String, selectedModelId: String): GeminiConnectionStatus =
         withContext(Dispatchers.IO) {
@@ -144,17 +172,27 @@ object GeminiByokClient {
             }
         }
 
-        // Build clean alternating Gemini contents (skip error bubbles)
+        // Build clean alternating Gemini contents (skip error/streaming placeholders and merge consecutive roles)
         val contents = JSONArray()
+        var lastRole: String? = null
         history.takeLast(24).forEach { msg ->
-            if (msg.error) return@forEach
+            if (msg.error || msg.isStreaming) return@forEach
+            val bodyText = msg.text.trim()
+            if (bodyText.isEmpty()) return@forEach
             val role = if (msg.role == ChatRole.USER) "user" else "model"
-            val parts = JSONArray().put(JSONObject().put("text", msg.text))
-            contents.put(
-                JSONObject()
-                    .put("role", role)
-                    .put("parts", parts),
-            )
+            if (contents.length() == 0 && role != "user") return@forEach
+            if (role == lastRole && contents.length() > 0) {
+                val prevObj = contents.optJSONObject(contents.length() - 1)
+                prevObj?.optJSONArray("parts")?.put(JSONObject().put("text", bodyText))
+            } else {
+                val parts = JSONArray().put(JSONObject().put("text", bodyText))
+                contents.put(
+                    JSONObject()
+                        .put("role", role)
+                        .put("parts", parts),
+                )
+                lastRole = role
+            }
         }
         if (contents.length() == 0) {
             return@withContext GeminiChatResult(ok = false, text = "Enter a message first.")
@@ -202,9 +240,11 @@ object GeminiByokClient {
             lastError = errMsg
 
             // If google_search tool caused 400 on this model, retry the SAME model without the tool
-            if (attemptWithTool && errMsg.contains("INVALID_ARGUMENT", ignoreCase = true) ||
-                errMsg.contains("tool", ignoreCase = true) ||
-                errMsg.contains("google_search", ignoreCase = true)
+            if (attemptWithTool && (
+                    errMsg.contains("INVALID_ARGUMENT", ignoreCase = true) ||
+                        errMsg.contains("tool", ignoreCase = true) ||
+                        errMsg.contains("google_search", ignoreCase = true)
+                    )
             ) {
                 val retryPlain = callGenerateContent(
                     encodedKey = encodedKey,
@@ -285,7 +325,7 @@ object GeminiByokClient {
 
         var lastError = "Unable to reach Gemini API."
         for (modelId in modelChain) {
-            val attempt = runCatching {
+            try {
                 val payload = JSONObject().apply {
                     if (systemInstruction.isNotBlank()) {
                         put(
@@ -306,80 +346,89 @@ object GeminiByokClient {
                     .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
                     .post(payload.toString().toRequestBody(jsonMediaType))
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    val bodyStr = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error(parseApiError(bodyStr, resp.code))
-                    val root = JSONObject(bodyStr)
-                    val firstCand = root.optJSONArray("candidates")?.optJSONObject(0)
-                    val parts = firstCand?.optJSONObject("content")?.optJSONArray("parts")
-                    val textBuilder = StringBuilder()
-                    val thoughtBuilder = StringBuilder()
-                    val toolCalls = mutableListOf<GeminiToolCall>()
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val p = parts.optJSONObject(i) ?: continue
-                            val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
-                            if (fc != null) {
-                                val fnName = fc.optString("name")
-                                val args = fc.optJSONObject("args") ?: JSONObject()
-                                if (fnName.isNotBlank()) {
-                                    toolCalls.add(
-                                        GeminiToolCall(
-                                            id = fc.optString("id", "tc_${System.currentTimeMillis()}_$i"),
-                                            name = fnName,
-                                            args = args,
-                                        ),
-                                    )
-                                }
-                                continue
+
+                val (code, bodyStr) = executeCancellable(req)
+                if (code !in 200..299) {
+                    error(parseApiError(bodyStr, code))
+                }
+                val root = JSONObject(bodyStr)
+                val firstCand = root.optJSONArray("candidates")?.optJSONObject(0)
+                val finishReason = firstCand?.optString("finishReason").orEmpty()
+                val parts = firstCand?.optJSONObject("content")?.optJSONArray("parts")
+                val textBuilder = StringBuilder()
+                val thoughtBuilder = StringBuilder()
+                val toolCalls = mutableListOf<GeminiToolCall>()
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
+                        if (fc != null) {
+                            val fnName = fc.optString("name")
+                            val args = fc.optJSONObject("args") ?: JSONObject()
+                            if (fnName.isNotBlank()) {
+                                toolCalls.add(
+                                    GeminiToolCall(
+                                        id = fc.optString("id", "tc_${System.currentTimeMillis()}_$i"),
+                                        name = fnName,
+                                        args = args,
+                                    ),
+                                )
                             }
-                            if (p.optBoolean("thought", false)) {
-                                val th = p.optString("text")
-                                if (th.isNotBlank()) {
-                                    if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
-                                    thoughtBuilder.append(th)
-                                }
-                                continue
+                            continue
+                        }
+                        if (p.optBoolean("thought", false)) {
+                            val th = p.optString("text")
+                            if (th.isNotBlank()) {
+                                if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
+                                thoughtBuilder.append(th)
                             }
-                            val t = p.optString("text")
-                            if (t.isNotEmpty()) {
-                                if (textBuilder.isNotEmpty()) textBuilder.append("\n")
-                                textBuilder.append(t)
-                            }
+                            continue
+                        }
+                        val t = p.optString("text")
+                        if (t.isNotEmpty()) {
+                            if (textBuilder.isNotEmpty()) textBuilder.append("\n")
+                            textBuilder.append(t)
                         }
                     }
-                    val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
-                    GeminiTurnResult(
-                        ok = true,
-                        text = textBuilder.toString().trim(),
-                        thoughtText = thoughtBuilder.toString().trim(),
-                        toolCalls = toolCalls,
-                        rawModelParts = parts,
-                        elapsedSeconds = elapsed,
-                        modelUsed = modelId,
-                    )
                 }
+                val replyText = textBuilder.toString().trim()
+                if (replyText.isEmpty() && toolCalls.isEmpty()) {
+                    val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+                    val reason = finishReason.ifBlank { blockReason }.ifBlank { "EMPTY" }
+                    error("Model $modelId returned empty content ($reason).")
+                }
+                val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
+                return@withContext GeminiTurnResult(
+                    ok = true,
+                    text = replyText,
+                    thoughtText = thoughtBuilder.toString().trim(),
+                    toolCalls = toolCalls,
+                    rawModelParts = parts,
+                    elapsedSeconds = elapsed,
+                    modelUsed = modelId,
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastError = e.message.orEmpty()
+                if (lastError.contains("API_KEY_INVALID", true) ||
+                    lastError.contains("API key not valid", true) ||
+                    lastError.contains("PERMISSION_DENIED", true) ||
+                    lastError.contains("HTTP 401", true) ||
+                    lastError.contains("HTTP 403", true)
+                ) {
+                    break
+                }
+                val canFallback = Regex("404|NOT_FOUND|429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|overloaded|EMPTY|MALFORMED", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(lastError)
+                if (!canFallback) break
             }
-            if (attempt.isSuccess) return@withContext attempt.getOrThrow()
-            lastError = attempt.exceptionOrNull()?.message.orEmpty()
-
-            if (lastError.contains("API_KEY_INVALID", true) ||
-                lastError.contains("API key not valid", true) ||
-                lastError.contains("PERMISSION_DENIED", true) ||
-                lastError.contains("HTTP 401", true) ||
-                lastError.contains("HTTP 403", true)
-            ) {
-                break
-            }
-            val canFallback = Regex("404|NOT_FOUND|429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|overloaded|INVALID_ARGUMENT", RegexOption.IGNORE_CASE)
-                .containsMatchIn(lastError)
-            if (!canFallback) break
         }
         val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
         GeminiTurnResult(ok = false, text = lastError.ifBlank { "Network error contacting Gemini API." }, elapsedSeconds = elapsed)
     }
 
-    private fun callGenerateContent(
+    private suspend fun callGenerateContent(
         encodedKey: String,
         modelId: String,
         systemInstruction: String,
@@ -387,35 +436,35 @@ object GeminiByokClient {
         useGoogleSearchTool: Boolean,
         maxTokens: Int,
         temperature: Float,
-    ): Result<Pair<String, List<GroundingSource>>> = runCatching {
-        val payload = JSONObject().apply {
-            if (systemInstruction.isNotBlank()) {
+    ): Result<Pair<String, List<GroundingSource>>> {
+        return try {
+            val payload = JSONObject().apply {
+                if (systemInstruction.isNotBlank()) {
+                    put(
+                        "system_instruction",
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
+                    )
+                }
+                put("contents", contents)
                 put(
-                    "system_instruction",
-                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
+                    "generationConfig",
+                    JSONObject()
+                        .put("maxOutputTokens", maxTokens.coerceIn(128, 8192))
+                        .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble()),
                 )
+                if (useGoogleSearchTool) {
+                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                }
             }
-            put("contents", contents)
-            put(
-                "generationConfig",
-                JSONObject()
-                    .put("maxOutputTokens", maxTokens.coerceIn(128, 8192))
-                    .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble()),
-            )
-            if (useGoogleSearchTool) {
-                put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-            }
-        }
 
-        val req = Request.Builder()
-            .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
+            val req = Request.Builder()
+                .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(req).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                error(parseApiError(bodyStr, resp.code))
+            val (code, bodyStr) = executeCancellable(req)
+            if (code !in 200..299) {
+                error(parseApiError(bodyStr, code))
             }
             val root = JSONObject(bodyStr)
             val firstCand = root.optJSONArray("candidates")?.optJSONObject(0)
@@ -447,7 +496,11 @@ object GeminiByokClient {
             }
             val reply = textBuilder.toString().trim()
             if (reply.isEmpty()) error("Gemini returned an empty response for $modelId.")
-            reply to sources
+            Result.success(reply to sources)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 

@@ -4,28 +4,25 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AiBackgroundNotice
 import com.example.data.AppPage
 import com.example.data.AppReleaseInfo
 import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateState
 import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
-import com.example.data.ChatPollState
 import com.example.data.ChatRole
-import com.example.data.ChatToolChip
 import com.example.data.ClipKeyframe
 import com.example.data.GeminiByokClient
 import com.example.data.GeminiConnectionStatus
 import com.example.data.GlobalAiConfig
 import com.example.data.LaneMeta
 import com.example.data.LocalMediaHelper
-import com.example.data.NetworkMonitor
-import com.example.data.PersistedStudioState
 import com.example.data.ProjectAiOverride
 import com.example.data.ProjectMediaItem
 import com.example.data.ProjectSort
 import com.example.data.ScriptNote
-import com.example.data.StudioStorage
+import com.example.data.StudioRuntime
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
@@ -37,34 +34,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
-    private val storage = StudioStorage(application)
-    private val networkMonitor = NetworkMonitor(application)
-    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
-    private val initial = storage.load()
+    init {
+        StudioRuntime.ensureInitialized(application)
+    }
 
-    private val _projects = MutableStateFlow(initial.projects)
-    val projects: StateFlow<List<VideoProject>> = _projects.asStateFlow()
+    val isOnline: StateFlow<Boolean> = StudioRuntime.networkMonitor.isOnline
 
-    private val _folders = MutableStateFlow(initial.folders)
-    val folders: StateFlow<List<String>> = _folders.asStateFlow()
-
-    private val _isLightTheme = MutableStateFlow(initial.isLightTheme)
-    val isLightTheme: StateFlow<Boolean> = _isLightTheme.asStateFlow()
-
-    private val _filterFolder = MutableStateFlow(initial.filterFolder)
-    val filterFolder: StateFlow<String> = _filterFolder.asStateFlow()
-
-    private val _sortMode = MutableStateFlow(initial.sortMode)
-    val sortMode: StateFlow<ProjectSort> = _sortMode.asStateFlow()
+    val projects: StateFlow<List<VideoProject>> = StudioRuntime.projects
+    val folders: StateFlow<List<String>> = StudioRuntime.folders
+    val isLightTheme: StateFlow<Boolean> = StudioRuntime.isLightTheme
+    val filterFolder: StateFlow<String> = StudioRuntime.filterFolder
+    val sortMode: StateFlow<ProjectSort> = StudioRuntime.sortMode
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -78,8 +67,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _activePage = MutableStateFlow(AppPage.HOME)
     val activePage: StateFlow<AppPage> = _activePage.asStateFlow()
 
-    private val _globalAiConfig = MutableStateFlow(initial.globalAiConfig)
-    val globalAiConfig: StateFlow<GlobalAiConfig> = _globalAiConfig.asStateFlow()
+    val globalAiConfig: StateFlow<GlobalAiConfig> = StudioRuntime.globalAiConfig
+    val generatingProjectIds: StateFlow<Set<String>> = StudioRuntime.generatingProjectIds
+    val projectAiStatus: StateFlow<Map<String, String>> = StudioRuntime.projectAiStatus
+    val aiNotices: StateFlow<List<AiBackgroundNotice>> = StudioRuntime.aiNotices
+    val openProjectEvent: StateFlow<String?> = StudioRuntime.openProjectEvent
 
     private val _geminiStatus = MutableStateFlow<GeminiConnectionStatus>(GeminiConnectionStatus.Idle)
     val geminiStatus: StateFlow<GeminiConnectionStatus> = _geminiStatus.asStateFlow()
@@ -88,7 +80,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private val _currentProject = MutableStateFlow(
-        initial.projects.firstOrNull { !it.trashed } ?: emptyFallbackProject(),
+        StudioRuntime.projects.value.firstOrNull { !it.trashed } ?: emptyFallbackProject(),
     )
     val currentProject: StateFlow<VideoProject> = _currentProject.asStateFlow()
 
@@ -151,15 +143,52 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
 
     private var statusJob: Job? = null
-    private var chatJob: Job? = null
     private var playJob: Job? = null
     private var updateJob: Job? = null
 
     init {
-        if (networkMonitor.checkCurrentlyOnline()) {
+        StudioRuntime.activeEditorProjectId.value = _currentProject.value.id
+
+        viewModelScope.launch {
+            StudioRuntime.projects.collect { list ->
+                val curId = _currentProject.value.id
+                val match = list.firstOrNull { it.id == curId }
+                if (match != null && match != _currentProject.value) {
+                    _currentProject.value = match
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(StudioRuntime.generatingProjectIds, _currentProject) { ids, cur ->
+                cur.id in ids
+            }.collect { active ->
+                _isChatGenerating.value = active
+            }
+        }
+        viewModelScope.launch {
+            _selectedClipId.collect { id ->
+                StudioRuntime.selectedClipIdHint.value = id
+            }
+        }
+        viewModelScope.launch {
+            _playheadPositionMs.collect { ms ->
+                StudioRuntime.playheadMsHint.value = ms
+            }
+        }
+        viewModelScope.launch {
+            StudioRuntime.openExportProjectEvent.collect { targetId ->
+                if (targetId != null && targetId == _currentProject.value.id) {
+                    _openExportRequested.value = true
+                    StudioRuntime.clearExportProjectEvent()
+                }
+            }
+        }
+
+        val initAi = StudioRuntime.globalAiConfig.value
+        if (StudioRuntime.networkMonitor.checkCurrentlyOnline()) {
             checkGeminiStatus(
-                apiKey = initial.globalAiConfig.apiKey,
-                modelId = initial.globalAiConfig.model,
+                apiKey = initAi.apiKey,
+                modelId = initAi.model,
             )
             if (_updateState.value.autoCheckEnabled) {
                 checkForUpdates(manual = false)
@@ -170,7 +199,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun checkForUpdates(manual: Boolean) {
-        if (!networkMonitor.checkCurrentlyOnline()) {
+        if (!StudioRuntime.networkMonitor.checkCurrentlyOnline()) {
             if (manual) {
                 _updateState.update { it.copy(isChecking = false, errorMessage = "Offline — connect to internet to check GitHub releases.") }
                 showToast("Offline — cannot check updates right now")
@@ -251,7 +280,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        networkMonitor.unregister()
         super.onCleared()
     }
 
@@ -264,30 +292,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private fun persist() {
-        storage.save(
-            PersistedStudioState(
-                projects = _projects.value,
-                folders = _folders.value,
-                filterFolder = _filterFolder.value,
-                sortMode = _sortMode.value,
-                isLightTheme = _isLightTheme.value,
-                globalAiConfig = _globalAiConfig.value,
-            ),
-        )
+        StudioRuntime.persist()
     }
 
     private fun updateCurrentProjectAndList(transform: (VideoProject) -> VideoProject) {
         val updated = transform(_currentProject.value).copy(updatedAt = System.currentTimeMillis())
         _currentProject.value = updated
-        _projects.update { list ->
-            val exists = list.any { it.id == updated.id }
-            if (exists) {
-                list.map { if (it.id == updated.id) updated else it }
-            } else {
-                listOf(updated) + list
-            }
+        StudioRuntime.insertOrReplaceProject(updated)
+    }
+
+    fun setViewedChatProject(projectId: String?) {
+        StudioRuntime.viewedChatProjectId.value = projectId
+        if (!projectId.isNullOrBlank()) {
+            StudioRuntime.clearAiNoticesForProject(projectId)
         }
-        persist()
+    }
+
+    fun dismissAiNotice(noticeId: String) {
+        StudioRuntime.dismissAiNotice(noticeId)
+    }
+
+    fun clearOpenProjectEvent() {
+        StudioRuntime.clearOpenProjectEvent()
+    }
+
+    fun openProjectById(projectId: String): Boolean {
+        val target = StudioRuntime.getProject(projectId) ?: return false
+        selectProject(target)
+        StudioRuntime.clearAiNoticesForProject(projectId)
+        return true
     }
 
     private fun currentSnapshot(): EditorSnapshot {
@@ -351,8 +384,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleTheme() {
-        _isLightTheme.value = !_isLightTheme.value
-        persist()
+        StudioRuntime.setLightTheme(!isLightTheme.value)
     }
 
     fun toggleSearch() {
@@ -366,19 +398,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setFilter(folder: String) {
-        _filterFolder.value = folder
-        persist()
+        StudioRuntime.setFilterFolder(folder)
     }
 
     fun toggleFolderFilter(folder: String) {
-        _filterFolder.value = if (_filterFolder.value == folder) "" else folder
-        persist()
+        StudioRuntime.setFilterFolder(if (filterFolder.value == folder) "" else folder)
     }
 
     fun applyFilterAndSort(folder: String, sort: ProjectSort) {
-        _filterFolder.value = folder
-        _sortMode.value = sort
-        persist()
+        StudioRuntime.setFilterFolder(folder)
+        StudioRuntime.setSortMode(sort)
     }
 
     fun toggleRecentExpanded() {
@@ -392,27 +421,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun addFolder(name: String): Boolean {
         val clean = name.trim()
         if (clean.isEmpty()) return false
-        if (_folders.value.none { it.equals(clean, ignoreCase = true) }) {
-            _folders.update { it + clean }
-            persist()
+        if (folders.value.none { it.equals(clean, ignoreCase = true) }) {
+            StudioRuntime.updateFolders { it + clean }
         }
         return true
     }
 
     fun nextUntitledProjectName(): String {
-        val activeCount = _projects.value.count { !it.trashed }
+        val activeCount = projects.value.count { !it.trashed }
         return "Untitled video ${activeCount + 1}"
     }
 
     fun selectProject(project: VideoProject) {
         stopPlayback()
-        _currentProject.value = project
+        val latest = StudioRuntime.getProject(project.id) ?: project
+        _currentProject.value = latest
+        StudioRuntime.activeEditorProjectId.value = latest.id
         _playheadPositionMs.value = 0L
         _selectedClipId.value = null
         undoStack.clear()
         redoStack.clear()
         _canUndo.value = false
         _canRedo.value = false
+        StudioRuntime.clearAiNoticesForProject(latest.id)
     }
 
     fun createNewProject(
@@ -425,8 +456,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     ): VideoProject {
         stopPlayback()
         val cleanFolder = folder.trim().ifEmpty { "General" }
-        if (_folders.value.none { it == cleanFolder }) {
-            _folders.update { it + cleanFolder }
+        if (folders.value.none { it == cleanFolder }) {
+            StudioRuntime.updateFolders { it + cleanFolder }
         }
         val now = System.currentTimeMillis()
         val newProj = VideoProject(
@@ -442,15 +473,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             createdAt = now,
             updatedAt = now,
         )
-        _projects.update { listOf(newProj) + it }
+        StudioRuntime.insertOrReplaceProject(newProj)
         _currentProject.value = newProj
+        StudioRuntime.activeEditorProjectId.value = newProj.id
         _playheadPositionMs.value = 0L
         _selectedClipId.value = null
         undoStack.clear()
         redoStack.clear()
         _canUndo.value = false
         _canRedo.value = false
-        persist()
         return newProj
     }
 
@@ -522,7 +553,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val proj = createNewProject(
             title = pTitle,
-            folder = _filterFolder.value.ifBlank { "General" },
+            folder = filterFolder.value.ifBlank { "General" },
             aspectRatio = aspectRatio,
             initialDurationMs = totalDur,
             seedClips = timelineClips,
@@ -539,18 +570,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun renameProject(projectId: String, newName: String) {
         val clean = newName.trim()
         if (clean.isEmpty()) return
-        val now = System.currentTimeMillis()
-        _projects.update { list ->
-            list.map { if (it.id == projectId) it.copy(title = clean, updatedAt = now) else it }
-        }
-        if (_currentProject.value.id == projectId) {
-            _currentProject.value = _currentProject.value.copy(title = clean, updatedAt = now)
-        }
-        persist()
+        StudioRuntime.updateProjectById(projectId) { it.copy(title = clean) }
     }
 
     fun duplicateProject(projectId: String) {
-        val original = _projects.value.firstOrNull { it.id == projectId } ?: return
+        val original = StudioRuntime.getProject(projectId) ?: return
         val now = System.currentTimeMillis()
         val copy = original.copy(
             id = UUID.randomUUID().toString(),
@@ -558,83 +582,55 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             createdAt = now,
             updatedAt = now,
         )
-        _projects.update { listOf(copy) + it }
-        persist()
+        StudioRuntime.updateProjects { listOf(copy) + it }
         showToast("Duplicated \"${original.title}\"")
     }
 
     fun moveProjectToFolder(projectId: String, folder: String) {
-        val now = System.currentTimeMillis()
-        _projects.update { list ->
-            list.map { if (it.id == projectId) it.copy(folder = folder, updatedAt = now) else it }
-        }
-        if (_currentProject.value.id == projectId) {
-            _currentProject.value = _currentProject.value.copy(folder = folder, updatedAt = now)
-        }
-        persist()
+        StudioRuntime.updateProjectById(projectId) { it.copy(folder = folder) }
         showToast("Moved to $folder")
     }
 
     fun trashProject(projectId: String) {
-        val now = System.currentTimeMillis()
-        _projects.update { list ->
-            list.map { if (it.id == projectId) it.copy(trashed = true, updatedAt = now) else it }
-        }
-        persist()
+        StudioRuntime.stopAiForProject(projectId)
+        StudioRuntime.clearAiNoticesForProject(projectId)
+        StudioRuntime.updateProjectById(projectId) { it.copy(trashed = true) }
         showToast("Moved to Trash")
     }
 
     fun restoreProject(projectId: String) {
-        val now = System.currentTimeMillis()
-        _projects.update { list ->
-            list.map { if (it.id == projectId) it.copy(trashed = false, updatedAt = now) else it }
-        }
-        persist()
+        StudioRuntime.updateProjectById(projectId) { it.copy(trashed = false) }
         showToast("Restored project")
     }
 
     fun deleteProjectForever(projectId: String) {
-        _projects.update { list -> list.filterNot { it.id == projectId } }
-        persist()
+        StudioRuntime.stopAiForProject(projectId)
+        StudioRuntime.clearAiNoticesForProject(projectId)
+        StudioRuntime.updateProjects { list -> list.filterNot { it.id == projectId } }
         showToast("Deleted forever")
     }
 
     fun emptyTrash() {
-        _projects.update { list -> list.filterNot { it.trashed } }
-        persist()
+        projects.value.filter { it.trashed }.forEach { StudioRuntime.stopAiForProject(it.id) }
+        StudioRuntime.updateProjects { list -> list.filterNot { it.trashed } }
         showToast("Trash emptied")
     }
 
     fun updateGlobalAiConfig(config: GlobalAiConfig, showToast: Boolean = true) {
-        _globalAiConfig.value = config
-        persist()
+        StudioRuntime.setGlobalAiConfig(config)
         if (showToast) showToast("AI defaults saved")
     }
 
     fun resetGlobalAiConfig() {
-        val keepKey = _globalAiConfig.value.apiKey
+        val keepKey = globalAiConfig.value.apiKey
         val reset = GlobalAiConfig(apiKey = keepKey)
-        _globalAiConfig.value = reset
-        persist()
+        StudioRuntime.setGlobalAiConfig(reset)
         checkGeminiStatus(reset.apiKey, reset.model)
         showToast("Reset to defaults")
     }
 
-    fun effectiveAiConfigForCurrentProject(): GlobalAiConfig {
-        val g = _globalAiConfig.value
-        val ov = _currentProject.value.aiOverride ?: return g
-        return GlobalAiConfig(
-            model = ov.model ?: g.model,
-            imageModel = ov.imageModel ?: g.imageModel,
-            ttsModel = ov.ttsModel ?: g.ttsModel,
-            voice = ov.voice ?: g.voice,
-            maxTokens = ov.maxTokens ?: g.maxTokens,
-            temperature = ov.temperature ?: g.temperature,
-            confirmManual = ov.confirmManual ?: g.confirmManual,
-            systemInstruction = ov.systemInstruction ?: g.systemInstruction,
-            apiKey = ov.apiKey ?: g.apiKey,
-        )
-    }
+    fun effectiveAiConfigForCurrentProject(): GlobalAiConfig =
+        StudioRuntime.effectiveAiConfigForProject(_currentProject.value)
 
     fun saveProjectAiOverride(override: ProjectAiOverride?) {
         updateCurrentProjectAndList { p -> p.copy(aiOverride = override) }
@@ -662,230 +658,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         updateCurrentProjectAndList { p -> p.copy(aiOverride = existingOv.copy(confirmManual = next)) }
     }
 
-    private fun buildLiveProjectSnapshot(): String {
-        val p = _currentProject.value
-        return buildString {
-            appendLine("LIVE PROJECT SNAPSHOT:")
-            appendLine("- Title: ${p.title} | Aspect: ${p.aspectRatio} | Duration: ${p.durationMs}ms | Playhead: ${_playheadPositionMs.value}ms")
-            appendLine("- Selected clip: ${_selectedClipId.value ?: "none"} | Active lane: ${_activeLaneId.value}")
-            appendLine("- Clips (${p.clips.size}):")
-            p.clips.take(30).forEach { c ->
-                append("  * [${c.id}] lane=${c.trackId} type=${c.trackType.name} name=\"${c.name}\" ${c.startTimeMs}..${c.startTimeMs + c.durationMs}ms")
-                if (c.fx != "none") append(" fx=${c.fx}")
-                if (c.animation != "none") append(" anim=${c.animation}")
-                if (c.maskShape != "none") append(" mask=${c.maskShape}")
-                if (c.keyframes.isNotEmpty()) append(" kf=${c.keyframes.size}")
-                if (!c.textContent.isNullOrBlank()) append(" text=\"${c.textContent.take(60)}\"")
-                appendLine()
-            }
-            if (p.scripts.isNotEmpty()) {
-                appendLine("- Saved scripts (${p.scripts.size}): " + p.scripts.take(8).joinToString { "\"${it.title}\" (${it.kind})" })
-            }
-        }
-    }
-
-    private fun buildAutonomousContents(history: List<ChatMessage>): JSONArray {
-        val arr = JSONArray()
-        history.takeLast(20).forEach { msg ->
-            if (msg.error) return@forEach
-            val role = if (msg.role == ChatRole.USER) "user" else "model"
-            val parts = JSONArray().put(JSONObject().put("text", msg.text))
-            arr.put(JSONObject().put("role", role).put("parts", parts))
-        }
-        return arr
-    }
-
-    private fun launchAutonomousAiTurn(history: List<ChatMessage>) {
-        val eff = effectiveAiConfigForCurrentProject()
-        val webOn = _currentProject.value.webSearch
-
-        if (!isOnline.value) {
-            val proj = _currentProject.value
-            val offlineMsg = ChatMessage(
-                id = "a_${System.currentTimeMillis()}",
-                role = ChatRole.AI,
-                text = "You're currently offline. Your project \"${proj.title}\" (${proj.clips.size} clips, ${proj.scripts.size} scripts) is safely saved on-device — all timeline editing, layers, effects, keyframes, scripts, and MP4 export keep working offline. Reconnect to send prompts to Gemini.",
-                seconds = 0f,
-                error = false,
-            )
-            updateCurrentProjectAndList { p ->
-                val msgs = p.messages + offlineMsg
-                p.copy(messages = msgs, messageCount = msgs.size)
-            }
-            return
-        }
-
-        _isChatGenerating.value = true
-        chatJob?.cancel()
-        chatJob = viewModelScope.launch {
-            val startedAt = System.currentTimeMillis()
-            val liveSearchResults = if (webOn) {
-                val lastQuery = history.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty().take(160)
-                if (lastQuery.isNotBlank()) WebAndMediaTools.searchWeb(lastQuery, maxResults = 5) else emptyList()
-            } else {
-                emptyList()
-            }
-            val liveSources = liveSearchResults.map { com.example.data.GroundingSource(title = it.title, url = it.url) }
-            val effectiveSystem = buildString {
-                append(eff.systemInstruction.trim())
-                append("\n\n")
-                append(buildLiveProjectSnapshot())
-                if (eff.confirmManual) {
-                    append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input with clear options.")
-                } else {
-                    append("\nAUTONOMOUS MODE: ON. Act directly with tools to complete the user's request, and use ask_user_input only when a genuine creative choice should be confirmed.")
-                }
-                if (liveSearchResults.isNotEmpty()) {
-                    append("\n\nLIVE WEB SEARCH CONTEXT (cite relevant links naturally):\n")
-                    liveSearchResults.forEachIndexed { idx, r ->
-                        append("${idx + 1}. ${r.title} (${r.url})\n")
-                        if (r.snippet.isNotBlank()) append("   ${r.snippet}\n")
-                    }
-                }
-            }
-
-            val contents = buildAutonomousContents(history)
-            val allChips = mutableListOf<ChatToolChip>()
-            if (webOn) {
-                allChips.add(
-                    ChatToolChip(
-                        name = "web_search",
-                        label = if (liveSources.isNotEmpty()) "Searched web (${liveSources.size})" else "Web grounding",
-                        status = "done",
-                    ),
-                )
-            }
-            val thoughts = mutableListOf<String>()
-            val replyParts = mutableListOf<String>()
-            var pendingPoll: ChatPollState? = null
-            var lastModelUsed = eff.model
-            var succeeded = false
-            var fallbackErrorText = ""
-
-            for (turn in 0 until 6) {
-                val turnRes = GeminiByokClient.generateAutonomousTurn(
-                    apiKey = eff.apiKey,
-                    selectedModelId = eff.model,
-                    systemInstruction = effectiveSystem,
-                    contents = contents,
-                    maxTokens = eff.maxTokens,
-                    temperature = eff.temperature,
-                )
-                if (!turnRes.ok) {
-                    fallbackErrorText = turnRes.text
-                    break
-                }
-                succeeded = true
-                if (turnRes.modelUsed.isNotBlank()) lastModelUsed = turnRes.modelUsed
-                if (turnRes.thoughtText.isNotBlank()) thoughts.add(turnRes.thoughtText)
-                if (turnRes.text.isNotBlank()) replyParts.add(turnRes.text)
-
-                if (turnRes.toolCalls.isEmpty()) break
-
-                // Record model turn parts (with functionCall) in conversation contents
-                val modelParts = turnRes.rawModelParts ?: JSONArray().apply {
-                    turnRes.toolCalls.forEach { tc ->
-                        put(JSONObject().put("functionCall", JSONObject().put("name", tc.name).put("args", tc.args)))
-                    }
-                }
-                contents.put(JSONObject().put("role", "model").put("parts", modelParts))
-
-                val fnRespParts = JSONArray()
-                var shouldPause = false
-                for (tc in turnRes.toolCalls) {
-                    val exec = AiToolExecutor.execute(this@EditorViewModel, tc)
-                    allChips.add(exec.chip)
-                    if (exec.poll != null) pendingPoll = exec.poll
-                    if (exec.pauseLoop) shouldPause = true
-                    fnRespParts.put(
-                        JSONObject().put(
-                            "functionResponse",
-                            JSONObject()
-                                .put("name", tc.name)
-                                .put("response", exec.responseJson),
-                        ),
-                    )
-                }
-                contents.put(JSONObject().put("role", "user").put("parts", fnRespParts))
-
-                if (shouldPause) break
-            }
-
-            if (!succeeded) {
-                // Graceful fallback to plain generateChatReply if tool schema failed for any reason
-                val fallback = GeminiByokClient.generateChatReply(
-                    apiKey = eff.apiKey,
-                    selectedModelId = eff.model,
-                    systemInstruction = effectiveSystem,
-                    history = history,
-                    webSearch = false,
-                    maxTokens = eff.maxTokens,
-                    temperature = eff.temperature,
-                )
-                val finalChips = allChips + ChatToolChip(
-                    name = "gemini",
-                    label = fallback.modelUsed.ifBlank { eff.model },
-                    status = if (fallback.ok) "done" else "err",
-                )
-                val aiMsg = ChatMessage(
-                    id = "a_${System.currentTimeMillis()}",
-                    role = ChatRole.AI,
-                    text = if (fallback.ok) fallback.text else fallbackErrorText.ifBlank { fallback.text },
-                    seconds = fallback.elapsedSeconds,
-                    error = !fallback.ok,
-                    tools = finalChips,
-                    sources = liveSources + fallback.sources,
-                )
-                updateCurrentProjectAndList { p ->
-                    val msgs = p.messages + aiMsg
-                    p.copy(messages = msgs, messageCount = msgs.size)
-                }
-            } else {
-                val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
-                allChips.add(ChatToolChip(name = "gemini", label = lastModelUsed, status = "done"))
-                val finalText = when {
-                    replyParts.isNotEmpty() -> replyParts.joinToString("\n\n").trim()
-                    pendingPoll != null -> pendingPoll.question
-                    else -> "Done — updated your project timeline."
-                }
-                val aiMsg = ChatMessage(
-                    id = "a_${System.currentTimeMillis()}",
-                    role = ChatRole.AI,
-                    text = finalText,
-                    thoughtText = thoughts.joinToString("\n\n").trim(),
-                    seconds = elapsed,
-                    error = false,
-                    tools = allChips,
-                    sources = liveSources,
-                    poll = pendingPoll,
-                )
-                updateCurrentProjectAndList { p ->
-                    val msgs = p.messages + aiMsg
-                    p.copy(messages = msgs, messageCount = msgs.size)
-                }
-            }
-            _isChatGenerating.value = false
-        }
-    }
-
     fun sendChatMessage(rawText: String) {
         val clean = rawText.trim()
-        if (clean.isEmpty() || _isChatGenerating.value) return
+        val projId = _currentProject.value.id
+        if (clean.isEmpty() || StudioRuntime.isProjectGenerating(projId)) return
 
         val userMsg = ChatMessage(
             id = "u_${System.currentTimeMillis()}",
             role = ChatRole.USER,
             text = clean,
         )
-        val updatedHistory = _currentProject.value.messages + userMsg
-        updateCurrentProjectAndList { p ->
-            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+        StudioRuntime.updateProjectById(projId) { p ->
+            val updated = p.messages.filterNot { it.isStreaming } + userMsg
+            p.copy(messages = updated, messageCount = updated.size)
         }
-        launchAutonomousAiTurn(updatedHistory)
+        StudioRuntime.startAiConversation(projId)
     }
 
     fun submitPollAnswer(messageId: String, selectedLabels: List<String>, customText: String) {
-        if (_isChatGenerating.value) return
+        val projId = _currentProject.value.id
+        if (StudioRuntime.isProjectGenerating(projId)) return
         val cleanCustom = customText.trim()
         val combined = buildList {
             addAll(selectedLabels.map { it.trim() }.filter { it.isNotEmpty() })
@@ -901,40 +693,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             role = ChatRole.USER,
             text = answerSummary,
         )
-        val updatedHistory = _currentProject.value.messages.map { m ->
-            if (m.id == messageId && m.poll != null) {
-                m.copy(
-                    poll = m.poll.copy(
-                        submitted = true,
-                        selectedLabels = selectedLabels,
-                        customAnswer = cleanCustom,
-                    ),
-                )
-            } else {
-                m
-            }
-        } + userMsg
-        updateCurrentProjectAndList { p ->
-            p.copy(messages = updatedHistory, messageCount = updatedHistory.size)
+        StudioRuntime.updateProjectById(projId) { p ->
+            val updated = p.messages.filterNot { it.isStreaming }.map { m ->
+                if (m.id == messageId && m.poll != null) {
+                    m.copy(
+                        poll = m.poll.copy(
+                            submitted = true,
+                            selectedLabels = selectedLabels,
+                            customAnswer = cleanCustom,
+                        ),
+                    )
+                } else {
+                    m
+                }
+            } + userMsg
+            p.copy(messages = updated, messageCount = updated.size)
         }
-        launchAutonomousAiTurn(updatedHistory)
+        StudioRuntime.startAiConversation(projId)
     }
 
     fun regenerateLastAiMessage() {
-        if (_isChatGenerating.value) return
-        val msgs = _currentProject.value.messages
+        val proj = _currentProject.value
+        val projId = proj.id
+        if (StudioRuntime.isProjectGenerating(projId)) return
+        val msgs = proj.messages.filterNot { it.isStreaming }
         val lastUser = msgs.lastOrNull { it.role == ChatRole.USER } ?: return
         val trimmed = if (msgs.lastOrNull()?.role == ChatRole.AI) msgs.dropLast(1) else msgs
-        updateCurrentProjectAndList { p -> p.copy(messages = trimmed, messageCount = trimmed.size) }
+        StudioRuntime.updateProjectById(projId) { p ->
+            p.copy(messages = trimmed, messageCount = trimmed.size)
+        }
         if (!isOnline.value) {
             showToast("Reconnect to regenerate response")
             return
         }
         if (lastUser.text.isBlank()) showToast("Regenerated")
-        launchAutonomousAiTurn(trimmed)
+        StudioRuntime.startAiConversation(projId)
     }
 
     fun addScrapedContextToChat(title: String, url: String, content: String) {
+        val projId = _currentProject.value.id
         val excerpt = content.trim().take(6000)
         val kind = if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) "youtube" else "link"
         val body = buildString {
@@ -956,13 +753,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             attachments = listOf(ChatAttachment(name = title.take(44), kind = kind, uri = url)),
             sources = listOf(com.example.data.GroundingSource(title = title.take(40), url = url)),
         )
-        val nextHistory = _currentProject.value.messages + msg
-        updateCurrentProjectAndList { p ->
-            p.copy(messages = nextHistory, messageCount = nextHistory.size)
+        StudioRuntime.updateProjectById(projId) { p ->
+            val next = p.messages.filterNot { it.isStreaming } + msg
+            p.copy(messages = next, messageCount = next.size)
         }
-        if (kind == "youtube" && isOnline.value && effectiveAiConfigForCurrentProject().apiKey.isNotBlank() && !_isChatGenerating.value) {
+        if (kind == "youtube" && isOnline.value && effectiveAiConfigForCurrentProject().apiKey.isNotBlank() && !StudioRuntime.isProjectGenerating(projId)) {
             showToast("YouTube context attached — analyzing with AI…")
-            launchAutonomousAiTurn(nextHistory)
+            StudioRuntime.startAiConversation(projId)
         } else {
             showToast("Attached web context to chat")
         }
@@ -1059,15 +856,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopChatGeneration() {
-        chatJob?.cancel()
-        chatJob = null
-        _isChatGenerating.value = false
+        StudioRuntime.stopAiForProject(_currentProject.value.id)
         showToast("Stopped")
     }
 
     fun clearCurrentChat() {
-        stopChatGeneration()
-        updateCurrentProjectAndList { p -> p.copy(messages = emptyList(), messageCount = 0) }
+        val projId = _currentProject.value.id
+        StudioRuntime.stopAiForProject(projId)
+        StudioRuntime.updateProjectById(projId) { p -> p.copy(messages = emptyList(), messageCount = 0) }
         showToast("Chat cleared")
     }
 
@@ -2449,7 +2245,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
         createNewProject(
             title = title.ifBlank { "AI Poster" },
-            folder = _filterFolder.value.ifBlank { "General" },
+            folder = filterFolder.value.ifBlank { "General" },
             aspectRatio = aspectRatio,
             initialDurationMs = 5000L,
             seedClips = listOf(clip),
@@ -2505,7 +2301,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         createNewProject(
             title = title,
-            folder = _filterFolder.value.ifBlank { "General" },
+            folder = filterFolder.value.ifBlank { "General" },
             aspectRatio = "9:16",
             initialDurationMs = totalMs,
             seedClips = clips,
@@ -2548,7 +2344,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
             createNewProject(
                 title = sb.title,
-                folder = _filterFolder.value.ifBlank { "General" },
+                folder = filterFolder.value.ifBlank { "General" },
                 aspectRatio = aspect,
                 initialDurationMs = maxDur,
                 seedClips = sb.scenes,

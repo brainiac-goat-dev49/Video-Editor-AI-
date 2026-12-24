@@ -113,6 +113,9 @@ fun HomeScreen(
     val recentExpanded by viewModel.recentExpanded.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val generatingProjectIds by viewModel.generatingProjectIds.collectAsStateWithLifecycle()
+    val projectAiStatus by viewModel.projectAiStatus.collectAsStateWithLifecycle()
+    val aiNotices by viewModel.aiNotices.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var permTick by remember { mutableIntStateOf(0) }
@@ -258,7 +261,7 @@ fun HomeScreen(
                                 icon = StudioIcons.Bell,
                                 contentDescription = "Updates",
                                 onClick = { showBellMenu = true },
-                                badgeCount = recentUpdated.size + if (updateState.hasUpdate) 1 else 0,
+                                badgeCount = recentUpdated.size + aiNotices.size + generatingProjectIds.size + if (updateState.hasUpdate) 1 else 0,
                                 modifier = Modifier.testTag("hm_bell_btn"),
                             )
                             DropdownMenu(
@@ -328,6 +331,74 @@ fun HomeScreen(
                                     },
                                 )
                                 HorizontalDivider(color = palette.line, modifier = Modifier.padding(vertical = 4.dp))
+                                if (generatingProjectIds.isNotEmpty() || aiNotices.isNotEmpty()) {
+                                    Text(
+                                        text = "AI BACKGROUND TASKS",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.7.sp,
+                                        color = palette.mut,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    )
+                                    generatingProjectIds.forEach { gid ->
+                                        val proj = projects.firstOrNull { it.id == gid }
+                                        if (proj != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Working: ${proj.title.take(22)}",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFFF59E0B),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(StudioIcons.Spark, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                                },
+                                                onClick = {
+                                                    showBellMenu = false
+                                                    viewModel.selectProject(proj)
+                                                    onNavigateToEditor()
+                                                },
+                                            )
+                                        }
+                                    }
+                                    aiNotices.forEach { notice ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (notice.needsAction) {
+                                                        "Action needed: ${notice.projectTitle.take(20)}"
+                                                    } else {
+                                                        "Done: ${notice.projectTitle.take(24)}"
+                                                    },
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (notice.needsAction) Color(0xFFF59E0B) else Color(0xFF10B981),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    StudioIcons.Spark,
+                                                    null,
+                                                    tint = if (notice.needsAction) Color(0xFFF59E0B) else Color(0xFF10B981),
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                showBellMenu = false
+                                                if (viewModel.openProjectById(notice.projectId)) {
+                                                    onNavigateToEditor()
+                                                }
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(color = palette.line, modifier = Modifier.padding(vertical = 4.dp))
+                                }
                                 if (recentUpdated.isEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("Nothing new today", fontSize = 13.sp, color = palette.txt) },
@@ -381,6 +452,123 @@ fun HomeScreen(
                             showAmberDot = true,
                             modifier = Modifier.testTag("hm_profile_btn"),
                         )
+                    }
+                }
+            }
+
+            // 1a. Live Background AI Status / Completion & Action Notices
+            if (aiNotices.isNotEmpty() || generatingProjectIds.isNotEmpty()) {
+                val topNotice = aiNotices.firstOrNull()
+                item {
+                    if (topNotice != null) {
+                        val accent = if (topNotice.needsAction) Color(0xFFF59E0B) else Color(0xFF10B981)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 2.dp, end = 2.dp, bottom = 12.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(accent.copy(alpha = 0.12f))
+                                .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (viewModel.openProjectById(topNotice.projectId)) {
+                                        onNavigateToEditor()
+                                    }
+                                }
+                                .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp)
+                                .testTag("hm_ai_notice_card"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(StudioIcons.Spark, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (topNotice.needsAction) {
+                                        "Action Needed · ${topNotice.projectTitle}"
+                                    } else {
+                                        "AI Completed · ${topNotice.projectTitle}"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.txt,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = topNotice.summary,
+                                    fontSize = 11.5.sp,
+                                    color = palette.mut,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.dismissAiNotice(topNotice.id) },
+                                modifier = Modifier.testTag("hm_ai_notice_dismiss_btn"),
+                            ) {
+                                Icon(StudioIcons.X, contentDescription = "Dismiss notification", tint = palette.mut, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    } else if (generatingProjectIds.isNotEmpty()) {
+                        val firstId = generatingProjectIds.first()
+                        val activeProj = projects.firstOrNull { it.id == firstId }
+                        val statusText = projectAiStatus[firstId].orEmpty().ifBlank { "Thinking…" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 2.dp, end = 2.dp, bottom = 12.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.acc.copy(alpha = 0.12f))
+                                .border(1.dp, palette.acc.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (activeProj != null) {
+                                        viewModel.selectProject(activeProj)
+                                        onNavigateToEditor()
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                .testTag("hm_ai_running_card"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(palette.acc),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(StudioIcons.Spark, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (generatingProjectIds.size == 1) {
+                                        "AI Working · ${activeProj?.title.orEmpty()}"
+                                    } else {
+                                        "AI Working on ${generatingProjectIds.size} projects"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.txt,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$statusText — tap to view chat",
+                                    fontSize = 11.5.sp,
+                                    color = palette.mut,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -722,9 +910,14 @@ fun HomeScreen(
                 }
             } else {
                 items(visibleProjects, key = { it.id }) { project ->
+                    val isAiWorking = project.id in generatingProjectIds
+                    val notice = aiNotices.firstOrNull { it.projectId == project.id }
                     HmRecentProjectRow(
                         project = project,
                         folders = folders,
+                        aiWorking = isAiWorking,
+                        aiActionNeeded = notice?.needsAction == true,
+                        aiDoneNotice = notice != null && !notice.needsAction,
                         onOpen = {
                             viewModel.selectProject(project)
                             onNavigateToEditor()
@@ -1089,6 +1282,9 @@ private fun HmFolderCard(
 private fun HmRecentProjectRow(
     project: VideoProject,
     folders: List<String>,
+    aiWorking: Boolean = false,
+    aiActionNeeded: Boolean = false,
+    aiDoneNotice: Boolean = false,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1137,14 +1333,41 @@ private fun HmRecentProjectRow(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = project.title.ifBlank { "Untitled" },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.txt,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = project.title.ifBlank { "Untitled" },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.txt,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (aiWorking || aiActionNeeded || aiDoneNotice) {
+                        val (pillBg, pillFg, pillText) = when {
+                            aiWorking -> Triple(Color(0x26F59E0B), Color(0xFFF59E0B), "AI Working")
+                            aiActionNeeded -> Triple(Color(0x26F59E0B), Color(0xFFF59E0B), "Action")
+                            else -> Triple(Color(0x2610B981), Color(0xFF10B981), "AI Ready")
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(pillBg)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = pillText,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = pillFg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = metaStr,

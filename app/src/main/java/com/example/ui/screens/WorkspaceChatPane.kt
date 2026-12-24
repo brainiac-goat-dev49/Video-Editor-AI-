@@ -47,6 +47,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -96,6 +97,7 @@ import com.example.viewmodel.EditorViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -105,10 +107,13 @@ fun WorkspaceChatPane(
     onBack: () -> Unit,
     onRenameClick: () -> Unit,
     onOpenScripts: () -> Unit,
+    isChatVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
-    val isGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
+    val generatingIds by viewModel.generatingProjectIds.collectAsStateWithLifecycle()
+    val isGenerating = project.id in generatingIds
+    val otherBackgroundCount = (generatingIds - project.id).size
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val geminiStatus by viewModel.geminiStatus.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
@@ -119,6 +124,13 @@ fun WorkspaceChatPane(
     var showSettingsPop by remember { mutableStateOf(false) }
     var showUrlModal by remember { mutableStateOf(false) }
     val thinkExpandedMap = remember(project.id) { mutableStateMapOf<String, Boolean>() }
+
+    DisposableEffect(project.id, isChatVisible) {
+        viewModel.setViewedChatProject(if (isChatVisible) project.id else null)
+        onDispose {
+            viewModel.setViewedChatProject(null)
+        }
+    }
 
     val effAi = viewModel.effectiveAiConfigForCurrentProject()
     val confirmOn = effAi.confirmManual
@@ -152,8 +164,14 @@ fun WorkspaceChatPane(
     }
 
     val imeVisible = WindowInsets.isImeVisible
+    val lastMsg = project.messages.lastOrNull()
 
-    LaunchedEffect(project.messages.size) {
+    LaunchedEffect(
+        project.messages.size,
+        lastMsg?.isStreaming,
+        lastMsg?.text?.length,
+        lastMsg?.tools?.size,
+    ) {
         if (project.messages.isNotEmpty()) {
             listState.animateScrollToItem(project.messages.lastIndex)
         }
@@ -259,13 +277,19 @@ fun WorkspaceChatPane(
                 )
                 Text(
                     text = when {
-                        isGenerating -> "Thinking"
+                        isGenerating -> "Working"
+                        otherBackgroundCount > 0 -> "$otherBackgroundCount BG"
                         !isOnline -> "Offline"
                         else -> "Ready"
                     },
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (!isOnline) Color(0xFFFDBA74) else palette.mut,
+                    color = when {
+                        isGenerating -> Color(0xFFF59E0B)
+                        otherBackgroundCount > 0 -> palette.acc
+                        !isOnline -> Color(0xFFFDBA74)
+                        else -> palette.mut
+                    },
                 )
             }
             // Scripts button (#scriptsBtn)
@@ -356,6 +380,9 @@ fun WorkspaceChatPane(
                         onToggleThink = {
                             val cur = thinkExpandedMap[msg.id] ?: false
                             thinkExpandedMap[msg.id] = !cur
+                        },
+                        onStopGenerating = {
+                            viewModel.stopChatGeneration()
                         },
                         onSubmitPoll = { selected, custom ->
                             viewModel.submitPollAnswer(msg.id, selected, custom)
@@ -635,6 +662,7 @@ private fun ChatMessageBubble(
     isLastAi: Boolean,
     thinkExpanded: Boolean,
     onToggleThink: () -> Unit,
+    onStopGenerating: () -> Unit,
     onSubmitPoll: (selectedLabels: List<String>, customText: String) -> Unit,
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
@@ -646,6 +674,19 @@ private fun ChatMessageBubble(
     val isUser = message.role == ChatRole.USER
     val timeStr = remember(message.timestamp) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestamp))
+    }
+    var liveElapsedSec by remember(message.id, message.isStreaming) {
+        mutableFloatStateOf(message.seconds)
+    }
+    LaunchedEffect(message.id, message.isStreaming, message.timestamp) {
+        if (message.isStreaming) {
+            while (true) {
+                liveElapsedSec = ((System.currentTimeMillis() - message.timestamp).coerceAtLeast(0L)) / 1000f
+                delay(150L)
+            }
+        } else {
+            liveElapsedSec = message.seconds
+        }
     }
 
     val bubbleShape = if (isUser) {
@@ -697,16 +738,55 @@ private fun ChatMessageBubble(
                     color = when {
                         isUser -> Color.Transparent
                         message.error -> Color(0x73EF4444)
+                        message.isStreaming -> palette.acc.copy(alpha = 0.6f)
                         else -> palette.line
                     },
                     shape = bubbleShape,
                 )
                 .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
+            // Instant live status pill while waiting / streaming
+            if (!isUser && message.isStreaming) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.acc.copy(alpha = 0.14f))
+                        .border(1.dp, palette.acc.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("ws_live_ai_status"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFF59E0B)),
+                    )
+                    Text(
+                        text = message.statusLabel.ifBlank { "Thinking…" },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.txt,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${"%.1f".format(Locale.US, liveElapsedSec)}s",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.acc,
+                    )
+                }
+            }
+
             // Collapsible details.think (thoughtText / toolChips / timing)
             val hasThought = message.thoughtText.isNotBlank()
             val hasTools = message.tools.isNotEmpty()
-            val showThink = !isUser && (hasThought || hasTools || message.seconds > 0f)
+            val showThink = !isUser && (hasThought || hasTools || (!message.isStreaming && message.seconds > 0f))
             if (showThink) {
                 val thinkBg = if (palette.isLight) Color(0xFFF8FAFC) else Color(0x85020617)
                 val thinkBorder = if (palette.isLight) Color(0x406366F1) else Color(0x3D818CF8)
@@ -823,16 +903,25 @@ private fun ChatMessageBubble(
             }
 
             // Message body (.bodyMd / .msgErr)
-            Text(
-                text = message.text,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = when {
-                    isUser -> Color.White
-                    message.error -> palette.dangerText
-                    else -> palette.txt
-                },
-            )
+            if (message.isStreaming && message.text.isBlank()) {
+                Text(
+                    text = "Generating response… you can switch projects or leave the app and I'll notify you when ready.",
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = palette.mut,
+                )
+            } else {
+                Text(
+                    text = message.text,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = when {
+                        isUser -> Color.White
+                        message.error -> palette.dangerText
+                        else -> palette.txt
+                    },
+                )
+            }
 
             // .msgAttGrid attachment cards
             if (message.attachments.isNotEmpty()) {
@@ -912,67 +1001,94 @@ private fun ChatMessageBubble(
                 }
             }
 
-            // .msgMeta (timestamp + Copy + Regenerate)
+            // .msgMeta (timestamp + Stop OR Copy + Regenerate)
             Spacer(modifier = Modifier.height(9.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = timeStr,
+                    text = if (message.isStreaming) "Live" else timeStr,
                     fontSize = 11.sp,
                     color = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
                 )
                 val metaBorder = if (isUser) Color.White.copy(alpha = 0.35f) else palette.line
                 val metaFg = if (isUser) Color.White else palette.mut
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(9.dp))
-                        .border(1.dp, metaBorder, RoundedCornerShape(9.dp))
-                        .clickable(onClick = onCopy)
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
-                        .testTag("ws_msg_copy_btn"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        StudioIcons.Copy,
-                        contentDescription = "Copy",
-                        tint = metaFg,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = "Copy",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = metaFg,
-                    )
-                }
-                if (isLastAi) {
+                if (message.isStreaming) {
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .border(1.dp, Color(0x88EF4444), RoundedCornerShape(9.dp))
+                            .clickable(onClick = onStopGenerating)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("ws_live_stop_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            StudioIcons.X,
+                            contentDescription = "Stop AI",
+                            tint = Color(0xFFF87171),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "Stop",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF87171),
+                        )
+                    }
+                } else {
                     Row(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(9.dp))
                             .border(1.dp, metaBorder, RoundedCornerShape(9.dp))
-                            .clickable(onClick = onRegenerate)
+                            .clickable(onClick = onCopy)
                             .padding(horizontal = 9.dp, vertical = 5.dp)
-                            .testTag("ws_msg_regen_btn"),
+                            .testTag("ws_msg_copy_btn"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
-                            StudioIcons.Regen,
-                            contentDescription = "Regenerate response",
+                            StudioIcons.Copy,
+                            contentDescription = "Copy",
                             tint = metaFg,
                             modifier = Modifier.size(12.dp),
                         )
                         Text(
-                            text = "Regenerate",
+                            text = "Copy",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = metaFg,
                         )
+                    }
+                    if (isLastAi) {
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(9.dp))
+                                .border(1.dp, metaBorder, RoundedCornerShape(9.dp))
+                                .clickable(onClick = onRegenerate)
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .testTag("ws_msg_regen_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                StudioIcons.Regen,
+                                contentDescription = "Regenerate response",
+                                tint = metaFg,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "Regenerate",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = metaFg,
+                            )
+                        }
                     }
                 }
             }

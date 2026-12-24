@@ -88,11 +88,25 @@ fun CineAiApp(
         val folders by editorViewModel.folders.collectAsStateWithLifecycle()
         val toastMessage by editorViewModel.toastMessage.collectAsStateWithLifecycle()
         val updateState by editorViewModel.updateState.collectAsStateWithLifecycle()
+        val openProjectEvent by editorViewModel.openProjectEvent.collectAsStateWithLifecycle()
         val imeVisible = WindowInsets.isImeVisible
 
         var showNewProjectModal by remember { mutableStateOf(false) }
         var showDocsVideoGenModal by remember { mutableStateOf(false) }
         var newProjectInitialFolder by remember { mutableStateOf("General") }
+
+        LaunchedEffect(openProjectEvent) {
+            val targetId = openProjectEvent
+            if (!targetId.isNullOrBlank()) {
+                if (editorViewModel.openProjectById(targetId)) {
+                    editorViewModel.openPage(AppPage.HOME)
+                    if (navController.currentDestination?.route != "editor") {
+                        navController.navigate("editor")
+                    }
+                }
+                editorViewModel.clearOpenProjectEvent()
+            }
+        }
 
         LaunchedEffect(toastMessage) {
             if (toastMessage != null) {

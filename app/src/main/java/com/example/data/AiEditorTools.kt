@@ -60,7 +60,9 @@ object AiEditorTools {
             decl(
                 name = "get_timeline_state",
                 description = "Inspect the current project metadata, aspect ratio, playhead, lanes, clips (id, lane, start/duration, fx, mask, keyframes), and saved scripts.",
-                properties = emptyMap(),
+                properties = mapOf(
+                    "includeScripts" to prop("BOOLEAN", "Include saved script titles and lengths (default true)"),
+                ),
             ),
         )
         put(

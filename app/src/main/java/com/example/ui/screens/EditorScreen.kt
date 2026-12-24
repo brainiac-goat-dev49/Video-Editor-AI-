@@ -99,6 +99,13 @@ fun EditorScreen(
         }
     }
 
+    val openProjectEvent by viewModel.openProjectEvent.collectAsStateWithLifecycle()
+    LaunchedEffect(openProjectEvent) {
+        if (!openProjectEvent.isNullOrBlank()) {
+            activeTab = WorkspaceMobileTab.CHAT
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -119,6 +126,7 @@ fun EditorScreen(
                     onBack = onBack,
                     onRenameClick = { showRenameModal = true },
                     onOpenScripts = { showScriptsModal = true },
+                    isChatVisible = true,
                     modifier = Modifier
                         .weight(0.4f)
                         .fillMaxHeight(),
@@ -161,6 +169,7 @@ fun EditorScreen(
                             onBack = onBack,
                             onRenameClick = { showRenameModal = true },
                             onOpenScripts = { showScriptsModal = true },
+                            isChatVisible = true,
                         )
                         WorkspaceMobileTab.EDITOR -> WorkspaceTimelinePane(
                             viewModel = viewModel,

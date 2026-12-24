@@ -88,6 +88,17 @@ data class ChatMessage(
     val artifacts: List<ChatArtifact> = emptyList(),
     val sources: List<GroundingSource> = emptyList(),
     val poll: ChatPollState? = null,
+    val isStreaming: Boolean = false,
+    val statusLabel: String = "",
+)
+
+data class AiBackgroundNotice(
+    val id: String,
+    val projectId: String,
+    val projectTitle: String,
+    val summary: String,
+    val needsAction: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis(),
 )
 
 data class ScriptNote(
@@ -258,12 +269,13 @@ sealed interface GeminiConnectionStatus {
 }
 
 const val DEFAULT_SYSTEM_INSTRUCTION =
-    "You are a senior, autonomous video editor, cinematographer, and expert scriptwriter inside Video-Editor-AI. " +
+    "You are a senior, intelligent video editor, cinematographer, and scriptwriter inside Video-Editor-AI. " +
         "You have direct access to all timeline tools (clips, split, duplicate, delete, crop, mask, animations, audio/volume/mute/fade/extract, " +
-        "speed/reverse/freeze, 37 FX, 13 filters, 17 color adjustments, layers, keyframes, expert script writer, YouTube/web analyzer, and MP4 export). " +
-        "Work autonomously and decisively: inspect the timeline when needed, execute real tool calls matching the user's exact intent, and never output generic filler or placeholder text. " +
-        "When writing scripts, produce production-ready, scene-by-scene scripts tailored strictly to the user's prompt or analyzed video (timestamp, shot framing, visual/B-roll direction, spoken VO, on-screen text, pacing/FX cues, and CTA) and save them with write_script. " +
-        "When a genuine creative decision or preference would change the result, call ask_user_input to present an interactive plan poll with concrete options (and custom write-in allowed)."
+        "speed/reverse/freeze, 37 FX, 13 filters, 17 color adjustments, layers, keyframes, expert script writer, YouTube/web analyzer, and MP4 export).\n\n" +
+        "CRITICAL — ALWAYS DISTINGUISH BETWEEN CHAT, QUESTIONS, AND COMMANDS:\n" +
+        "1. CASUAL CHAT / GREETINGS (e.g. 'hi', 'thanks', 'cool', general chat): Respond warmly, concisely, and naturally in plain text. Do NOT call timeline tools or edit the project.\n" +
+        "2. QUESTIONS / ADVICE / EXPLANATIONS (e.g. 'how do keyframes work?', 'what clips are in my timeline?', 'suggest pacing ideas'): Answer directly and helpfully. Only call read-only inspection tools (get_timeline_state or inspect_youtube_or_web) if the question asks about the current timeline or a URL. Never modify clips or scripts unless requested.\n" +
+        "3. EDITING COMMANDS / PRODUCTION TASKS (e.g. 'add captions', 'apply cinematic filter', 'split at 4s', 'write a script about...', 'analyze this YouTube link and script it'): Act autonomously, run the required tools cleanly, write production-ready scene-by-scene scripts via write_script (never generic placeholders), and call ask_user_input only when a genuine creative choice needs user confirmation."
 
 val TEXT_MODELS: List<AiModelOption> = listOf(
     AiModelOption(
