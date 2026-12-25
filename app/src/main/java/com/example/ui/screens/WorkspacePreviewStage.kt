@@ -1192,20 +1192,28 @@ private fun TimelineVideoSurface(
         }
     }
 
+    var lastAppliedSpeed by remember(uriString) { mutableFloatStateOf(-1f) }
+
     fun applyPlaybackState(mp: MediaPlayer, targetPosMs: Long, play: Boolean, spd: Float, vol: Float) {
         runCatching {
             val safeVol = vol.coerceIn(0f, 1f)
             mp.setVolume(safeVol, safeVol)
             val dur = mp.duration.coerceAtLeast(0)
             val clampedTarget = targetPosMs.coerceAtLeast(0L).toInt().let { if (dur > 0) it.coerceAtMost(dur) else it }
-            val threshold = if (play) 480 else 110
-            if (abs(mp.currentPosition - clampedTarget) > threshold) {
-                mp.seekTo(clampedTarget)
+            val threshold = if (play) 1500 else 120
+            val curPos = mp.currentPosition
+            if (abs(curPos - clampedTarget) > threshold) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    mp.seekTo(clampedTarget.toLong(), MediaPlayer.SEEK_CLOSEST)
+                } else {
+                    mp.seekTo(clampedTarget)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && play) {
                 val safeSpd = spd.coerceIn(0.25f, 4.0f)
-                val params = mp.playbackParams ?: PlaybackParams()
-                if (abs(params.speed - safeSpd) > 0.05f) {
+                if (abs(lastAppliedSpeed - safeSpd) > 0.05f) {
+                    lastAppliedSpeed = safeSpd
+                    val params = mp.playbackParams ?: PlaybackParams()
                     params.speed = safeSpd
                     mp.playbackParams = params
                 }
@@ -1291,7 +1299,8 @@ private fun TimelineVideoSurface(
         }
     }
 
-    LaunchedEffect(prepared, positionMs / 120L, isPlaying, speed, volume) {
+    val seekBucket = if (isPlaying) positionMs / 260L else positionMs / 90L
+    LaunchedEffect(prepared, seekBucket, isPlaying, speed, volume) {
         if (prepared) {
             applyPlaybackState(player, positionMs, isPlaying, speed, volume)
         }

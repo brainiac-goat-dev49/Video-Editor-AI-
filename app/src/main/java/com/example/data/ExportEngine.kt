@@ -48,6 +48,7 @@ import kotlin.math.sin
 data class ExportConfig(
     val heightPx: Int = 720,
     val fps: Int = 30,
+    val highBitrate: Boolean = false,
 )
 
 data class ExportProgress(
@@ -55,6 +56,8 @@ data class ExportProgress(
     val progress: Float,
     val currentFrame: Int,
     val totalFrames: Int,
+    val phaseDetail: String = "",
+    val etaSeconds: Int = -1,
 )
 
 data class ExportResult(
@@ -138,13 +141,22 @@ object ExportEngine {
         var audioSrcTrackIdx = -1
 
         try {
-            onProgress(ExportProgress("Preparing encoder (${width}×${height} @ ${fps}fps)…", 0.02f, 0, totalFrames))
+            onProgress(
+                ExportProgress(
+                    stage = "Preparing H.264 encoder",
+                    progress = 0.02f,
+                    currentFrame = 0,
+                    totalFrames = totalFrames,
+                    phaseDetail = "${width}×${height} · ${fps} fps${if (config.highBitrate) " · High bitrate" else ""}",
+                ),
+            )
 
-            val bitRate = when {
-                width * height >= 1920 * 1080 -> 8_000_000
-                width * height >= 1280 * 720 -> 5_000_000
-                else -> 3_000_000
+            val baseBitRate = when {
+                width * height >= 1920 * 1080 -> 9_000_000
+                width * height >= 1280 * 720 -> 5_500_000
+                else -> 3_200_000
             }
+            val bitRate = if (config.highBitrate) (baseBitRate * 1.45).roundToInt() else baseBitRate
 
             val format = MediaFormat.createVideoFormat(VIDEO_MIME, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -226,6 +238,9 @@ object ExportEngine {
             )
 
             val bufferInfo = MediaCodec.BufferInfo()
+            val frameStepUs = 1_000_000L / fps.toLong()
+            var encodedOutFrames = 0L
+            var lastWrittenPtsUs = -1L
 
             fun drainEncoder(endOfStream: Boolean) {
                 val enc = encoder ?: return
@@ -252,6 +267,17 @@ object ExportEngine {
                                 bufferInfo.size = 0
                             }
                             if (bufferInfo.size > 0 && muxerStarted) {
+                                // Enforce strictly monotonic PTS so exported MP4 plays smoothly instead of freezing on frame 0
+                                val computedPtsUs = (encodedOutFrames * frameStepUs)
+                                val safePtsUs = if (computedPtsUs <= lastWrittenPtsUs) {
+                                    lastWrittenPtsUs + frameStepUs
+                                } else {
+                                    computedPtsUs
+                                }
+                                bufferInfo.presentationTimeUs = safePtsUs
+                                lastWrittenPtsUs = safePtsUs
+                                encodedOutFrames++
+
                                 encodedData.position(bufferInfo.offset)
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
                                 mx.writeSampleData(videoTrackIndex, encodedData, bufferInfo)
@@ -265,6 +291,7 @@ object ExportEngine {
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
             val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val renderStartMs = System.currentTimeMillis()
 
             for (frameIdx in 0 until totalFrames) {
                 currentCoroutineContext().ensureActive()
@@ -320,20 +347,37 @@ object ExportEngine {
 
                 drainEncoder(endOfStream = false)
 
-                if (frameIdx == 0 || frameIdx == totalFrames - 1 || frameIdx % 4 == 0) {
-                    val p = 0.05f + 0.85f * (frameIdx + 1).toFloat() / totalFrames.toFloat()
+                if (frameIdx == 0 || frameIdx == totalFrames - 1 || frameIdx % 3 == 0) {
+                    val p = 0.05f + 0.84f * (frameIdx + 1).toFloat() / totalFrames.toFloat()
+                    val elapsedSec = ((System.currentTimeMillis() - renderStartMs).coerceAtLeast(1L)) / 1000.0
+                    val rateFps = (frameIdx + 1) / elapsedSec
+                    val eta = if (frameIdx >= 3 && rateFps > 0.1) {
+                        ((totalFrames - (frameIdx + 1)) / rateFps).roundToInt().coerceAtLeast(0)
+                    } else {
+                        -1
+                    }
                     onProgress(
                         ExportProgress(
-                            stage = "Rendering frame ${frameIdx + 1} / $totalFrames",
-                            progress = p.coerceIn(0f, 0.92f),
+                            stage = "Decoding & compositing layers",
+                            progress = p.coerceIn(0f, 0.90f),
                             currentFrame = frameIdx + 1,
                             totalFrames = totalFrames,
+                            phaseDetail = "Blending video, color grades, masks & overlays",
+                            etaSeconds = eta,
                         ),
                     )
                 }
             }
 
-            onProgress(ExportProgress("Finalizing MP4 container…", 0.94f, totalFrames, totalFrames))
+            onProgress(
+                ExportProgress(
+                    stage = "Finalizing MP4 container",
+                    progress = 0.93f,
+                    currentFrame = totalFrames,
+                    totalFrames = totalFrames,
+                    phaseDetail = if (audioIncluded) "Muxing audio track & closing stream" else "Writing H.264 stream index",
+                ),
+            )
             drainEncoder(endOfStream = true)
 
             // Mux AAC audio samples if available and muxer started
@@ -448,25 +492,37 @@ object ExportEngine {
                 0L
             } else {
                 val spd = clip.speed.coerceIn(0.1f, 100f)
-                (relMs * spd).toLong()
+                val rawMs = (relMs * spd).toLong()
+                if (clip.reversed) {
+                    (clip.durationMs - rawMs).coerceAtLeast(0L)
+                } else {
+                    rawMs
+                }
             }
-            // Bucket video frame lookups to ~12 fps so long renders stay fast on-device
-            val bucket = (effectiveMs / 85L)
-            val cacheKey = "${clip.id}_$bucket"
+            // Per-frame lookup (20ms granularity) with OPTION_CLOSEST so video actually moves smoothly instead of repeating I-frames
+            val bucketMs = (effectiveMs / 20L) * 20L
+            val cacheKey = "${clip.id}_$bucketMs"
             if (frameCache.containsKey(cacheKey)) return frameCache[cacheKey]
+            val frameUs = bucketMs * 1000L
             val raw = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(
-                        effectiveMs * 1000L,
+                        frameUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        targetW,
+                        targetH,
+                    ) ?: retriever.getScaledFrameAtTime(
+                        frameUs,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                         targetW,
                         targetH,
                     )
                 } else {
-                    retriever.getFrameAtTime(effectiveMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 }
             }.getOrNull()
-            if (frameCache.size > 16) {
+            if (frameCache.size > 12) {
                 val firstKey = frameCache.keys.firstOrNull()
                 if (firstKey != null) {
                     runCatching { frameCache.remove(firstKey)?.recycle() }

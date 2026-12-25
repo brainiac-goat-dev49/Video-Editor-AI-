@@ -111,8 +111,8 @@ private fun buildDocSections(): List<DocSectionSpec> = listOf(
             DocCardSpec(
                 title = "Interactive Polls & Custom Inputs (ask_user_input)",
                 bullets = listOf(
-                    "During planning or ambiguous creative briefs, the AI can ask structured single-choice, multi-select, or custom text prompts.",
-                    "Answer directly, add custom notes, or let the AI choose defaults to keep moving.",
+                    "During planning or ambiguous creative briefs, the AI can ask 1 to 10 structured questions in one poll with single-choice, multi-select, or custom text inputs.",
+                    "Chat replies render rich card-safe Markdown (headings, code blocks with copy, tables, lists, links, blockquotes) without overflowing message cards.",
                     "All messages, scripts, and drafts remain persisted locally on your device.",
                 ),
             ),
@@ -215,18 +215,27 @@ private fun buildDocSections(): List<DocSectionSpec> = listOf(
         icon = StudioIcons.Globe,
         cards = listOf(
             DocCardSpec(
-                title = "YouTube Metadata & Offline Thumbnails",
+                title = "YouTube Analyzer (Metadata, Chapters, Transcript & Cover)",
                 bullets = listOf(
-                    "Paste any YouTube URL into Chat, Editor Web button, or AI Clipper to inspect public oEmbed metadata and descriptions.",
-                    "Thumbnails are automatically cached locally for offline preview/timeline covers with direct external links back to YouTube.",
-                    "Follows Google Play Creator Program policy (no restricted stream extraction).",
+                    "Paste any YouTube URL into Chat, Editor Web button, or AI Clipper to inspect public metadata, chapters, transcripts, and descriptions.",
+                    "Cover thumbnails are cached locally for offline preview/reference with a direct button to open the video on YouTube.",
+                    "YouTube video/audio stream ripping is intentionally unsupported to comply with YouTube Terms of Service and Google Play policy.",
                 ),
             ),
             DocCardSpec(
-                title = "Website Scraping & Live Web Search",
+                title = "Direct Media Downloads & Website Scraping",
                 bullets = listOf(
-                    "Scrape public webpages to extract readable article text, OpenGraph meta, and downloadable images/video/audio into app-private offline storage.",
+                    "Direct public video, audio, and image URLs (MP4, WebM, MOV, MP3, WAV, M4A, PNG, JPG, WebP) download into app-private offline storage.",
+                    "Scrape public webpages to extract readable article text, OpenGraph meta, and embedded downloadable media.",
                     "Toggle Web on in chat for live on-device DuckDuckGo / Wikipedia search grounding with clickable source citation chips.",
+                ),
+            ),
+            DocCardSpec(
+                title = "Respect Creators & Copyright",
+                bullets = listOf(
+                    "Only download, remix, or republish media that you own, created, or have explicit license or permission to use (such as Creative Commons or licensed stock).",
+                    "Always credit original creators clearly when referencing their work, thumbnails, transcripts, or ideas.",
+                    "Use the Open on YouTube / Open Link buttons to watch and support creators directly on their source platform.",
                 ),
             ),
             DocCardSpec(
@@ -626,7 +635,8 @@ fun DocsPage(
                                         listOf("AI Director & Clipper", "gemini-2.5-flash", "Gemini Helium, Neon, Hydrogen, Carbon, 3.5 Flash Lite, Flash Latest"),
                                         listOf("Deep Reasoning Fallback", "gemini-2.5-pro", "Auto-switches on 404/429/503 if unavailable on key"),
                                         listOf("Fast Low-Latency", "gemini-2.5-flash-lite", "Gemini 3.5 Flash Lite & Flash-Lite Latest"),
-                                        listOf("Voice / TTS & Images", "BYOK configurable", "Selectable in AI Settings dropdowns"),
+                                        listOf("Image Generation", "BYOK configurable", "Selectable in AI Settings dropdown"),
+                                        listOf("Voice / TTS & Cloning", "On-Device / Offline", "Google & Android offline voice packs (284+ packs) + HuggingFace ONNX catalogs (Kokoro-82M, Piper). No mock Gemini TTS."),
                                     ),
                                 )
                                 DocTableCard(

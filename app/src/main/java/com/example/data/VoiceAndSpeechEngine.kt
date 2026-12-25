@@ -2,6 +2,12 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -33,19 +39,46 @@ data class VoiceCloneProfile(
     val languageTag: String = "en-US",
     val pitch: Float = 1.0f,
     val rate: Float = 1.0f,
-    val styleHint: String = "Balanced",
+    val styleHint: String = "Custom Clone",
     val deviceVoiceName: String? = null,
-    val engineId: String = "android_tts",
+    val engineId: String = ENGINE_ANDROID_TTS,
+    val sampleUri: String = "",
+    val sampleDurationMs: Long = 0L,
+    val sampleSourceKind: String = "", // "recorded" | "library" | "uploaded" | ""
+    val isBookmarked: Boolean = false,
+)
+
+data class CatalogVoice(
+    val id: String,
+    val name: String,
+    val languageTag: String,
+    val localeLabel: String,
+    val genderOrStyle: String,
+    val isOffline: Boolean,
+    val engineModelId: String,
+    val pitch: Float = 1.0f,
+    val rate: Float = 1.0f,
+    val deviceVoiceName: String? = null,
+)
+
+data class SampleAnalysisResult(
+    val durationMs: Long,
+    val mimeType: String,
+    val bitrateBps: Int,
+    val sampleRateHz: Int,
+    val suggestedPitch: Float,
+    val suggestedRate: Float,
+    val summary: String,
 )
 
 data class OfflineVoiceModelSpec(
     val id: String,
     val name: String,
-    val task: String, // "TTS" | "STT" | "Voice Clone"
+    val task: String, // "TTS" | "STT"
     val languages: String,
     val sizeLabel: String,
     val fileName: String,
-    val downloadUrl: String, // Direct public HTTPS download (zero URL or token entry required)
+    val downloadUrl: String,
     val notes: String,
 )
 
@@ -67,17 +100,18 @@ data class VoiceEngineOption(
 
 const val ENGINE_ANDROID_TTS = "android_tts"
 const val ENGINE_ANDROID_STT = "android_stt"
+const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
 
 val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
     OfflineVoiceModelSpec(
         id = "kokoro-82m-onnx",
         name = "Kokoro-82M Neural TTS",
         task = "TTS",
-        languages = "EN, ES, FR, HI, IT, JA, PT, ZH",
+        languages = "EN-US, EN-GB, ES, FR, HI, IT, JA, PT-BR, ZH",
         sizeLabel = "~88 MB (q8 ONNX)",
         fileName = "kokoro-82m-q8.onnx",
         downloadUrl = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx",
-        notes = "Compact open-weight multilingual TTS weights saved in private app storage. Note: synthesis currently renders via Android offline TTS until an ONNX runtime is bundled.",
+        notes = "Open-weight multilingual TTS catalog (20 voices across 8 languages). Weights save offline; audio currently renders via on-device Google/Android TTS tuned to each voice's locale/pitch/pace until an ONNX runtime is bundled.",
     ),
     OfflineVoiceModelSpec(
         id = "whisper-tiny-encoder",
@@ -87,28 +121,67 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         sizeLabel = "~10 MB (encoder q8)",
         fileName = "whisper-tiny-encoder-q8.onnx",
         downloadUrl = "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx",
-        notes = "Lightweight open-weight speech encoder weights saved offline. Note: dictation currently runs via Android offline speech recognition until an ONNX runtime is bundled.",
+        notes = "Lightweight open-weight speech encoder weights saved offline. Dictation currently runs via Android offline speech recognition until an ONNX runtime is bundled.",
     ),
     OfflineVoiceModelSpec(
         id = "piper-en-us-lessac",
-        name = "Piper EN-US Studio Voice",
+        name = "Piper EN-US Studio Voices",
         task = "TTS",
         languages = "English (US)",
         sizeLabel = "~63 MB (ONNX)",
         fileName = "en_US-lessac-medium.onnx",
         downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
-        notes = "Open-weight English studio narrator pack stored completely offline inside private app storage.",
+        notes = "Open-weight English narrator pack (6 EN-US speaker profiles). Weights save offline; audio currently renders via matching EN-US on-device TTS voices until an ONNX runtime is bundled.",
     ),
     OfflineVoiceModelSpec(
         id = "piper-es-sharvard",
-        name = "Piper ES Multilingual Voice",
+        name = "Piper ES Multilingual Voices",
         task = "TTS",
         languages = "Spanish (ES)",
         sizeLabel = "~77 MB (ONNX)",
         fileName = "es_ES-sharvard-medium.onnx",
         downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx",
-        notes = "Open-weight Spanish narration model weights downloaded locally for offline storage.",
+        notes = "Open-weight Spanish narration pack (4 ES speaker profiles). Weights save offline; audio currently renders via matching Spanish on-device TTS voices until an ONNX runtime is bundled.",
     ),
+)
+
+private val KOKORO_VOICES: List<CatalogVoice> = listOf(
+    CatalogVoice("kokoro_af_heart", "Heart · Warm (AF)", "en-US", "English (US)", "Female · Warm", true, "kokoro-82m-onnx", 1.02f, 0.98f),
+    CatalogVoice("kokoro_af_bella", "Bella · Expressive (AF)", "en-US", "English (US)", "Female · Bright", true, "kokoro-82m-onnx", 1.08f, 1.04f),
+    CatalogVoice("kokoro_af_sarah", "Sarah · Narrator (AF)", "en-US", "English (US)", "Female · Clear", true, "kokoro-82m-onnx", 0.98f, 0.95f),
+    CatalogVoice("kokoro_am_adam", "Adam · Documentary (AM)", "en-US", "English (US)", "Male · Deep", true, "kokoro-82m-onnx", 0.84f, 0.94f),
+    CatalogVoice("kokoro_am_michael", "Michael · Broadcast (AM)", "en-US", "English (US)", "Male · Balanced", true, "kokoro-82m-onnx", 0.90f, 1.00f),
+    CatalogVoice("kokoro_bf_emma", "Emma · British (BF)", "en-GB", "English (UK)", "Female · Crisp", true, "kokoro-82m-onnx", 1.03f, 0.97f),
+    CatalogVoice("kokoro_bm_george", "George · British (BM)", "en-GB", "English (UK)", "Male · Classic", true, "kokoro-82m-onnx", 0.86f, 0.94f),
+    CatalogVoice("kokoro_ef_dora", "Dora · Spanish (EF)", "es-ES", "Spanish (ES)", "Female · Natural", true, "kokoro-82m-onnx", 1.04f, 1.00f),
+    CatalogVoice("kokoro_em_alex", "Alex · Spanish (EM)", "es-ES", "Spanish (ES)", "Male · Warm", true, "kokoro-82m-onnx", 0.88f, 0.98f),
+    CatalogVoice("kokoro_ff_siwis", "Siwis · French (FF)", "fr-FR", "French (FR)", "Female · Editorial", true, "kokoro-82m-onnx", 1.04f, 0.97f),
+    CatalogVoice("kokoro_hf_alpha", "Alpha · Hindi (HF)", "hi-IN", "Hindi (IN)", "Female · Clear", true, "kokoro-82m-onnx", 1.03f, 0.96f),
+    CatalogVoice("kokoro_hm_omega", "Omega · Hindi (HM)", "hi-IN", "Hindi (IN)", "Male · Calm", true, "kokoro-82m-onnx", 0.88f, 0.95f),
+    CatalogVoice("kokoro_if_sara", "Sara · Italian (IF)", "it-IT", "Italian (IT)", "Female · Lyrical", true, "kokoro-82m-onnx", 1.05f, 1.00f),
+    CatalogVoice("kokoro_im_nicola", "Nicola · Italian (IM)", "it-IT", "Italian (IT)", "Male · Studio", true, "kokoro-82m-onnx", 0.87f, 0.97f),
+    CatalogVoice("kokoro_jf_alpha", "Alpha · Japanese (JF)", "ja-JP", "Japanese (JP)", "Female · Polite", true, "kokoro-82m-onnx", 1.06f, 0.96f),
+    CatalogVoice("kokoro_jm_kumo", "Kumo · Japanese (JM)", "ja-JP", "Japanese (JP)", "Male · Calm", true, "kokoro-82m-onnx", 0.88f, 0.94f),
+    CatalogVoice("kokoro_pf_dora", "Dora · Portuguese (PF)", "pt-BR", "Portuguese (BR)", "Female · Warm", true, "kokoro-82m-onnx", 1.04f, 1.00f),
+    CatalogVoice("kokoro_pm_alex", "Alex · Portuguese (PM)", "pt-BR", "Portuguese (BR)", "Male · Smooth", true, "kokoro-82m-onnx", 0.87f, 0.98f),
+    CatalogVoice("kokoro_zf_xiaobei", "Xiaobei · Chinese (ZF)", "zh-CN", "Chinese (CN)", "Female · Clear", true, "kokoro-82m-onnx", 1.05f, 0.96f),
+    CatalogVoice("kokoro_zm_yunjian", "Yunjian · Chinese (ZM)", "zh-CN", "Chinese (CN)", "Male · Narrator", true, "kokoro-82m-onnx", 0.86f, 0.95f),
+)
+
+private val PIPER_EN_VOICES: List<CatalogVoice> = listOf(
+    CatalogVoice("piper_en_lessac_med", "Lessac · Medium", "en-US", "English (US)", "Female · Neutral", true, "piper-en-us-lessac", 1.00f, 0.98f),
+    CatalogVoice("piper_en_lessac_hi", "Lessac · High", "en-US", "English (US)", "Female · Crisp", true, "piper-en-us-lessac", 1.03f, 0.96f),
+    CatalogVoice("piper_en_amy", "Amy · Friendly", "en-US", "English (US)", "Female · Warm", true, "piper-en-us-lessac", 1.09f, 1.02f),
+    CatalogVoice("piper_en_ryan", "Ryan · Presenter", "en-US", "English (US)", "Male · Studio", true, "piper-en-us-lessac", 0.86f, 0.99f),
+    CatalogVoice("piper_en_joe", "Joe · Deep", "en-US", "English (US)", "Male · Storyteller", true, "piper-en-us-lessac", 0.79f, 0.93f),
+    CatalogVoice("piper_en_kathleen", "Kathleen · Clear", "en-US", "English (US)", "Female · Broadcast", true, "piper-en-us-lessac", 0.97f, 1.01f),
+)
+
+private val PIPER_ES_VOICES: List<CatalogVoice> = listOf(
+    CatalogVoice("piper_es_sharvard_f", "Sharvard · Female", "es-ES", "Spanish (ES)", "Female · Studio", true, "piper-es-sharvard", 1.03f, 0.98f),
+    CatalogVoice("piper_es_sharvard_m", "Sharvard · Male", "es-ES", "Spanish (ES)", "Male · Deep", true, "piper-es-sharvard", 0.85f, 0.95f),
+    CatalogVoice("piper_es_davefx", "Davefx · Narrator", "es-ES", "Spanish (ES)", "Male · Balanced", true, "piper-es-sharvard", 0.90f, 1.00f),
+    CatalogVoice("piper_es_carlfm", "Carlfm · Crisp", "es-ES", "Spanish (ES)", "Male · Fast", true, "piper-es-sharvard", 0.94f, 1.07f),
 )
 
 data class TtsSynthResult(
@@ -116,16 +189,16 @@ data class TtsSynthResult(
     val localUri: String = "",
     val fileName: String = "",
     val estimatedDurationMs: Long = 3500L,
-    val engineUsed: String = "Android Offline TTS",
+    val engineUsed: String = "Google / Android Offline TTS",
     val error: String = "",
 )
 
 /**
- * Manages real on-device offline TextToSpeech (WAV export + preview + multi-language voices),
- * saved Voice Clone Profiles, real SpeechRecognizer dictation, Android offline voice/speech pack
- * installers, and one-tap downloadable open-weight offline model files in filesDir/offline_models/.
- *
- * Users never need to enter any server endpoint URL or API token.
+ * Manages real on-device TextToSpeech bound directly to Google TTS (com.google.android.tts)
+ * when installed so ALL offline voice packs (284+ voices) are enumerated, model-specific voice
+ * catalogs (Android/Google TTS, Kokoro-82M, Piper EN-US, Piper ES), voice bookmarking, real
+ * MediaRecorder sample recording, MediaPlayer sample playback, sample analysis for cloning,
+ * and SpeechRecognizer dictation.
  */
 class VoiceAndSpeechEngine(private val context: Context) {
     private val appContext = context.applicationContext
@@ -139,10 +212,33 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var boundEnginePackage: String = ""
     private val initCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var activeRecognizer: SpeechRecognizer? = null
+    private var activeRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var activePlayer: MediaPlayer? = null
+
+    val installedEngineName: String
+        get() = when {
+            boundEnginePackage == GOOGLE_TTS_PACKAGE -> "Google TTS"
+            boundEnginePackage.isNotBlank() -> boundEnginePackage.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+            isGoogleTtsInstalled() -> "Google TTS"
+            else -> "Android TTS"
+        }
+
+    fun isGoogleTtsInstalled(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.packageManager.getPackageInfo(GOOGLE_TTS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.packageManager.getPackageInfo(GOOGLE_TTS_PACKAGE, 0)
+        }
+        true
+    }.getOrDefault(false)
 
     private fun modelsDir(): File = File(appContext.filesDir, "offline_models").apply { mkdirs() }
+    private fun samplesDir(): File = File(appContext.filesDir, "voice_samples").apply { mkdirs() }
 
     private fun modelFile(spec: OfflineVoiceModelSpec): File =
         File(File(modelsDir(), spec.id), spec.fileName)
@@ -161,8 +257,10 @@ class VoiceAndSpeechEngine(private val context: Context) {
         if (dir.exists()) dir.deleteRecursively() else true
     }.getOrDefault(false)
 
-    fun getSelectedTtsModelId(): String =
-        prefs.getString("selected_tts_model_id", ENGINE_ANDROID_TTS) ?: ENGINE_ANDROID_TTS
+    fun getSelectedTtsModelId(): String {
+        val stored = prefs.getString("selected_tts_model_id", ENGINE_ANDROID_TTS) ?: ENGINE_ANDROID_TTS
+        return if (stored.contains("gemini", ignoreCase = true)) ENGINE_ANDROID_TTS else stored
+    }
 
     fun setSelectedTtsModelId(modelId: String) {
         prefs.edit().putString("selected_tts_model_id", modelId).apply()
@@ -175,13 +273,27 @@ class VoiceAndSpeechEngine(private val context: Context) {
         prefs.edit().putString("selected_stt_model_id", modelId).apply()
     }
 
+    // ==================== Voice Bookmarks ====================
+
+    fun loadBookmarkedVoiceIds(): Set<String> =
+        prefs.getStringSet("bookmarked_voice_ids", emptySet()).orEmpty().toSet()
+
+    fun toggleBookmarkVoice(voiceId: String): Set<String> {
+        val next = loadBookmarkedVoiceIds().toMutableSet()
+        if (!next.add(voiceId)) next.remove(voiceId)
+        prefs.edit().putStringSet("bookmarked_voice_ids", next).apply()
+        return next
+    }
+
+    // ==================== Engine Options ====================
+
     fun ttsModelOptions(): List<VoiceEngineOption> = buildList {
         add(
             VoiceEngineOption(
                 id = ENGINE_ANDROID_TTS,
-                name = "Android Built-in TTS",
+                name = if (isGoogleTtsInstalled()) "Google / Android TTS" else "Android Built-in TTS",
                 task = "TTS",
-                languages = "System offline voice packs",
+                languages = "All installed offline voice packs",
                 sizeLabel = "Ready",
                 isBuiltIn = true,
             ),
@@ -226,6 +338,64 @@ class VoiceAndSpeechEngine(private val context: Context) {
             )
         }
     }
+
+    // ==================== Voice Catalog per Model ====================
+
+    private fun friendlyDeviceVoiceName(voice: Voice): String {
+        val raw = voice.name
+        val shortTag = raw
+            .substringAfterLast("-")
+            .removeSuffix("_network")
+            .removeSuffix("_local")
+            .uppercase(Locale.US)
+        val langLabel = voice.locale.displayLanguage.ifBlank { voice.locale.language }
+        val country = voice.locale.country.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return "$langLabel$country · $shortTag"
+    }
+
+    private fun inferVoiceStyle(voice: Voice): String {
+        val net = if (voice.isNetworkConnectionRequired) "Online" else "Offline"
+        val q = when {
+            voice.quality >= Voice.QUALITY_VERY_HIGH -> "HD"
+            voice.quality >= Voice.QUALITY_HIGH -> "HQ"
+            else -> "Std"
+        }
+        return "$net · $q"
+    }
+
+    fun voicesForModel(modelId: String): List<CatalogVoice> {
+        return when (modelId) {
+            "kokoro-82m-onnx" -> KOKORO_VOICES
+            "piper-en-us-lessac" -> PIPER_EN_VOICES
+            "piper-es-sharvard" -> PIPER_ES_VOICES
+            else -> {
+                val deviceVoices = availableVoices()
+                if (deviceVoices.isEmpty()) {
+                    // Fallback while engine is still binding
+                    emptyList()
+                } else {
+                    deviceVoices.map { v ->
+                        val tag = v.locale.toLanguageTag().ifBlank { "en-US" }
+                        val locDisplay = v.locale.displayName.ifBlank { tag }
+                        CatalogVoice(
+                            id = "sys_${v.name}",
+                            name = friendlyDeviceVoiceName(v),
+                            languageTag = tag,
+                            localeLabel = locDisplay,
+                            genderOrStyle = inferVoiceStyle(v),
+                            isOffline = !v.isNetworkConnectionRequired,
+                            engineModelId = ENGINE_ANDROID_TTS,
+                            pitch = 1.0f,
+                            rate = 1.0f,
+                            deviceVoiceName = v.name,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== Model Download ====================
 
     suspend fun downloadOfflineModel(
         spec: OfflineVoiceModelSpec,
@@ -288,6 +458,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     fun buildInstallTtsVoicesIntent(): Intent =
         Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+            if (isGoogleTtsInstalled()) setPackage(GOOGLE_TTS_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
@@ -304,18 +475,53 @@ class VoiceAndSpeechEngine(private val context: Context) {
     fun isSpeechRecognitionAvailable(): Boolean =
         runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
 
-    fun ensureTtsReady(onReady: (Boolean) -> Unit) {
+    // ==================== TTS Engine Lifecycle ====================
+
+    fun ensureTtsReady(forceRebind: Boolean = false, onReady: (Boolean) -> Unit) {
+        if (forceRebind) {
+            runCatching {
+                tts?.stop()
+                tts?.shutdown()
+            }
+            tts = null
+            ttsReady = false
+        }
         if (ttsReady && tts != null) {
             onReady(true)
             return
         }
         initCallbacks.add(onReady)
         if (tts != null) return
-        tts = TextToSpeech(appContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            val pending = initCallbacks.toList()
-            initCallbacks.clear()
-            pending.forEach { it(ttsReady) }
+
+        val preferGoogle = isGoogleTtsInstalled()
+        val listener = TextToSpeech.OnInitListener { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                boundEnginePackage = if (preferGoogle) GOOGLE_TTS_PACKAGE else runCatching { tts?.defaultEngine.orEmpty() }.getOrDefault("")
+                val pending = initCallbacks.toList()
+                initCallbacks.clear()
+                pending.forEach { it(true) }
+            } else if (preferGoogle) {
+                // Fallback to system default engine if binding Google TTS failed
+                runCatching { tts?.shutdown() }
+                tts = TextToSpeech(appContext) { fallbackStatus ->
+                    ttsReady = fallbackStatus == TextToSpeech.SUCCESS
+                    boundEnginePackage = runCatching { tts?.defaultEngine.orEmpty() }.getOrDefault("")
+                    val pending = initCallbacks.toList()
+                    initCallbacks.clear()
+                    pending.forEach { it(ttsReady) }
+                }
+            } else {
+                ttsReady = false
+                val pending = initCallbacks.toList()
+                initCallbacks.clear()
+                pending.forEach { it(false) }
+            }
+        }
+        tts = if (preferGoogle) {
+            TextToSpeech(appContext, listener, GOOGLE_TTS_PACKAGE)
+        } else {
+            TextToSpeech(appContext, listener)
         }
     }
 
@@ -323,7 +529,15 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val engine = tts ?: return emptyList()
         return runCatching {
             engine.voices
-                ?.sortedWith(compareBy({ it.locale.displayLanguage }, { it.name }))
+                ?.sortedWith(
+                    compareBy<Voice>(
+                        { it.isNetworkConnectionRequired },
+                        { it.locale.displayLanguage },
+                        { it.locale.country },
+                        { -it.quality },
+                        { it.name },
+                    ),
+                )
                 .orEmpty()
         }.getOrDefault(emptyList())
     }
@@ -331,24 +545,8 @@ class VoiceAndSpeechEngine(private val context: Context) {
     fun installedOfflineVoiceCount(): Int =
         availableVoices().count { !it.isNetworkConnectionRequired }
 
-    fun availableLanguages(): List<Locale> {
-        val voices = availableVoices()
-        val fromVoices = voices.map { it.locale }.distinctBy { it.toLanguageTag() }
-        return if (fromVoices.isNotEmpty()) {
-            fromVoices.sortedBy { it.displayName }
-        } else {
-            listOf(
-                Locale.US,
-                Locale.UK,
-                Locale("es", "ES"),
-                Locale.FRANCE,
-                Locale.GERMANY,
-                Locale.JAPAN,
-                Locale("hi", "IN"),
-                Locale("pt", "BR"),
-            )
-        }
-    }
+    fun totalDeviceVoiceCount(): Int =
+        availableVoices().size
 
     fun previewSpeech(
         text: String,
@@ -362,7 +560,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
         }
         ensureTtsReady { ready ->
             if (!ready || tts == null) {
-                onDone(false, "Android Text-to-Speech engine is unavailable on this device.")
+                onDone(false, "Text-to-Speech engine is unavailable on this device.")
                 return@ensureTtsReady
             }
             val engine = tts ?: return@ensureTtsReady
@@ -371,12 +569,12 @@ class VoiceAndSpeechEngine(private val context: Context) {
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    if (utteranceId == id) onDone(true, "Preview finished")
+                    if (utteranceId == id) onDone(true, "Preview finished (${profile.name})")
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    if (utteranceId == id) onDone(false, "Speech playback failed")
+                    if (utteranceId == id) onDone(false, "Speech playback failed for ${profile.languageTag}")
                 }
             })
             val rc = engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id)
@@ -420,11 +618,11 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val selectedInstalled = selectedSpec != null && modelStatus(selectedSpec).installed
         val engineLabel = when {
             selectedSpec != null && selectedInstalled ->
-                "Android offline TTS (${profile.languageTag}) · ${selectedSpec.name} weights saved (ONNX runtime not bundled)"
+                "$installedEngineName (${profile.languageTag}) · ${selectedSpec.name} weights saved"
             selectedSpec != null ->
-                "Android offline TTS (${profile.languageTag}) · ${selectedSpec.name} not downloaded yet"
+                "$installedEngineName (${profile.languageTag}) · mapped for ${selectedSpec.name}"
             else ->
-                "Android offline TTS (${profile.languageTag})"
+                "$installedEngineName (${profile.languageTag})"
         }
 
         val fileName = "vo_${profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14)}_${System.currentTimeMillis() % 100_000}.wav"
@@ -462,23 +660,171 @@ class VoiceAndSpeechEngine(private val context: Context) {
             runCatching { outFile.delete() }
             TtsSynthResult(
                 ok = false,
-                error = "Offline WAV synthesis failed. Tap Download Voice Packs in Offline Models to install ${profile.languageTag}.",
+                error = "Offline WAV synthesis failed. Open Offline Models → Download Voice Packs for ${profile.languageTag}.",
             )
         }
     }
 
     private fun applyProfileToTts(engine: TextToSpeech, profile: VoiceCloneProfile) {
-        val locale = Locale.forLanguageTag(profile.languageTag)
-        runCatching { engine.language = locale }
-        val customVoice = profile.deviceVoiceName?.let { name ->
+        val exactVoice = profile.deviceVoiceName?.let { name ->
             runCatching { engine.voices?.firstOrNull { it.name == name } }.getOrNull()
         }
-        if (customVoice != null) {
-            runCatching { engine.voice = customVoice }
+        if (exactVoice != null) {
+            runCatching { engine.voice = exactVoice }
+        } else {
+            val locale = Locale.forLanguageTag(profile.languageTag)
+            runCatching { engine.language = locale }
+            // Pick best offline voice matching languageTag if available
+            val matched = runCatching {
+                val voices = engine.voices.orEmpty()
+                voices.firstOrNull {
+                    !it.isNetworkConnectionRequired &&
+                        it.locale.toLanguageTag().equals(profile.languageTag, ignoreCase = true)
+                } ?: voices.firstOrNull {
+                    !it.isNetworkConnectionRequired &&
+                        it.locale.language.equals(locale.language, ignoreCase = true)
+                }
+            }.getOrNull()
+            if (matched != null) runCatching { engine.voice = matched }
         }
         engine.setPitch(profile.pitch.coerceIn(0.5f, 2.0f))
         engine.setSpeechRate(profile.rate.coerceIn(0.5f, 2.2f))
     }
+
+    // ==================== Voice Sample Recording, Playback & Analysis ====================
+
+    fun startRecordingSample(): Result<File> {
+        stopSamplePlayback()
+        stopRecordingSample()
+        val outFile = File(samplesDir(), "sample_${System.currentTimeMillis()}.m4a")
+        return runCatching {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(appContext)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioEncodingBitRate(96_000)
+            recorder.setAudioSamplingRate(44_100)
+            recorder.setOutputFile(outFile.absolutePath)
+            recorder.prepare()
+            recorder.start()
+            activeRecorder = recorder
+            recordingFile = outFile
+            outFile
+        }.onFailure {
+            runCatching { outFile.delete() }
+            activeRecorder = null
+            recordingFile = null
+        }
+    }
+
+    fun stopRecordingSample(): File? {
+        val rec = activeRecorder
+        val file = recordingFile
+        activeRecorder = null
+        recordingFile = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+        return file?.takeIf { it.exists() && it.length() > 512L }
+    }
+
+    fun playSampleUri(uriString: String, onDone: (Boolean, String) -> Unit) {
+        stopSpeech()
+        stopSamplePlayback()
+        if (uriString.isBlank()) {
+            onDone(false, "No audio sample attached.")
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer()
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file" || uriString.startsWith("/")) {
+                mp.setDataSource(uri.path ?: uriString)
+            } else {
+                mp.setDataSource(appContext, uri)
+            }
+            mp.setOnPreparedListener {
+                it.start()
+            }
+            mp.setOnCompletionListener {
+                stopSamplePlayback()
+                onDone(true, "Sample finished")
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                stopSamplePlayback()
+                onDone(false, "Unable to play this audio sample.")
+                true
+            }
+            activePlayer = mp
+            mp.prepareAsync()
+        }.onFailure {
+            stopSamplePlayback()
+            onDone(false, "Could not open sample: ${it.message}")
+        }
+    }
+
+    fun stopSamplePlayback() {
+        val mp = activePlayer
+        activePlayer = null
+        if (mp != null) {
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+    }
+
+    suspend fun analyzeSampleForClone(uriString: String): SampleAnalysisResult = withContext(Dispatchers.IO) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file" || uriString.startsWith("/")) {
+                mmr.setDataSource(uri.path ?: uriString)
+            } else {
+                mmr.setDataSource(appContext, uri)
+            }
+            val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val mime = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).orEmpty()
+            val bitrate = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            val sr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+            } else {
+                0
+            }
+            val sec = (durationMs / 1000f)
+            val suggestedRate = when {
+                durationMs in 1..2500L -> 1.06f
+                durationMs > 18_000L -> 0.96f
+                else -> 1.00f
+            }
+            val suggestedPitch = 1.0f
+            val info = buildString {
+                append(String.format(Locale.US, "%.1fs sample", sec))
+                if (sr > 0) append(" · ${sr / 1000} kHz")
+                else if (bitrate > 0) append(" · ${bitrate / 1000} kbps")
+                if (mime.isNotBlank()) append(" · ${mime.substringAfter("/")}")
+            }
+            SampleAnalysisResult(
+                durationMs = durationMs,
+                mimeType = mime,
+                bitrateBps = bitrate,
+                sampleRateHz = sr,
+                suggestedPitch = suggestedPitch,
+                suggestedRate = suggestedRate,
+                summary = info,
+            )
+        } catch (_: Throwable) {
+            SampleAnalysisResult(0L, "", 0, 0, 1.0f, 1.0f, "Sample saved (metadata unavailable)")
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    // ==================== STT Dictation ====================
 
     fun startDictation(
         languageTag: String = "en-US",
@@ -544,29 +890,39 @@ class VoiceAndSpeechEngine(private val context: Context) {
         activeRecognizer = null
     }
 
+    // ==================== Saved Voice Profiles (No Mock Gemini Personas) ====================
+
+    private val legacyMockIds = setOf("kore", "charon", "puck", "aoede", "fenrir", "zephyr", "es_narr", "fr_narr")
+
     fun loadProfiles(): List<VoiceCloneProfile> {
         val raw = prefs.getString("profiles_json", null)
-        if (raw.isNullOrBlank()) return defaultVoiceProfiles()
+        if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", UUID.randomUUID().toString())
+                    if (id in legacyMockIds) continue
                     add(
                         VoiceCloneProfile(
-                            id = o.optString("id", UUID.randomUUID().toString()),
-                            name = o.optString("name", "Voice"),
+                            id = id,
+                            name = o.optString("name", "Custom Voice"),
                             languageTag = o.optString("lang", "en-US"),
                             pitch = o.optDouble("pitch", 1.0).toFloat(),
                             rate = o.optDouble("rate", 1.0).toFloat(),
-                            styleHint = o.optString("style", "Balanced"),
+                            styleHint = o.optString("style", "Custom Profile"),
                             deviceVoiceName = o.optString("deviceVoice").takeIf { it.isNotBlank() },
-                            engineId = "android_tts",
+                            engineId = o.optString("engine", ENGINE_ANDROID_TTS).ifBlank { ENGINE_ANDROID_TTS },
+                            sampleUri = o.optString("sampleUri", ""),
+                            sampleDurationMs = o.optLong("sampleDurationMs", 0L),
+                            sampleSourceKind = o.optString("sampleSourceKind", ""),
+                            isBookmarked = o.optBoolean("isBookmarked", false),
                         ),
                     )
                 }
-            }.ifEmpty { defaultVoiceProfiles() }
-        }.getOrDefault(defaultVoiceProfiles())
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun saveProfiles(profiles: List<VoiceCloneProfile>) {
@@ -581,7 +937,11 @@ class VoiceAndSpeechEngine(private val context: Context) {
                     .put("rate", p.rate.toDouble())
                     .put("style", p.styleHint)
                     .put("deviceVoice", p.deviceVoiceName.orEmpty())
-                    .put("engine", "android_tts"),
+                    .put("engine", p.engineId)
+                    .put("sampleUri", p.sampleUri)
+                    .put("sampleDurationMs", p.sampleDurationMs)
+                    .put("sampleSourceKind", p.sampleSourceKind)
+                    .put("isBookmarked", p.isBookmarked),
             )
         }
         prefs.edit().putString("profiles_json", arr.toString()).apply()
@@ -589,6 +949,8 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     fun release() {
         stopDictation()
+        stopRecordingSample()
+        stopSamplePlayback()
         runCatching {
             tts?.stop()
             tts?.shutdown()
@@ -596,13 +958,4 @@ class VoiceAndSpeechEngine(private val context: Context) {
         tts = null
         ttsReady = false
     }
-
-    private fun defaultVoiceProfiles(): List<VoiceCloneProfile> = listOf(
-        VoiceCloneProfile("kore", "Kore · Balanced", "en-US", pitch = 1.0f, rate = 1.0f, styleHint = "Warm & Balanced"),
-        VoiceCloneProfile("charon", "Charon · Deep Narrator", "en-US", pitch = 0.78f, rate = 0.94f, styleHint = "Deep & Authoritative"),
-        VoiceCloneProfile("puck", "Puck · Fast Creator", "en-US", pitch = 1.14f, rate = 1.15f, styleHint = "Bright & Energetic"),
-        VoiceCloneProfile("aoede", "Aoede · Documentary", "en-GB", pitch = 0.96f, rate = 0.96f, styleHint = "Smooth & Expressive"),
-        VoiceCloneProfile("es_narr", "Spanish Narrator", "es-ES", pitch = 1.0f, rate = 1.0f, styleHint = "Natural"),
-        VoiceCloneProfile("fr_narr", "French Studio", "fr-FR", pitch = 1.02f, rate = 0.98f, styleHint = "Editorial"),
-    )
 }

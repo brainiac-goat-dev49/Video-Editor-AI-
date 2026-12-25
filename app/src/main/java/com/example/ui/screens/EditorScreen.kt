@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -53,15 +55,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.example.data.ExportConfig
 import com.example.data.ExportEngine
 import com.example.data.ExportProgress
 import com.example.data.ExportResult
 import com.example.data.VideoProject
+import com.example.data.displayThumbUri
 import com.example.ui.components.RenameProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioModalShell
 import com.example.ui.components.StudioPrimaryButton
+import com.example.ui.theme.AccentGradient
 import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
 import kotlinx.coroutines.CancellationException
@@ -235,6 +240,7 @@ fun EditorScreen(
     if (showExportModal) {
         ExportVideoModal(
             project = project,
+            onRenameClick = { showRenameModal = true },
             onToast = { viewModel.showToast(it) },
             onDismiss = { showExportModal = false },
         )
@@ -270,6 +276,7 @@ private fun WsMobileTabButton(
 @Composable
 private fun ExportVideoModal(
     project: VideoProject,
+    onRenameClick: () -> Unit,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -279,6 +286,7 @@ private fun ExportVideoModal(
 
     var selectedHeight by remember { mutableIntStateOf(720) }
     var selectedFps by remember { mutableIntStateOf(30) }
+    var highBitrate by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<ExportProgress?>(null) }
     var result by remember { mutableStateOf<ExportResult?>(null) }
@@ -295,9 +303,21 @@ private fun ExportVideoModal(
     val (estW, estH) = remember(project.aspectRatio, selectedHeight) {
         ExportEngine.resolveDimensions(project.aspectRatio, selectedHeight)
     }
+    val previewThumb = remember(project.clips) {
+        project.clips.firstOrNull { it.displayThumbUri() != null }?.displayThumbUri()
+    }
+    val estSizeMb = remember(estW, estH, selectedFps, highBitrate, totalSec) {
+        val baseMbps = when {
+            estW * estH >= 1920 * 1080 -> 9.0
+            estW * estH >= 1280 * 720 -> 5.5
+            else -> 3.2
+        }
+        val mbps = if (highBitrate) baseMbps * 1.45 else baseMbps
+        ((mbps / 8.0) * totalSec).coerceAtLeast(0.2)
+    }
 
     StudioModalShell(
-        title = "Export MP4",
+        title = "Export Video",
         onDismiss = {
             if (isExporting) {
                 exportJob?.cancel()
@@ -306,36 +326,95 @@ private fun ExportVideoModal(
             onDismiss()
         },
     ) {
+        // Preview header card with inline Rename Project button
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = palette.card,
             border = BorderStroke(1.dp, palette.line),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = project.title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = palette.txt,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${project.aspectRatio} (${estW}×${estH}) · ${String.format(Locale.US, "%.1f", totalSec)}s · ${project.clips.size} clip(s)",
-                    fontSize = 12.sp,
-                    color = palette.mut,
-                )
+            Row(
+                modifier = Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 64.dp, height = 52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brush.linearGradient(AccentGradient)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (previewThumb != null) {
+                        AsyncImage(
+                            model = previewThumb,
+                            contentDescription = project.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            StudioIcons.Film,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xCC020617))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    ) {
+                        Text(project.aspectRatio, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = project.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = palette.txt,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        IconButton(
+                            onClick = onRenameClick,
+                            enabled = !isExporting,
+                            modifier = Modifier.testTag("export_rename_project_btn"),
+                        ) {
+                            Icon(
+                                StudioIcons.Edit,
+                                contentDescription = "Rename project",
+                                tint = if (isExporting) palette.mut.copy(alpha = 0.4f) else palette.acc,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${estW}×${estH} · ${String.format(Locale.US, "%.1f", totalSec)}s · ~${String.format(Locale.US, "%.1f", estSizeMb)} MB",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.mut,
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         if (!isExporting && result == null) {
             Text("Resolution", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.mut)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(720 to "720p HD", 1080 to "1080p Full HD").forEach { (h, label) ->
+                listOf(720 to "720p HD", 1080 to "1080p FHD").forEach { (h, label) ->
                     val active = selectedHeight == h
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -355,23 +434,50 @@ private fun ExportVideoModal(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            Text("Frame Rate", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.mut)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(24, 30).forEach { fps ->
-                    val active = selectedFps == fps
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (active) palette.acc.copy(alpha = 0.2f) else palette.card,
-                        border = BorderStroke(1.dp, if (active) palette.acc else palette.line),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clickable { selectedFps = fps }
-                            .testTag("export_fps_$fps"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                            Text("$fps fps", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = if (active) palette.acc else palette.txt)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Frame Rate", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.mut)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(24, 30).forEach { fps ->
+                            val active = selectedFps == fps
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) palette.acc.copy(alpha = 0.2f) else palette.card,
+                                border = BorderStroke(1.dp, if (active) palette.acc else palette.line),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable { selectedFps = fps }
+                                    .testTag("export_fps_$fps"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("$fps fps", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) palette.acc else palette.txt)
+                                }
+                            }
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Quality", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.mut)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(false to "Std", true to "High").forEach { (isHigh, label) ->
+                            val active = highBitrate == isHigh
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) palette.acc.copy(alpha = 0.2f) else palette.card,
+                                border = BorderStroke(1.dp, if (active) palette.acc else palette.line),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable { highBitrate = isHigh }
+                                    .testTag("export_quality_${label.lowercase()}"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) palette.acc else palette.txt)
+                                }
+                            }
                         }
                     }
                 }
@@ -379,7 +485,7 @@ private fun ExportVideoModal(
 
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Renders on-device with H.264 MediaCodec (includes color grades, masks, crop, keyframes, and text overlays). AAC audio tracks are muxed directly when present.",
+                text = "Exports smooth H.264 MP4 on-device with exact frame decoding, color grades, masks, crop, keyframes, captions, and AAC audio passthrough.",
                 fontSize = 11.5.sp,
                 color = palette.mut,
                 lineHeight = 16.sp,
@@ -395,17 +501,18 @@ private fun ExportVideoModal(
                 }
                 StudioPrimaryButton(
                     label = "Export MP4",
+                    icon = StudioIcons.Download,
                     onClick = {
                         isExporting = true
                         result = null
                         savedToGallery = false
-                        progress = ExportProgress("Starting encoder…", 0f, 0, 1)
+                        progress = ExportProgress("Preparing H.264 encoder", 0.02f, 0, 1, "Initializing surface & tracks")
                         exportJob = scope.launch {
                             try {
                                 val res = ExportEngine.exportProjectToMp4(
                                     context = context,
                                     project = project,
-                                    config = ExportConfig(heightPx = selectedHeight, fps = selectedFps),
+                                    config = ExportConfig(heightPx = selectedHeight, fps = selectedFps, highBitrate = highBitrate),
                                     onProgress = { p -> progress = p },
                                 )
                                 result = res
@@ -423,28 +530,74 @@ private fun ExportVideoModal(
             }
         } else if (isExporting) {
             val p = progress
-            Text(
-                text = p?.stage ?: "Rendering MP4…",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.txt,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { p?.progress?.coerceIn(0f, 1f) ?: 0f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = palette.acc,
-                trackColor = palette.line,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "${((p?.progress ?: 0f) * 100).toInt()}% · Frame ${p?.currentFrame ?: 0} of ${p?.totalFrames ?: 0}",
-                fontSize = 11.5.sp,
-                color = palette.mut,
-            )
+            val pct = ((p?.progress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.acc.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = p?.stage ?: "Rendering MP4",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = palette.txt,
+                            )
+                            Text(
+                                text = p?.phaseDetail?.ifBlank { "Encoding smooth timeline output" } ?: "Encoding smooth timeline output",
+                                fontSize = 11.5.sp,
+                                color = palette.mut,
+                            )
+                        }
+                        Text(
+                            text = "$pct%",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black,
+                            color = palette.acc,
+                        )
+                    }
+                    // Smooth gradient progress bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.line),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth((p?.progress ?: 0.02f).coerceIn(0.02f, 1f))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.horizontalGradient(AccentGradient)),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Keep app open while exporting",
+                            fontSize = 11.sp,
+                            color = palette.mut,
+                        )
+                        val eta = p?.etaSeconds ?: -1
+                        Text(
+                            text = if (eta >= 0) "~${eta}s left" else "Calculating ETA…",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.acc,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(16.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 OutlinedButton(

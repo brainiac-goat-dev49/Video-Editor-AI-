@@ -65,6 +65,16 @@ data class ChatPollOption(
     val detail: String = "",
 )
 
+data class ChatPollQuestion(
+    val id: String,
+    val question: String,
+    val options: List<ChatPollOption> = emptyList(),
+    val multiSelect: Boolean = false,
+    val allowCustom: Boolean = true,
+    val selectedLabels: List<String> = emptyList(),
+    val customAnswer: String = "",
+)
+
 data class ChatPollState(
     val question: String,
     val options: List<ChatPollOption> = emptyList(),
@@ -73,7 +83,25 @@ data class ChatPollState(
     val submitted: Boolean = false,
     val selectedLabels: List<String> = emptyList(),
     val customAnswer: String = "",
-)
+    val questions: List<ChatPollQuestion> = emptyList(),
+) {
+    fun effectiveQuestions(): List<ChatPollQuestion> =
+        if (questions.isNotEmpty()) {
+            questions
+        } else {
+            listOf(
+                ChatPollQuestion(
+                    id = "q_0",
+                    question = question,
+                    options = options,
+                    multiSelect = multiSelect,
+                    allowCustom = allowCustom,
+                    selectedLabels = selectedLabels,
+                    customAnswer = customAnswer,
+                ),
+            )
+        }
+}
 
 data class ChatMessage(
     val id: String,
@@ -275,7 +303,7 @@ const val DEFAULT_SYSTEM_INSTRUCTION =
         "CRITICAL — ALWAYS DISTINGUISH BETWEEN CHAT, QUESTIONS, AND COMMANDS:\n" +
         "1. CASUAL CHAT / GREETINGS (e.g. 'hi', 'thanks', 'cool', general chat): Respond warmly, concisely, and naturally in plain text. Do NOT call timeline tools or edit the project.\n" +
         "2. QUESTIONS / ADVICE / EXPLANATIONS (e.g. 'how do keyframes work?', 'what clips are in my timeline?', 'suggest pacing ideas'): Answer directly and helpfully. Only call read-only inspection tools (get_timeline_state or inspect_youtube_or_web) if the question asks about the current timeline or a URL. Never modify clips or scripts unless requested.\n" +
-        "3. EDITING COMMANDS / PRODUCTION TASKS (e.g. 'add captions', 'apply cinematic filter', 'split at 4s', 'write a script about...', 'analyze this YouTube link and script it'): Act autonomously, run the required tools cleanly, write production-ready scene-by-scene scripts via write_script (never generic placeholders), and call ask_user_input only when a genuine creative choice needs user confirmation."
+        "3. EDITING COMMANDS / PRODUCTION TASKS (e.g. 'add captions', 'apply cinematic filter', 'split at 4s', 'write a script about...', 'analyze this YouTube link and script it'): Act autonomously, run the required tools cleanly, write production-ready scene-by-scene scripts via write_script (never generic placeholders), and call ask_user_input (with 1 to 10 structured questions as needed for planning) only when genuine creative choices need user confirmation."
 
 val TEXT_MODELS: List<AiModelOption> = listOf(
     AiModelOption(
@@ -330,20 +358,14 @@ val IMAGE_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
 )
 
 val TTS_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
-    "default" to "Default · Gemini 2.5 Flash Preview TTS (BYOK)",
-    "gemini-2.5-flash-preview-tts" to "Gemini 2.5 Flash Preview TTS · Default",
-    "gemini-3.8-flash-tts" to "Gemini 3.8 Flash TTS (Voice Design)",
-    "gemini-3.8-flash-lite-tts" to "Gemini 3.8 Flash Lite TTS",
+    "android_tts" to "Google / Android Offline TTS (Installed Voice Packs)",
+    "kokoro-82m-onnx" to "Kokoro-82M Neural TTS (HuggingFace · 8 Languages)",
+    "piper-en-us-lessac" to "Piper EN-US Studio (HuggingFace · English US)",
+    "piper-es-sharvard" to "Piper ES Multilingual (HuggingFace · Spanish)",
 )
 
 val VOICE_PERSONA_OPTIONS: List<Pair<String, String>> = listOf(
-    "default" to "Default · Kore (Balanced)",
-    "Kore" to "Kore · Warm & Balanced",
-    "Puck" to "Puck · Bright & Energetic",
-    "Charon" to "Charon · Deep & Authoritative",
-    "Fenrir" to "Fenrir · Bold & Dramatic",
-    "Aoede" to "Aoede · Smooth & Expressive",
-    "Zephyr" to "Zephyr · Crisp & Airy",
+    "default" to "System Default / Active Voice Profile",
 )
 
 fun resolveRestModelId(selectedId: String): String = when (selectedId) {

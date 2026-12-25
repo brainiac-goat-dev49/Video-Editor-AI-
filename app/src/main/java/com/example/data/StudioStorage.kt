@@ -246,6 +246,52 @@ class StudioStorage(context: Context) {
                                                         }
                                                     }
                                                 }
+                                                val qsArr = po.optJSONArray("questions")
+                                                val qs = buildList {
+                                                    if (qsArr != null) {
+                                                        for (qi in 0 until qsArr.length()) {
+                                                            val qo = qsArr.optJSONObject(qi) ?: continue
+                                                            val qOptsArr = qo.optJSONArray("options")
+                                                            val qOpts = buildList {
+                                                                if (qOptsArr != null) {
+                                                                    for (k in 0 until qOptsArr.length()) {
+                                                                        val oo = qOptsArr.optJSONObject(k) ?: continue
+                                                                        add(
+                                                                            ChatPollOption(
+                                                                                id = oo.optString("id", "opt_$k"),
+                                                                                label = oo.optString("label", "Option"),
+                                                                                detail = oo.optString("detail", ""),
+                                                                            ),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            val qSelArr = qo.optJSONArray("selectedLabels")
+                                                            val qSels = buildList {
+                                                                if (qSelArr != null) {
+                                                                    for (k in 0 until qSelArr.length()) {
+                                                                        val v = qSelArr.optString(k)
+                                                                        if (v.isNotBlank()) add(v)
+                                                                    }
+                                                                }
+                                                            }
+                                                            val qTxt = qo.optString("question", "")
+                                                            if (qTxt.isNotBlank()) {
+                                                                add(
+                                                                    ChatPollQuestion(
+                                                                        id = qo.optString("id", "q_$qi"),
+                                                                        question = qTxt,
+                                                                        options = qOpts,
+                                                                        multiSelect = qo.optBoolean("multiSelect", false),
+                                                                        allowCustom = qo.optBoolean("allowCustom", true),
+                                                                        selectedLabels = qSels,
+                                                                        customAnswer = qo.optString("customAnswer", ""),
+                                                                    ),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 ChatPollState(
                                                     question = po.optString("question", ""),
                                                     options = opts,
@@ -254,7 +300,8 @@ class StudioStorage(context: Context) {
                                                     submitted = po.optBoolean("submitted", false),
                                                     selectedLabels = sels,
                                                     customAnswer = po.optString("customAnswer", ""),
-                                                ).takeIf { it.question.isNotBlank() }
+                                                    questions = qs,
+                                                ).takeIf { it.question.isNotBlank() || it.questions.isNotEmpty() }
                                             },
                                         ),
                                     )
@@ -381,10 +428,10 @@ class StudioStorage(context: Context) {
                 val validModel = if (TEXT_MODELS.any { it.id == rawModel }) rawModel else "default"
                 val rawImageModel = gObj.optString("imageModel", "default")
                 val validImageModel = if (IMAGE_MODEL_OPTIONS.any { it.first == rawImageModel }) rawImageModel else "default"
-                val rawTtsModel = gObj.optString("ttsModel", "default")
-                val validTtsModel = if (TTS_MODEL_OPTIONS.any { it.first == rawTtsModel }) rawTtsModel else "default"
+                val rawTtsModel = gObj.optString("ttsModel", "android_tts")
+                val validTtsModel = if (TTS_MODEL_OPTIONS.any { it.first == rawTtsModel }) rawTtsModel else "android_tts"
                 val rawVoice = gObj.optString("voice", "default")
-                val validVoice = if (VOICE_PERSONA_OPTIONS.any { it.first == rawVoice }) rawVoice else "default"
+                val validVoice = rawVoice.ifBlank { "default" }
                 GlobalAiConfig(
                     model = validModel,
                     imageModel = validImageModel,
@@ -582,6 +629,38 @@ class StudioStorage(context: Context) {
                                             put("submitted", po.submitted)
                                             put("selectedLabels", JSONArray().apply { po.selectedLabels.forEach { put(it) } })
                                             if (po.customAnswer.isNotBlank()) put("customAnswer", po.customAnswer)
+                                            if (po.questions.isNotEmpty()) {
+                                                put(
+                                                    "questions",
+                                                    JSONArray().apply {
+                                                        po.questions.forEach { q ->
+                                                            put(
+                                                                JSONObject().apply {
+                                                                    put("id", q.id)
+                                                                    put("question", q.question)
+                                                                    put("multiSelect", q.multiSelect)
+                                                                    put("allowCustom", q.allowCustom)
+                                                                    put("selectedLabels", JSONArray().apply { q.selectedLabels.forEach { put(it) } })
+                                                                    if (q.customAnswer.isNotBlank()) put("customAnswer", q.customAnswer)
+                                                                    put(
+                                                                        "options",
+                                                                        JSONArray().apply {
+                                                                            q.options.forEach { oo ->
+                                                                                put(
+                                                                                    JSONObject()
+                                                                                        .put("id", oo.id)
+                                                                                        .put("label", oo.label)
+                                                                                        .put("detail", oo.detail),
+                                                                                )
+                                                                            }
+                                                                        },
+                                                                    )
+                                                                },
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         },
                                     )
                                 }

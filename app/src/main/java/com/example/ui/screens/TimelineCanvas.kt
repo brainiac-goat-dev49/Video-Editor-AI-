@@ -8,10 +8,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,11 +63,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
+import com.example.data.FilmstripThumbnailCache
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
@@ -200,6 +208,7 @@ fun TimelineCanvas(
     zoomPercent: Int,
     quickBarLaneId: String?,
     viewModel: EditorViewModel,
+    onZoomPercentChange: (Int) -> Unit = { viewModel.setZoomPercent(it) },
     onSetQuickBarLane: (String?) -> Unit,
     onRenameLane: (TimelineLaneSpec) -> Unit,
     onOpenLaneSettings: (TimelineLaneSpec) -> Unit,
@@ -311,11 +320,42 @@ fun TimelineCanvas(
     val railBg = if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF0A0D16)
     val rulerBg = if (palette.isLight) Color(0xFFF8FAFC) else Color(0xFF080B12)
 
+    val currentZoom by rememberUpdatedState(zoomPercent)
+    val currentOnZoomChange by rememberUpdatedState(onZoomPercentChange)
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds()
-            .background(panelBg),
+            .background(panelBg)
+            .pointerInput(Unit) {
+                // Two-finger hand pinch-to-zoom & pan on layers without stealing 1-finger scroll/drag
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var pinchZoomAcc = currentZoom.toFloat()
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2) {
+                            val zoomFactor = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            if (abs(zoomFactor - 1f) > 0.008f) {
+                                pinchZoomAcc = (pinchZoomAcc * zoomFactor).coerceIn(30f, 400f)
+                                currentOnZoomChange(pinchZoomAcc.roundToInt())
+                            }
+                            if (abs(pan.x) > 0.5f) {
+                                val nextX = (laneHScroll.value - pan.x).roundToInt().coerceIn(0, laneHScroll.maxValue)
+                                scope.launch { laneHScroll.scrollTo(nextX) }
+                            }
+                            if (abs(pan.y) > 0.5f) {
+                                val nextY = (laneVScroll.value - pan.y).roundToInt().coerceIn(0, laneVScroll.maxValue)
+                                scope.launch { laneVScroll.scrollTo(nextY) }
+                            }
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
     ) {
         val viewportW = maxWidth
         // Exact HTML staging: #edTlInner padding-left 45dp -> sticky 60dp rail -> 30dp TIMELINE_PAD_L -> pinX = 135dp
@@ -1294,9 +1334,73 @@ private fun TimelineClipCard(
                     },
                 ),
         ) {
-            // Tiled filmstrip thumbnails for video/image/overlay (.edFilm)
+            // Real frame-by-frame filmstrip thumbnails for video clips, cover/still tile for images (.edFilm)
             val thumbModel = clip.displayThumbUri()
-            if (thumbModel != null && clip.trackType != TrackType.AUDIO) {
+            val isRealVideo = clip.isVideoMedia() && !clip.mediaUri.isNullOrBlank() && clip.trackType != TrackType.AUDIO
+            if (isRealVideo) {
+                val context = LocalContext.current
+                val mediaUriStr = clip.mediaUri.orEmpty()
+                val tileCount = (widthDp.value / 56f).roundToInt().coerceIn(1, 12)
+                val frameBitmaps = remember(clip.id, mediaUriStr, tileCount, clip.durationMs, clip.reversed) {
+                    mutableStateMapOf<Int, android.graphics.Bitmap>()
+                }
+                LaunchedEffect(clip.id, mediaUriStr, tileCount, clip.durationMs, clip.reversed) {
+                    val dur = clip.durationMs.coerceAtLeast(1000L)
+                    for (i in 0 until tileCount) {
+                        val frac = if (tileCount == 1) 0f else i.toFloat() / tileCount.toFloat()
+                        val effectiveFrac = if (clip.reversed) (1f - frac).coerceIn(0f, 1f) else frac
+                        val srcMs = (effectiveFrac * dur).toLong().coerceAtLeast(0L)
+                        val bmp = FilmstripThumbnailCache.getFrame(context, mediaUriStr, srcMs, 112, 84)
+                        if (bmp != null) {
+                            frameBitmaps[i] = bmp
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    repeat(tileCount) { i ->
+                        val frame = frameBitmaps[i]
+                        if (frame != null && !frame.isRecycled) {
+                            Image(
+                                bitmap = frame.asImageBitmap(),
+                                contentDescription = clip.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color.Black),
+                            )
+                        } else if (thumbModel != null) {
+                            AsyncImage(
+                                model = thumbModel,
+                                contentDescription = clip.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color.Black),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFF0F172A)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    StudioIcons.Film,
+                                    contentDescription = clip.name,
+                                    tint = Color.White.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (thumbModel != null && clip.trackType != TrackType.AUDIO) {
                 val tileCount = (widthDp.value / 56f).roundToInt().coerceIn(1, 8)
                 Row(
                     modifier = Modifier.fillMaxSize(),

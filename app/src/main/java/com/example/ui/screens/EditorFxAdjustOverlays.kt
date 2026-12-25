@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,13 +56,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -62,13 +75,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.FilmstripThumbnailCache
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.displayThumbUri
 import com.example.ui.components.StudioIcons
 import com.example.ui.theme.LocalStudioPalette
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val TEAL_ACCENT = Color(0xFF2DD4BF)
 
@@ -197,10 +214,225 @@ fun StudioTickRuler(
     }
 }
 
+/**
+ * Extracts a real frame from the active video clip near [playheadMs] (falling back to cover/image URI).
+ * Reused across FX, Filter, and Animation preview grids so every card previews the user's real media.
+ */
+@Composable
+internal fun rememberActiveClipPreviewFrame(
+    clip: TimelineClip,
+    playheadMs: Long,
+): Pair<ImageBitmap?, String?> {
+    val context = LocalContext.current
+    val thumbUri = remember(clip.id, clip.mediaUri, clip.thumbUri) { clip.displayThumbUri() }
+    val isVideo = clip.trackType == TrackType.VIDEO && !clip.mediaUri.isNullOrBlank()
+    val sampleMs = remember(clip.id, clip.startTimeMs, clip.durationMs, clip.speed, playheadMs) {
+        val rawRel = if (playheadMs in clip.startTimeMs..(clip.startTimeMs + clip.durationMs)) {
+            (playheadMs - clip.startTimeMs).coerceAtLeast(0L)
+        } else {
+            (clip.durationMs / 3L).coerceAtLeast(0L)
+        }
+        val source = (rawRel * clip.speed.coerceAtLeast(0.1f)).toLong()
+        (source / 500L) * 500L
+    }
+    var frameBitmap by remember(clip.id, clip.mediaUri, sampleMs) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(clip.id, clip.mediaUri, isVideo, sampleMs) {
+        if (isVideo) {
+            val bmp = FilmstripThumbnailCache.getFrame(
+                context = context,
+                uriString = clip.mediaUri!!,
+                timeMs = sampleMs,
+                targetW = 160,
+                targetH = 120,
+            )
+            frameBitmap = bmp?.asImageBitmap()
+        } else {
+            frameBitmap = null
+        }
+    }
+    return frameBitmap to thumbUri
+}
+
+private fun fxEffectSummary(key: String): String = when (key.lowercase()) {
+    "none" -> "Original unedited clip"
+    "camfocus" -> "Soft edge blur with center focus frame"
+    "videocam" -> "Camcorder viewfinder & REC indicator"
+    "minizoom" -> "Snappy micro zoom-in pulse"
+    "onoff" -> "Rhythmic light flicker pulse"
+    "kinetic" -> "High-energy motion streak accent"
+    "highlight" -> "Radiant warm highlight glow"
+    "camerashake" -> "Handheld camera sway motion"
+    "rollfilm" -> "Vintage sprocket film border & warm wash"
+    "oldtv" -> "CRT horizontal scanlines & retro tint"
+    "zoomlens" -> "Optical center zoom & soft vignette"
+    "slowzooms" -> "Smooth cinematic slow push-in"
+    "leak" -> "Warm analog side light leak flare"
+    "grim" -> "Moody desaturated high-contrast grade"
+    "noir" -> "Classic deep black & white contrast"
+    "sharpen" -> "Crisp edge clarity boost"
+    "vintage" -> "Warm sepia retro cinema look"
+    "beatzoom" -> "Rhythmic bass-hit zoom bounce"
+    "tunnelzoom" -> "Deep radial tunnel focus zoom"
+    "motionbg" -> "Dynamic blurred edge drift"
+    "wobblyflash" -> "Bright flash with subtle wobble"
+    "flashshake" -> "Strobe flash paired with micro shake"
+    "shake" -> "Punchy horizontal impact shake"
+    "fade" -> "Soft lifted matte shadow tone"
+    "grain" -> "Analog film grain speckle texture"
+    "chromatic" -> "Cyan & magenta RGB edge split"
+    "slamzoom" -> "Fast aggressive slam zoom punch"
+    "pop" -> "Punchy color pop & contrast lift"
+    "warm" -> "Golden sunlight temperature boost"
+    "cool" -> "Crisp icy blue shadow grade"
+    "glow" -> "Dreamy soft highlight bloom"
+    "blur" -> "Soft atmospheric lens blur"
+    "cinematic" -> "Balanced film contrast & letterbox bars"
+    "vivid" -> "Vibrant punchy saturation boost"
+    "glitch" -> "Digital RGB horizontal slice distortion"
+    "disco" -> "Neon prism party sheen"
+    "partyflash" -> "Vibrant diagonal strobe flash"
+    else -> "Custom visual styling preset"
+}
+
+@Composable
+private fun FxCardVisualOverlay(fxKey: String, c1: Color, c2: Color) {
+    when (fxKey.lowercase()) {
+        "oldtv" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            val step = 4.dp.toPx().coerceAtLeast(3f)
+            var y = 0f
+            while (y < size.height) {
+                drawRect(Color.Black.copy(alpha = 0.28f), topLeft = Offset(0f, y), size = Size(size.width, step * 0.4f))
+                y += step
+            }
+            drawRect(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))))
+        }
+        "cinematic" -> Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxWidth().height(7.dp).background(Color.Black.copy(alpha = 0.85f)))
+            Spacer(modifier = Modifier.weight(1f))
+            Box(modifier = Modifier.fillMaxWidth().height(7.dp).background(Color.Black.copy(alpha = 0.85f)))
+        }
+        "rollfilm", "vintage" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            val dotW = 5.dp.toPx()
+            val dotH = 3.5.dp.toPx()
+            val gap = 9.dp.toPx()
+            drawRect(Color.Black.copy(alpha = 0.5f), Offset.Zero, Size(size.width, 7.dp.toPx()))
+            drawRect(Color.Black.copy(alpha = 0.5f), Offset(0f, size.height - 7.dp.toPx()), Size(size.width, 7.dp.toPx()))
+            var x = 4.dp.toPx()
+            while (x < size.width - dotW) {
+                drawRoundRect(Color.White.copy(alpha = 0.7f), Offset(x, 1.8.dp.toPx()), Size(dotW, dotH), CornerRadius(1f, 1f))
+                drawRoundRect(Color.White.copy(alpha = 0.7f), Offset(x, size.height - 5.3.dp.toPx()), Size(dotW, dotH), CornerRadius(1f, 1f))
+                x += gap
+            }
+            drawRect(Color(0x28D97706))
+        }
+        "videocam" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = 6.dp.toPx()
+            val arm = 8.dp.toPx()
+            val st = 1.6.dp.toPx()
+            val col = Color.White.copy(alpha = 0.85f)
+            // Corner brackets
+            drawLine(col, Offset(pad, pad), Offset(pad + arm, pad), st)
+            drawLine(col, Offset(pad, pad), Offset(pad, pad + arm), st)
+            drawLine(col, Offset(size.width - pad, pad), Offset(size.width - pad - arm, pad), st)
+            drawLine(col, Offset(size.width - pad, pad), Offset(size.width - pad, pad + arm), st)
+            drawLine(col, Offset(pad, size.height - pad), Offset(pad + arm, size.height - pad), st)
+            drawLine(col, Offset(pad, size.height - pad), Offset(pad, size.height - pad - arm), st)
+            drawLine(col, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - arm, size.height - pad), st)
+            drawLine(col, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - arm), st)
+            // REC dot
+            drawCircle(Color(0xFFEF4444), radius = 3.2.dp.toPx(), center = Offset(pad + 5.dp.toPx(), pad + 5.dp.toPx()))
+        }
+        "camfocus", "zoomlens", "tunnelzoom" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))))
+            val r = size.minDimension * 0.28f
+            drawCircle(Color.White.copy(alpha = 0.72f), radius = r, style = Stroke(width = 1.3.dp.toPx()))
+            if (fxKey.lowercase() == "tunnelzoom") {
+                drawCircle(Color.White.copy(alpha = 0.35f), radius = r * 1.45f, style = Stroke(width = 1.dp.toPx()))
+            }
+        }
+        "chromatic" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(Color(0x4022D3EE), Offset(-3.dp.toPx(), 0f), Size(6.dp.toPx(), size.height))
+            drawRect(Color(0x40E879F9), Offset(size.width - 3.dp.toPx(), 0f), Size(6.dp.toPx(), size.height))
+            drawRect(Color(0x1822D3EE))
+        }
+        "glitch" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            drawRect(Color(0x5522D3EE), Offset(0f, size.height * 0.2f), Size(size.width * 0.75f, 4.dp.toPx()))
+            drawRect(Color(0x55E879F9), Offset(size.width * 0.25f, size.height * 0.56f), Size(size.width * 0.75f, 4.dp.toPx()))
+            drawRect(Color(0x44FFFFFF), Offset(size.width * 0.1f, size.height * 0.78f), Size(size.width * 0.5f, 2.dp.toPx()))
+        }
+        "grain" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            for (i in 0 until 26) {
+                val px = ((i * 37) % 97) / 97f * size.width
+                val py = ((i * 53) % 89) / 89f * size.height
+                drawCircle(
+                    color = if (i % 2 == 0) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.32f),
+                    radius = if (i % 3 == 0) 1.3.dp.toPx() else 0.9.dp.toPx(),
+                    center = Offset(px, py),
+                )
+            }
+        }
+        "leak" -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color(0xAAFB923C),
+                        0.45f to Color(0x33FDBA74),
+                        1f to Color.Transparent,
+                    ),
+                ),
+        )
+        "glow", "highlight" -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        listOf(c1.copy(alpha = 0.38f), Color.Transparent),
+                    ),
+                ),
+        )
+        "disco", "partyflash", "wobblyflash", "flashshake", "onoff" -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.linearGradient(
+                        listOf(c1.copy(alpha = 0.32f), Color.White.copy(alpha = 0.24f), c2.copy(alpha = 0.28f)),
+                    ),
+                ),
+        )
+        "blur" -> Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.14f)))
+        "fade" -> Box(modifier = Modifier.fillMaxSize().background(Color(0x30E2E8F0)))
+        "grim", "noir" -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.radialGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.48f)))),
+        )
+        "kinetic", "camerashake", "shake", "motionbg" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            val col = Color.White.copy(alpha = 0.4f)
+            drawLine(col, Offset(4.dp.toPx(), size.height * 0.28f), Offset(size.width * 0.42f, size.height * 0.28f), 1.4.dp.toPx())
+            drawLine(col, Offset(size.width * 0.56f, size.height * 0.72f), Offset(size.width - 4.dp.toPx(), size.height * 0.72f), 1.4.dp.toPx())
+        }
+        "minizoom", "slowzooms", "beatzoom", "slamzoom" -> Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = 7.dp.toPx()
+            val col = Color.White.copy(alpha = 0.65f)
+            // Small diagonal zoom arrows hint
+            drawLine(col, Offset(pad, pad), Offset(pad + 6.dp.toPx(), pad + 6.dp.toPx()), 1.4.dp.toPx())
+            drawLine(col, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - 6.dp.toPx(), size.height - pad - 6.dp.toPx()), 1.4.dp.toPx())
+        }
+        "sharpen" -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(1.5.dp, Color(0x667DD3FC), RoundedCornerShape(10.dp)),
+        )
+    }
+}
+
 @Composable
 fun FxOrFilterGridOverlay(
     clip: TimelineClip?,
     isFilter: Boolean,
+    playheadMs: Long = 0L,
     onSelectFx: (String) -> Unit,
     onChangeFxSpeed: (Float) -> Unit,
     onChangeFxRange: (Float) -> Unit,
@@ -221,7 +453,18 @@ fun FxOrFilterGridOverlay(
     var showAdjustSheet by remember(isFilter) { mutableStateOf(false) }
     var showFavsOnly by remember(isFilter) { mutableStateOf(false) }
     var savedKeys by remember(isFilter) { mutableStateOf(setOf<String>()) }
-    val thumbUri = remember(clip.id, clip.mediaUri, clip.thumbUri) { clip.displayThumbUri() }
+    val (activeFrameBitmap, thumbUri) = rememberActiveClipPreviewFrame(clip = clip, playheadMs = playheadMs)
+
+    val motionTransition = rememberInfiniteTransition(label = "fx_active_preview")
+    val motionPhase by motionTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "fx_motion_phase",
+    )
 
     val activeKey = if (clip.fx == "bw") "noir" else clip.fx.ifBlank { "none" }
     val filtered = remember(items, curTab, search, showFavsOnly, savedKeys) {
@@ -422,6 +665,30 @@ fun FxOrFilterGridOverlay(
                                     },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
+                                val isMotionKey = item.key in listOf("minizoom", "zoomlens", "slowzooms", "beatzoom", "slamzoom", "tunnelzoom", "camerashake", "shake", "flashshake", "wobblyflash", "kinetic", "glitch")
+                                val blurModifier = if (item.key == "blur") Modifier.blur(2.5.dp) else if (item.key == "camfocus") Modifier.blur(1.dp) else Modifier
+                                val liveScaleModifier = if (isOn && isMotionKey) {
+                                    Modifier.graphicsLayer {
+                                        val s = when (item.key) {
+                                            "beatzoom", "minizoom", "slamzoom" -> 1f + 0.12f * abs(sin(motionPhase * PI * 2).toFloat())
+                                            "slowzooms", "zoomlens", "tunnelzoom" -> 1f + 0.14f * motionPhase
+                                            else -> 1f
+                                        }
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = when (item.key) {
+                                            "shake", "camerashake", "flashshake", "wobblyflash" -> sin(motionPhase * PI * 8).toFloat() * 5f
+                                            "glitch" -> if (motionPhase > 0.72f) 4f else 0f
+                                            else -> 0f
+                                        }
+                                        translationY = when (item.key) {
+                                            "camerashake", "wobblyflash" -> cos(motionPhase * PI * 6).toFloat() * 3f
+                                            else -> 0f
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -441,33 +708,56 @@ fun FxOrFilterGridOverlay(
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (item.key != "none" && thumbUri != null) {
-                                        AsyncImage(
-                                            model = thumbUri,
-                                            contentDescription = item.label,
+                                    val baseMediaModifier = Modifier
+                                        .fillMaxSize()
+                                        .then(liveScaleModifier)
+                                        .then(blurModifier)
+                                    if (activeFrameBitmap != null) {
+                                        Image(
+                                            bitmap = activeFrameBitmap,
+                                            contentDescription = "${item.label} preview",
                                             contentScale = ContentScale.Crop,
                                             colorFilter = tileFilter,
-                                            modifier = Modifier.fillMaxSize(),
+                                            alpha = if (item.key == "none") 0.65f else 1f,
+                                            modifier = baseMediaModifier,
                                         )
-                                        // Subtle cinematic tint hint for non-color FX presets
-                                        if (item.key in listOf("leak", "glow", "disco", "partyflash", "chromatic", "glitch", "oldtv", "noir", "grim")) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.linearGradient(
-                                                            listOf(
-                                                                Color(item.c1).copy(alpha = 0.24f),
-                                                                Color.Transparent,
-                                                                Color(item.c2).copy(alpha = 0.26f),
-                                                            ),
-                                                        ),
+                                    } else if (thumbUri != null) {
+                                        AsyncImage(
+                                            model = thumbUri,
+                                            contentDescription = "${item.label} preview",
+                                            contentScale = ContentScale.Crop,
+                                            colorFilter = tileFilter,
+                                            alpha = if (item.key == "none") 0.65f else 1f,
+                                            modifier = baseMediaModifier,
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = baseMediaModifier
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(parseCssColor(clip.colorHex, Color(item.c1)), Color(item.c2)),
                                                     ),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = (clip.textContent ?: clip.name).take(10),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White.copy(alpha = 0.9f),
+                                                maxLines = 1,
                                             )
                                         }
                                     }
                                     if (item.key != "none") {
-                                        // Top-right bookmark toggle dot mirroring Screenshot_20261119-150431.png
+                                        FxCardVisualOverlay(
+                                            fxKey = item.key,
+                                            c1 = Color(item.c1),
+                                            c2 = Color(item.c2),
+                                        )
+                                    }
+                                    if (item.key != "none") {
+                                        // Top-right bookmark toggle dot
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -488,7 +778,14 @@ fun FxOrFilterGridOverlay(
                                         }
                                     }
                                     if (item.key == "none") {
-                                        Text("⊘", fontSize = 18.sp, color = Color(0xFFCBD5E1))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color(0x88000000))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("Original", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE2E8F0))
+                                        }
                                     } else if (isOn) {
                                         Row(
                                             modifier = Modifier
@@ -521,6 +818,19 @@ fun FxOrFilterGridOverlay(
                     }
                 }
             }
+        }
+
+        // Compact effect description line so user always knows what the selected effect does
+        if (activeKey != "none") {
+            val activeLabel = items.firstOrNull { it.key == activeKey }?.label ?: activeKey
+            Text(
+                text = "$activeLabel · ${fxEffectSummary(activeKey)}",
+                fontSize = 10.sp,
+                color = palette.mut,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
         }
 
         // Bottom Adjust Sheet (Reset | Effect Name | Collapse chevron + sliders)

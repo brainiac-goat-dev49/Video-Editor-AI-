@@ -699,32 +699,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         StudioRuntime.startAiConversation(projId)
     }
 
-    fun submitPollAnswer(messageId: String, selectedLabels: List<String>, customText: String) {
+    fun submitMultiPollAnswers(
+        messageId: String,
+        updatedQuestions: List<com.example.data.ChatPollQuestion>,
+        summaryText: String,
+    ) {
         val projId = _currentProject.value.id
         if (StudioRuntime.isProjectGenerating(projId)) return
-        val cleanCustom = customText.trim()
-        val combined = buildList {
-            addAll(selectedLabels.map { it.trim() }.filter { it.isNotEmpty() })
-            if (cleanCustom.isNotEmpty()) add(cleanCustom)
-        }
-        val answerSummary = if (combined.isEmpty()) {
-            "You decide the best option and proceed."
-        } else {
-            combined.joinToString(", ")
-        }
+        val answerSummary = summaryText.trim().ifEmpty { "You decide the best options and proceed." }
         val userMsg = ChatMessage(
             id = "u_${System.currentTimeMillis()}",
             role = ChatRole.USER,
             text = answerSummary,
         )
+        val firstQ = updatedQuestions.firstOrNull()
         StudioRuntime.updateProjectById(projId) { p ->
             val updated = p.messages.filterNot { it.isStreaming }.map { m ->
                 if (m.id == messageId && m.poll != null) {
                     m.copy(
                         poll = m.poll.copy(
                             submitted = true,
-                            selectedLabels = selectedLabels,
-                            customAnswer = cleanCustom,
+                            selectedLabels = firstQ?.selectedLabels ?: emptyList(),
+                            customAnswer = firstQ?.customAnswer.orEmpty(),
+                            questions = updatedQuestions,
                         ),
                     )
                 } else {
@@ -734,6 +731,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(messages = updated, messageCount = updated.size)
         }
         StudioRuntime.startAiConversation(projId)
+    }
+
+    fun submitPollAnswer(messageId: String, selectedLabels: List<String>, customText: String) {
+        val poll = _currentProject.value.messages.firstOrNull { it.id == messageId }?.poll
+        val cleanCustom = customText.trim()
+        val qs = poll?.effectiveQuestions().orEmpty().mapIndexed { idx, q ->
+            if (idx == 0) q.copy(selectedLabels = selectedLabels, customAnswer = cleanCustom) else q
+        }
+        val combined = buildList {
+            addAll(selectedLabels.map { it.trim() }.filter { it.isNotEmpty() })
+            if (cleanCustom.isNotEmpty()) add(cleanCustom)
+        }
+        val answerSummary = if (combined.isEmpty()) {
+            "You decide the best option and proceed."
+        } else {
+            combined.joinToString(", ")
+        }
+        submitMultiPollAnswers(messageId, qs, answerSummary)
     }
 
     fun regenerateLastAiMessage() {
@@ -999,11 +1014,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // ==================== Timeline / Editor Controls ====================
 
+    private fun effectiveTimelineDurationMs(project: VideoProject = _currentProject.value): Long =
+        maxOf(
+            9000L,
+            project.durationMs,
+            project.clips.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L,
+        )
+
     fun togglePlayPause() {
         if (_isPlaying.value) {
             stopPlayback()
         } else {
-            val total = _currentProject.value.durationMs.coerceAtLeast(5000L)
+            val total = effectiveTimelineDurationMs()
             if (_playheadPositionMs.value >= total) _playheadPositionMs.value = 0L
             _isPlaying.value = true
             playJob?.cancel()
@@ -1012,7 +1034,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 while (_isPlaying.value) {
                     delay(stepMs)
                     val next = _playheadPositionMs.value + stepMs
-                    val dur = _currentProject.value.durationMs.coerceAtLeast(5000L)
+                    val dur = effectiveTimelineDurationMs()
                     if (next >= dur) {
                         _playheadPositionMs.value = 0L
                         _isPlaying.value = false
@@ -1032,7 +1054,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekTo(positionMs: Long) {
-        val max = _currentProject.value.durationMs.coerceAtLeast(5000L)
+        val max = effectiveTimelineDurationMs()
         _playheadPositionMs.value = positionMs.coerceIn(0L, max)
     }
 
@@ -1203,11 +1225,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun zoomIn() {
-        _zoomPercent.update { (it + 25).coerceAtMost(300) }
+        _zoomPercent.update { (it + 25).coerceAtMost(400) }
     }
 
     fun zoomOut() {
-        _zoomPercent.update { (it - 25).coerceAtLeast(50) }
+        _zoomPercent.update { (it - 25).coerceAtLeast(30) }
+    }
+
+    fun setZoomPercent(pct: Int) {
+        _zoomPercent.value = pct.coerceIn(30, 400)
     }
 
     fun resetZoom() {

@@ -324,12 +324,11 @@ object AiEditorTools {
         put(
             decl(
                 name = "ask_user_input",
-                description = "Present an interactive plan poll with selectable options (plus custom write-in input) when a genuine creative choice should be confirmed by the user. Calling this pauses the loop until the user answers.",
+                description = "Present an interactive planning poll with 1 to 10 questions (each with selectable options and optional custom write-in input) to align with the user on creative direction. Use 1 question for simple choices, or 2-10 questions when deeply planning a full video, script, or edit. Calling this pauses the loop until the user submits.",
                 properties = mapOf(
-                    "question" to prop("STRING", "Clear, short question for the user"),
-                    "options" to JSONObject().apply {
+                    "questions" to JSONObject().apply {
                         put("type", "ARRAY")
-                        put("description", "2 to 5 concrete options tailored to the project")
+                        put("description", "Array of 1 to 10 structured planning questions tailored to this project.")
                         put(
                             "items",
                             JSONObject().apply {
@@ -337,17 +336,55 @@ object AiEditorTools {
                                 put(
                                     "properties",
                                     JSONObject()
-                                        .put("label", prop("STRING", "Short option label (under 6 words)"))
+                                        .put("question", prop("STRING", "Clear, concise question text"))
+                                        .put("multiSelect", prop("BOOLEAN", "Allow selecting multiple options for this question"))
+                                        .put("allowCustom", prop("BOOLEAN", "Allow custom write-in text input (default true)"))
+                                        .put(
+                                            "options",
+                                            JSONObject().apply {
+                                                put("type", "ARRAY")
+                                                put("description", "2 to 6 concrete options tailored to this question")
+                                                put(
+                                                    "items",
+                                                    JSONObject().apply {
+                                                        put("type", "OBJECT")
+                                                        put(
+                                                            "properties",
+                                                            JSONObject()
+                                                                .put("label", prop("STRING", "Short option label (under 7 words)"))
+                                                                .put("detail", prop("STRING", "Brief 1-line explanation")),
+                                                        )
+                                                        put("required", JSONArray().put("label"))
+                                                    },
+                                                )
+                                            },
+                                        ),
+                                )
+                                put("required", JSONArray().put("question").put("options"))
+                            },
+                        )
+                    },
+                    "question" to prop("STRING", "Fallback single question if not using questions array"),
+                    "options" to JSONObject().apply {
+                        put("type", "ARRAY")
+                        put("description", "Fallback options for single question")
+                        put(
+                            "items",
+                            JSONObject().apply {
+                                put("type", "OBJECT")
+                                put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("label", prop("STRING", "Short option label (under 7 words)"))
                                         .put("detail", prop("STRING", "Brief 1-line explanation")),
                                 )
                                 put("required", JSONArray().put("label"))
                             },
                         )
                     },
-                    "multiSelect" to prop("BOOLEAN", "Allow selecting multiple options"),
+                    "multiSelect" to prop("BOOLEAN", "Allow selecting multiple options (single-question fallback)"),
                     "allowCustom" to prop("BOOLEAN", "Allow custom write-in text input (default true)"),
                 ),
-                required = listOf("question", "options"),
             ),
         )
     }

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -102,7 +103,7 @@ fun WorkspaceTimelinePane(
     var showUrlModal by remember { mutableStateOf(false) }
     var replaceMode by remember { mutableStateOf(false) }
     var holdOriginal by remember { mutableStateOf(false) }
-    var editorPanelHeightDp by remember { mutableFloatStateOf(268f) }
+    var editorPanelHeightDp by remember { mutableFloatStateOf(340f) }
     var isDraggingSplitter by remember { mutableStateOf(false) }
 
     val visualPicker = rememberLauncherForActivityResult(
@@ -196,7 +197,11 @@ fun WorkspaceTimelinePane(
         out
     }
 
-    val totalMs = project.durationMs.coerceAtLeast(5000L)
+    val totalMs = maxOf(
+        9000L,
+        project.durationMs,
+        project.clips.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L,
+    )
     val aspectFloat = ED_ASPECTS.firstOrNull { it.key == project.aspectRatio }?.ratio ?: (16f / 9f)
     val paneBg = if (palette.isLight) Color(0xFFEEF2F7) else Color(0xFF0A0D16)
     val headerBg = if (palette.isLight) Color.White else Color(0xFF0C1226)
@@ -361,14 +366,18 @@ fun WorkspaceTimelinePane(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .clipToBounds(),
         ) {
             val totalAvailDp = maxHeight.value.coerceAtLeast(360f)
-            val minPanelDp = 172f
-            val maxPanelDp = (totalAvailDp - 190f).coerceAtLeast(minPanelDp + 24f)
+            val splitterDp = 18f
+            val transportReserveDp = 58f
+            val minPreviewDp = 112f
+            val minPanelDp = 184f
+            val maxPanelDp = (totalAvailDp - minPreviewDp - splitterDp - transportReserveDp).coerceAtLeast(minPanelDp)
             val clampedPanelDp = editorPanelHeightDp.coerceIn(minPanelDp, maxPanelDp)
 
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().clipToBounds()) {
                 // #edStageWrap (100% full-bleed borderless multi-layer preview stage matching index.html)
                 WorkspacePreviewStage(
                     project = project,
@@ -399,7 +408,8 @@ fun WorkspaceTimelinePane(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .clipToBounds(),
                 )
 
                 // Mobile-friendly hand-draggable splitter separating preview & tool/timeline pane
@@ -413,7 +423,7 @@ fun WorkspaceTimelinePane(
                             else Color(0xFF0D111C),
                         )
                         .pointerInput(Unit) {
-                            detectTapGestures(onDoubleTap = { editorPanelHeightDp = 268f })
+                            detectTapGestures(onDoubleTap = { editorPanelHeightDp = 340f })
                         }
                         .pointerInput(minPanelDp, maxPanelDp) {
                             detectVerticalDragGestures(
@@ -565,7 +575,8 @@ fun WorkspaceTimelinePane(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(clampedPanelDp.dp),
+                        .height(clampedPanelDp.dp)
+                        .clipToBounds(),
                 ) {
                     if (activeSubId != null) {
                         Column(
@@ -602,6 +613,7 @@ fun WorkspaceTimelinePane(
                             zoomPercent = zoomPercent,
                             quickBarLaneId = quickBarLaneId,
                             viewModel = viewModel,
+                            onZoomPercentChange = { viewModel.setZoomPercent(it) },
                             onSetQuickBarLane = { quickBarLaneId = it },
                             onRenameLane = { renameLaneTarget = it },
                             onOpenLaneSettings = { lane ->

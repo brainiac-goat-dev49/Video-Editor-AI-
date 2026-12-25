@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -76,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatArtifact
 import com.example.data.ChatAttachment
 import com.example.data.ChatMessage
+import com.example.data.ChatPollQuestion
 import com.example.data.ChatPollState
 import com.example.data.ChatRole
 import com.example.data.ChatToolChip
@@ -84,8 +86,8 @@ import com.example.data.ProjectAiOverride
 import com.example.data.TEXT_MODELS
 import com.example.data.TTS_MODEL_OPTIONS
 import com.example.data.TrackType
-import com.example.data.VOICE_PERSONA_OPTIONS
 import com.example.data.VideoProject
+import com.example.ui.components.ChatMarkdownText
 import com.example.ui.components.StudioGhostButton
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.StudioInputField
@@ -384,8 +386,8 @@ fun WorkspaceChatPane(
                         onStopGenerating = {
                             viewModel.stopChatGeneration()
                         },
-                        onSubmitPoll = { selected, custom ->
-                            viewModel.submitPollAnswer(msg.id, selected, custom)
+                        onSubmitPoll = { updatedQuestions, summary ->
+                            viewModel.submitMultiPollAnswers(msg.id, updatedQuestions, summary)
                         },
                         onCopy = {
                             clipboard.setText(AnnotatedString(msg.text))
@@ -663,7 +665,7 @@ private fun ChatMessageBubble(
     thinkExpanded: Boolean,
     onToggleThink: () -> Unit,
     onStopGenerating: () -> Unit,
-    onSubmitPoll: (selectedLabels: List<String>, customText: String) -> Unit,
+    onSubmitPoll: (updatedQuestions: List<ChatPollQuestion>, summaryText: String) -> Unit,
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
     onOpenSource: (String) -> Unit,
@@ -725,6 +727,7 @@ private fun ChatMessageBubble(
                 .weight(1f, fill = false)
                 .fillMaxWidth(if (isUser) 0.84f else 0.94f)
                 .clip(bubbleShape)
+                .clipToBounds()
                 .background(
                     when {
                         isUser -> Brush.linearGradient(AccentGradient)
@@ -902,7 +905,7 @@ private fun ChatMessageBubble(
                 }
             }
 
-            // Message body (.bodyMd / .msgErr)
+            // Message body (.bodyMd / .msgErr) with card-safe Markdown rendering
             if (message.isStreaming && message.text.isBlank()) {
                 Text(
                     text = "Generating response… you can switch projects or leave the app and I'll notify you when ready.",
@@ -911,15 +914,19 @@ private fun ChatMessageBubble(
                     color = palette.mut,
                 )
             } else {
-                Text(
-                    text = message.text,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = when {
+                ChatMarkdownText(
+                    markdown = message.text,
+                    textColor = when {
                         isUser -> Color.White
                         message.error -> palette.dangerText
                         else -> palette.txt
                     },
+                    mutedColor = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
+                    accentColor = if (isUser) Color(0xFFE0E7FF) else palette.acc,
+                    isLight = palette.isLight,
+                    isUserBubble = isUser,
+                    onOpenUrl = { url -> onOpenSource(url) },
+                    modifier = Modifier.fillMaxWidth().clipToBounds(),
                 )
             }
 
@@ -1003,9 +1010,11 @@ private fun ChatMessageBubble(
 
             // .msgMeta (timestamp + Stop OR Copy + Regenerate)
             Spacer(modifier = Modifier.height(9.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = if (message.isStreaming) "Live" else timeStr,
@@ -1260,25 +1269,69 @@ private fun ArtifactMessageCard(
 @Composable
 private fun AiPlanPollCard(
     poll: ChatPollState,
-    onSubmit: (selectedLabels: List<String>, customText: String) -> Unit,
+    onSubmit: (updatedQuestions: List<ChatPollQuestion>, summaryText: String) -> Unit,
 ) {
     val palette = LocalStudioPalette.current
-    var selectedSet by remember(poll.question, poll.submitted) {
-        mutableStateOf(poll.selectedLabels.toSet())
+    val questions = remember(poll) { poll.effectiveQuestions() }
+    val qCount = questions.size
+    var activeIdx by remember(poll.question, qCount, poll.submitted) { mutableIntStateOf(0) }
+    val selectionsMap = remember(poll.question, qCount, poll.submitted) {
+        mutableStateMapOf<Int, Set<String>>().apply {
+            questions.forEachIndexed { idx, q -> put(idx, q.selectedLabels.toSet()) }
+        }
     }
-    var customDraft by remember(poll.question, poll.submitted) {
-        mutableStateOf(poll.customAnswer)
+    val customMap = remember(poll.question, qCount, poll.submitted) {
+        mutableStateMapOf<Int, String>().apply {
+            questions.forEachIndexed { idx, q -> put(idx, q.customAnswer) }
+        }
     }
+
+    val safeIdx = activeIdx.coerceIn(0, (qCount - 1).coerceAtLeast(0))
+    val currentQ = questions.getOrNull(safeIdx)
+    val answeredCount = questions.indices.count { i ->
+        !selectionsMap[i].isNullOrEmpty() || !customMap[i].isNullOrBlank()
+    }
+
+    fun buildSubmission(): Pair<List<ChatPollQuestion>, String> {
+        val updated = questions.mapIndexed { idx, q ->
+            q.copy(
+                selectedLabels = selectionsMap[idx]?.toList().orEmpty(),
+                customAnswer = customMap[idx].orEmpty().trim(),
+            )
+        }
+        val summary = if (updated.size == 1) {
+            val q0 = updated.first()
+            val parts = buildList {
+                addAll(q0.selectedLabels.filter { it.isNotBlank() })
+                if (q0.customAnswer.isNotBlank()) add(q0.customAnswer)
+            }
+            if (parts.isEmpty()) "Proceed with your best autonomous recommendation."
+            else parts.joinToString(", ")
+        } else {
+            updated.mapIndexed { idx, q ->
+                val parts = buildList {
+                    addAll(q.selectedLabels.filter { it.isNotBlank() })
+                    if (q.customAnswer.isNotBlank()) add(q.customAnswer)
+                }
+                val ans = if (parts.isEmpty()) "You decide" else parts.joinToString(", ")
+                "${idx + 1}. ${q.question}\n→ $ans"
+            }.joinToString("\n\n")
+        }
+        return updated to summary
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
+            .clipToBounds()
             .background(if (palette.isLight) Color(0xFFEEF2FF) else Color(0xB30F172A))
             .border(1.dp, if (poll.submitted) Color(0x6610B981) else Color(0x886366F1), RoundedCornerShape(14.dp))
             .padding(11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1289,109 +1342,242 @@ private fun AiPlanPollCard(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = if (poll.submitted) "Plan choice sent" else "Choose your direction",
+                text = when {
+                    poll.submitted -> if (qCount > 1) "Plan answers sent ($qCount)" else "Plan choice sent"
+                    qCount > 1 -> "Planning poll · Q${safeIdx + 1}/$qCount"
+                    else -> "Choose your direction"
+                },
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = if (poll.submitted) Color(0xFF10B981) else palette.acc,
+                modifier = Modifier.weight(1f),
             )
-            if (poll.multiSelect && !poll.submitted) {
-                Text("· Multi-select", fontSize = 10.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
+            if (!poll.submitted && qCount > 1) {
+                Text(
+                    text = "$answeredCount/$qCount answered",
+                    fontSize = 10.sp,
+                    color = palette.mut,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else if (currentQ?.multiSelect == true && !poll.submitted) {
+                Text("Multi-select", fontSize = 10.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
             }
         }
-        Text(
-            text = poll.question,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.txt,
-            lineHeight = 17.sp,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            poll.options.forEach { opt ->
-                val isPicked = opt.label in selectedSet
-                Surface(
-                    onClick = {
-                        if (!poll.submitted) {
-                            selectedSet = if (poll.multiSelect) {
-                                if (isPicked) selectedSet - opt.label else selectedSet + opt.label
-                            } else {
-                                setOf(opt.label)
-                            }
-                        }
-                    },
-                    enabled = !poll.submitted,
-                    shape = RoundedCornerShape(10.dp),
-                    color = when {
-                        isPicked -> Color(0x2E6366F1)
-                        palette.isLight -> Color.White
-                        else -> Color(0x80020617)
-                    },
-                    border = BorderStroke(
-                        width = if (isPicked) 1.5.dp else 1.dp,
-                        color = if (isPicked) palette.acc else palette.line,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+        // Step indicator pills when there are multiple questions (2..10)
+        if (qCount > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                questions.indices.forEach { idx ->
+                    val isDone = !selectionsMap[idx].isNullOrEmpty() || !customMap[idx].isNullOrBlank()
+                    val isActive = idx == safeIdx
+                    Surface(
+                        onClick = { activeIdx = idx },
+                        shape = RoundedCornerShape(999.dp),
+                        color = when {
+                            isActive -> palette.acc
+                            isDone -> Color(0x2E10B981)
+                            palette.isLight -> Color.White
+                            else -> Color(0x66020617)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isActive -> palette.acc
+                                isDone -> Color(0x9910B981)
+                                else -> palette.line
+                            },
+                        ),
+                        modifier = Modifier.heightIn(min = 36.dp).minimumInteractiveComponentSize(),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(if (poll.multiSelect) RoundedCornerShape(5.dp) else CircleShape)
-                                .background(if (isPicked) palette.acc else Color.Transparent)
-                                .border(1.5.dp, if (isPicked) palette.acc else palette.mut, if (poll.multiSelect) RoundedCornerShape(5.dp) else CircleShape),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (isPicked) {
-                                Icon(StudioIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                            if (isDone && !isActive) {
+                                Icon(
+                                    StudioIcons.Check,
+                                    contentDescription = null,
+                                    tint = Color(0xFF10B981),
+                                    modifier = Modifier.size(11.dp),
+                                )
                             }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(opt.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.txt)
-                            if (opt.detail.isNotBlank()) {
-                                Text(opt.detail, fontSize = 10.5.sp, color = palette.mut, lineHeight = 14.sp)
-                            }
+                            Text(
+                                text = "Q${idx + 1}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    isActive -> Color.White
+                                    isDone -> Color(0xFF10B981)
+                                    else -> palette.mut
+                                },
+                            )
                         }
                     }
                 }
             }
         }
-        if (poll.allowCustom && !poll.submitted) {
-            StudioInputField(
-                value = customDraft,
-                onValueChange = { customDraft = it },
-                placeholder = "Or write your own option / note...",
-                singleLine = true,
-                modifier = Modifier.testTag("ws_poll_custom_input"),
-            )
-        } else if (poll.submitted && poll.customAnswer.isNotBlank()) {
-            Text(
-                text = "Custom note: ${poll.customAnswer}",
-                fontSize = 11.sp,
-                color = palette.mut,
-                fontWeight = FontWeight.SemiBold,
-            )
+
+        if (currentQ != null) {
+            val selectedSet = selectionsMap[safeIdx].orEmpty()
+            val customDraft = customMap[safeIdx].orEmpty()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = currentQ.question,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.txt,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (currentQ.multiSelect && !poll.submitted && qCount > 1) {
+                Text(
+                    text = "Select one or more options",
+                    fontSize = 10.sp,
+                    color = palette.mut,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                currentQ.options.forEach { opt ->
+                    val isPicked = opt.label in selectedSet
+                    Surface(
+                        onClick = {
+                            if (!poll.submitted) {
+                                selectionsMap[safeIdx] = if (currentQ.multiSelect) {
+                                    if (isPicked) selectedSet - opt.label else selectedSet + opt.label
+                                } else {
+                                    setOf(opt.label)
+                                }
+                            }
+                        },
+                        enabled = !poll.submitted,
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            isPicked -> Color(0x2E6366F1)
+                            palette.isLight -> Color.White
+                            else -> Color(0x80020617)
+                        },
+                        border = BorderStroke(
+                            width = if (isPicked) 1.5.dp else 1.dp,
+                            color = if (isPicked) palette.acc else palette.line,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(if (currentQ.multiSelect) RoundedCornerShape(5.dp) else CircleShape)
+                                    .background(if (isPicked) palette.acc else Color.Transparent)
+                                    .border(
+                                        1.5.dp,
+                                        if (isPicked) palette.acc else palette.mut,
+                                        if (currentQ.multiSelect) RoundedCornerShape(5.dp) else CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isPicked) {
+                                    Icon(StudioIcons.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(opt.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                                if (opt.detail.isNotBlank()) {
+                                    Text(opt.detail, fontSize = 10.5.sp, color = palette.mut, lineHeight = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (currentQ.allowCustom && !poll.submitted) {
+                StudioInputField(
+                    value = customDraft,
+                    onValueChange = { customMap[safeIdx] = it },
+                    placeholder = "Or write your own option / note...",
+                    singleLine = true,
+                    modifier = Modifier.testTag("ws_poll_custom_input"),
+                )
+            } else if (poll.submitted && currentQ.customAnswer.isNotBlank()) {
+                Text(
+                    text = "Custom note: ${currentQ.customAnswer}",
+                    fontSize = 11.sp,
+                    color = palette.mut,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
+
         if (!poll.submitted) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                StudioPrimaryButton(
-                    label = "Submit Choice",
-                    icon = StudioIcons.Check,
-                    enabled = selectedSet.isNotEmpty() || customDraft.isNotBlank(),
-                    onClick = { onSubmit(selectedSet.toList(), customDraft.trim()) },
-                )
+                if (qCount > 1 && safeIdx > 0) {
+                    StudioGhostButton(
+                        label = "Prev",
+                        compact = true,
+                        onClick = { activeIdx = (safeIdx - 1).coerceAtLeast(0) },
+                    )
+                }
+                if (qCount > 1 && safeIdx < qCount - 1) {
+                    StudioPrimaryButton(
+                        label = "Next (${safeIdx + 2}/$qCount)",
+                        icon = StudioIcons.ChevRight,
+                        onClick = { activeIdx = (safeIdx + 1).coerceAtMost(qCount - 1) },
+                        modifier = Modifier.testTag("ws_poll_next_btn"),
+                    )
+                    if (answeredCount > 0) {
+                        StudioGhostButton(
+                            label = "Submit All",
+                            compact = true,
+                            onClick = {
+                                val (qs, summary) = buildSubmission()
+                                onSubmit(qs, summary)
+                            },
+                            modifier = Modifier.testTag("ws_poll_submit_all_early_btn"),
+                        )
+                    }
+                } else {
+                    StudioPrimaryButton(
+                        label = if (qCount > 1) "Submit All ($answeredCount/$qCount)" else "Submit Choice",
+                        icon = StudioIcons.Check,
+                        enabled = answeredCount > 0,
+                        onClick = {
+                            val (qs, summary) = buildSubmission()
+                            onSubmit(qs, summary)
+                        },
+                        modifier = Modifier.testTag("ws_poll_submit_btn"),
+                    )
+                }
                 StudioGhostButton(
                     label = "You Decide",
                     compact = true,
-                    onClick = { onSubmit(emptyList(), "Proceed with your best autonomous recommendation.") },
+                    onClick = {
+                        val (qs, _) = buildSubmission()
+                        onSubmit(qs, "Proceed with your best autonomous recommendation for all questions.")
+                    },
                 )
             }
         }
@@ -1470,8 +1656,13 @@ private fun ChatSettingsPopover(
         }
 
         StudioCustomDropdown(label = "Image model", items = IMAGE_MODEL_OPTIONS, selectedValue = imageDraft, onSelect = { imageDraft = it })
-        StudioCustomDropdown(label = "TTS model", items = TTS_MODEL_OPTIONS, selectedValue = ttsDraft, onSelect = { ttsDraft = it })
-        StudioCustomDropdown(label = "Voice", items = VOICE_PERSONA_OPTIONS, selectedValue = voiceDraft, onSelect = { voiceDraft = it })
+        StudioCustomDropdown(label = "Voice TTS engine", items = TTS_MODEL_OPTIONS, selectedValue = ttsDraft, onSelect = { ttsDraft = it })
+        Text(
+            text = "Manage installed offline voices (including Google TTS voice packs), language accents, bookmarks, and voice cloning inside the Editor → Voiceover tool.",
+            fontSize = 10.5.sp,
+            color = palette.mut,
+            lineHeight = 14.sp,
+        )
 
         Text("Max tokens: $tokensDraft", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.mut)
         Slider(

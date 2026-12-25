@@ -204,14 +204,14 @@ fun UrlImportModal(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             listOf(
-                Triple("url", "YouTube / URL", StudioIcons.Link),
+                Triple("url", "YouTube & URL", StudioIcons.Link),
                 Triple("search", "Web Search", StudioIcons.Search),
             ).forEach { (key, label, icon) ->
                 val sel = activeTab == key
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (sel) palette.acc else Color.Transparent)
                         .clickable { activeTab = key; errorMsg = null }
@@ -238,9 +238,41 @@ fun UrlImportModal(
             StudioInputField(
                 value = urlInput,
                 onValueChange = { urlInput = it; errorMsg = null },
-                placeholder = "Paste YouTube link, webpage, or direct MP4/MP3/PNG URL...",
+                placeholder = "YouTube link (AI analysis) or direct MP4/WebM/MP3/PNG URL...",
                 singleLine = true,
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x14F59E0B))
+                    .border(1.dp, Color(0x44F59E0B), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    StudioIcons.Info,
+                    contentDescription = "Respect creators notice",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.padding(top = 1.dp).size(15.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Respect Creators",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.txt,
+                    )
+                    Text(
+                        "YouTube links load metadata, chapters, transcript & cover for AI analysis (video stream ripping is unsupported for YouTube & Google Play policy). Direct public MP4/WebM/MP3/WAV/image URLs save offline — only import media you own or have permission to use.",
+                        fontSize = 10.sp,
+                        color = palette.mut,
+                        lineHeight = 14.sp,
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -498,7 +530,7 @@ fun UrlImportModal(
                                     .padding(horizontal = 9.dp, vertical = 7.dp),
                             ) {
                                 Text(
-                                    "InnerTube metadata, chapters, transcript & HD cover packaged offline for AI analysis. Restricted YouTube stream ripping is omitted for Google Play & YouTube compliance; direct public MP4/MP3/image URLs download offline below.",
+                                    "YouTube Analyzer bundle ready: metadata, chapters, transcript & HD cover cached offline for AI analysis. Please respect the creator — credit original work and open on YouTube to watch or support them. Only direct public MP4/WebM/MP3/WAV/image links download offline.",
                                     fontSize = 10.sp,
                                     color = palette.mut,
                                     lineHeight = 14.5.sp,

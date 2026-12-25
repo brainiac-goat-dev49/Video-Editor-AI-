@@ -80,7 +80,6 @@ import com.example.data.GlobalAiConfig
 import com.example.data.IMAGE_MODEL_OPTIONS
 import com.example.data.TEXT_MODELS
 import com.example.data.TTS_MODEL_OPTIONS
-import com.example.data.VOICE_PERSONA_OPTIONS
 import com.example.data.VideoProject
 import com.example.ui.components.ConfirmActionModal
 import com.example.ui.components.StudioDangerButton
@@ -607,26 +606,13 @@ fun AiSettingsPage(
                                     modifier = Modifier.weight(1f),
                                 )
                                 StudioCustomDropdown(
-                                    label = "Voice TTS model",
+                                    label = "Voice TTS engine",
                                     items = TTS_MODEL_OPTIONS,
                                     selectedValue = selectedTtsModel,
                                     onSelect = { v ->
                                         selectedTtsModel = v
                                         viewModel.updateGlobalAiConfig(
                                             buildCurrentConfig().copy(ttsModel = v),
-                                            showToast = false,
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StudioCustomDropdown(
-                                    label = "Voice persona",
-                                    items = VOICE_PERSONA_OPTIONS,
-                                    selectedValue = selectedVoice,
-                                    onSelect = { v ->
-                                        selectedVoice = v
-                                        viewModel.updateGlobalAiConfig(
-                                            buildCurrentConfig().copy(voice = v),
                                             showToast = false,
                                         )
                                     },
@@ -648,7 +634,7 @@ fun AiSettingsPage(
                                     },
                                 )
                                 StudioCustomDropdown(
-                                    label = "Voice TTS model",
+                                    label = "Voice TTS engine",
                                     items = TTS_MODEL_OPTIONS,
                                     selectedValue = selectedTtsModel,
                                     onSelect = { v ->
@@ -659,21 +645,16 @@ fun AiSettingsPage(
                                         )
                                     },
                                 )
-                                StudioCustomDropdown(
-                                    label = "Voice persona",
-                                    items = VOICE_PERSONA_OPTIONS,
-                                    selectedValue = selectedVoice,
-                                    onSelect = { v ->
-                                        selectedVoice = v
-                                        viewModel.updateGlobalAiConfig(
-                                            buildCurrentConfig().copy(voice = v),
-                                            showToast = false,
-                                        )
-                                    },
-                                )
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Mock Gemini TTS has been removed. All voice packs (including installed Speech Recognition & Synthesis from Google offline voices), bookmarks, language accents, and voice cloning profiles are managed directly in Editor → Voiceover.",
+                        fontSize = 11.sp,
+                        color = palette.mut,
+                        lineHeight = 15.sp,
+                    )
 
                     // Max tokens & Temperature sliders
                     Spacer(modifier = Modifier.height(14.dp))

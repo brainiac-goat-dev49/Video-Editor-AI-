@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,11 +59,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppPermissionsHelper
+import com.example.data.CatalogVoice
 import com.example.data.ENGINE_ANDROID_STT
 import com.example.data.ENGINE_ANDROID_TTS
 import com.example.data.OFFLINE_MODEL_LIBRARY
 import com.example.data.OfflineModelStatus
 import com.example.data.OfflineVoiceModelSpec
+import com.example.data.SampleAnalysisResult
 import com.example.data.TrackType
 import com.example.data.VoiceAndSpeechEngine
 import com.example.data.VoiceCloneProfile
@@ -74,31 +78,23 @@ import com.example.ui.components.StudioPrimaryButton
 import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
 private val VOICE_TEAL = Color(0xFF14B8A6)
 private val VOICE_AMBER = Color(0xFFF59E0B)
-
-private val VOICE_LANG_OPTIONS = listOf(
-    "en-US" to "English (US)",
-    "en-GB" to "English (UK)",
-    "es-ES" to "Spanish (ES)",
-    "fr-FR" to "French (FR)",
-    "de-DE" to "German (DE)",
-    "hi-IN" to "Hindi (IN)",
-    "ja-JP" to "Japanese (JP)",
-    "pt-BR" to "Portuguese (BR)",
-    "zh-CN" to "Chinese (CN)",
-    "it-IT" to "Italian (IT)",
-)
+private val VOICE_RED = Color(0xFFEF4444)
 
 private fun fmtBytesMb(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024L -> "${bytes / 1024L} KB"
     else -> "$bytes B"
 }
+
+private fun fmtSec(ms: Long): String =
+    String.format(Locale.US, "%.1fs", (ms.coerceAtLeast(0L)) / 1000f)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -117,16 +113,28 @@ fun EditorVoiceOverlayPanel(
 
     var selectedTtsModelId by remember { mutableStateOf(engine.getSelectedTtsModelId()) }
     var selectedSttModelId by remember { mutableStateOf(engine.getSelectedSttModelId()) }
+    var ttsEngineLabel by remember { mutableStateOf(engine.installedEngineName) }
     var offlineVoiceCount by remember { mutableIntStateOf(0) }
+    var totalVoiceCount by remember { mutableIntStateOf(0) }
+    var voiceRefreshTick by remember { mutableIntStateOf(0) }
+
     val modelStatuses = remember { mutableStateMapOf<String, OfflineModelStatus>() }
     val downloadProgress = remember { mutableStateMapOf<String, Int>() }
     val downloadJobs = remember { mutableStateMapOf<String, Job>() }
 
-    fun refreshModelStatuses() {
+    var bookmarkedIds by remember { mutableStateOf(engine.loadBookmarkedVoiceIds()) }
+    var profiles by remember { mutableStateOf(engine.loadProfiles()) }
+
+    fun refreshVoicesAndModels(forceRebind: Boolean = false) {
         OFFLINE_MODEL_LIBRARY.forEach { spec ->
             modelStatuses[spec.id] = engine.modelStatus(spec)
         }
-        offlineVoiceCount = engine.installedOfflineVoiceCount()
+        engine.ensureTtsReady(forceRebind = forceRebind) {
+            ttsEngineLabel = engine.installedEngineName
+            offlineVoiceCount = engine.installedOfflineVoiceCount()
+            totalVoiceCount = engine.totalDeviceVoiceCount()
+            voiceRefreshTick++
+        }
     }
 
     fun startDownload(spec: OfflineVoiceModelSpec) {
@@ -139,7 +147,7 @@ fun EditorVoiceOverlayPanel(
             downloadJobs.remove(spec.id)
             downloadProgress.remove(spec.id)
             res.onSuccess {
-                refreshModelStatuses()
+                refreshVoicesAndModels()
                 viewModel.showToast("${spec.name} ready offline!")
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: "Download failed")
@@ -148,64 +156,139 @@ fun EditorVoiceOverlayPanel(
     }
 
     DisposableEffect(Unit) {
-        engine.ensureTtsReady {
-            offlineVoiceCount = engine.installedOfflineVoiceCount()
-        }
-        refreshModelStatuses()
+        refreshVoicesAndModels()
         onDispose {
             downloadJobs.values.forEach { it.cancel() }
             engine.release()
         }
     }
 
-    var tab by remember { mutableIntStateOf(0) } // 0 TTS & Dictate, 1 Voice Profiles, 2 Offline Models
+    // Dynamic voice catalog based strictly on the selected TTS model
+    val modelVoices = remember(selectedTtsModelId, voiceRefreshTick) {
+        engine.voicesForModel(selectedTtsModelId)
+    }
+
+    // Saved custom profiles also selectable
+    val allLanguageTags = remember(modelVoices) {
+        modelVoices.map { it.languageTag }.distinct().sorted()
+    }
+
+    var tab by remember { mutableIntStateOf(0) } // 0 TTS & Dictate, 1 Voices & Clone, 2 Offline Models
     var scriptText by remember { mutableStateOf("") }
     var styleHint by remember { mutableStateOf("") }
-    var profiles by remember { mutableStateOf(engine.loadProfiles()) }
-    var activeProfileId by remember { mutableStateOf(profiles.firstOrNull()?.id ?: "kore") }
 
-    val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
-    var editPitch by remember(activeProfile.id) { mutableFloatStateOf(activeProfile.pitch) }
-    var editRate by remember(activeProfile.id) { mutableFloatStateOf(activeProfile.rate) }
-    var editLang by remember(activeProfile.id) { mutableStateOf(activeProfile.languageTag) }
-    var newProfileName by remember { mutableStateOf("") }
+    var selectedCatalogVoiceId by remember(selectedTtsModelId, modelVoices) {
+        mutableStateOf(
+            modelVoices.firstOrNull { it.id in bookmarkedIds }?.id
+                ?: modelVoices.firstOrNull { it.isOffline && it.languageTag.startsWith("en", ignoreCase = true) }?.id
+                ?: modelVoices.firstOrNull()?.id.orEmpty(),
+        )
+    }
+    var selectedProfileId by remember { mutableStateOf<String?>(null) }
+
+    val activeCatalogVoice: CatalogVoice? = modelVoices.firstOrNull { it.id == selectedCatalogVoiceId }
+    val activeSavedProfile: VoiceCloneProfile? = selectedProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
+
+    var editPitch by remember(selectedCatalogVoiceId, selectedProfileId) {
+        mutableFloatStateOf(activeSavedProfile?.pitch ?: activeCatalogVoice?.pitch ?: 1.0f)
+    }
+    var editRate by remember(selectedCatalogVoiceId, selectedProfileId) {
+        mutableFloatStateOf(activeSavedProfile?.rate ?: activeCatalogVoice?.rate ?: 1.0f)
+    }
+    var editLang by remember(selectedCatalogVoiceId, selectedProfileId) {
+        mutableStateOf(activeSavedProfile?.languageTag ?: activeCatalogVoice?.languageTag ?: "en-US")
+    }
+
+    var voiceSearch by remember { mutableStateOf("") }
+    var langFilter by remember { mutableStateOf("ALL") }
+    var onlyBookmarked by remember { mutableStateOf(false) }
+    var onlyOffline by remember { mutableStateOf(false) }
 
     var showTtsDropdown by remember { mutableStateOf(false) }
     var showSttDropdown by remember { mutableStateOf(false) }
     var showVoiceDropdown by remember { mutableStateOf(false) }
-    var showLangDropdown by remember { mutableStateOf(false) }
+
+    // Voice Cloning state: 0 = Record, 1 = Library, 2 = Upload
+    var cloneSourceMode by remember { mutableIntStateOf(0) }
+    var isRecordingSample by remember { mutableStateOf(false) }
+    var recordingElapsedMs by remember { mutableIntStateOf(0) }
+    var pendingSampleUri by remember { mutableStateOf("") }
+    var pendingSampleLabel by remember { mutableStateOf("") }
+    var pendingSampleKind by remember { mutableStateOf("") }
+    var sampleAnalysis by remember { mutableStateOf<SampleAnalysisResult?>(null) }
+    var playingSampleUri by remember { mutableStateOf<String?>(null) }
+    var cloneName by remember { mutableStateOf("") }
+    var showCloneDropdown by remember { mutableStateOf(false) }
 
     val avMedia = remember(project.mediaLibrary, project.clips) {
-        val fromLib = project.mediaLibrary.filter { it.kind == "audio" || it.kind == "video" }
-            .map { it.id to it.name.ifBlank { it.kind } }
+        val fromLib = project.mediaLibrary
+            .filter { (it.kind == "audio" || it.kind == "video") && !it.uri.isNullOrBlank() }
+            .map { Triple(it.id, it.name.ifBlank { it.kind }, it.uri.orEmpty()) }
         if (fromLib.isNotEmpty()) {
             fromLib
         } else {
             project.clips
-                .filter { it.trackType == TrackType.VIDEO || it.trackType == TrackType.AUDIO }
-                .map { it.id to it.name }
+                .filter { (it.trackType == TrackType.VIDEO || it.trackType == TrackType.AUDIO) && !it.mediaUri.isNullOrBlank() }
+                .map { Triple(it.id, it.name, it.mediaUri.orEmpty()) }
         }
     }
-    var cloneSourceId by remember(avMedia) { mutableStateOf(avMedia.firstOrNull()?.first.orEmpty()) }
-    var showCloneDropdown by remember { mutableStateOf(false) }
-    var cloneName by remember { mutableStateOf("") }
+    var cloneLibraryId by remember(avMedia) { mutableStateOf(avMedia.firstOrNull()?.first.orEmpty()) }
+
+    LaunchedEffect(isRecordingSample) {
+        if (isRecordingSample) {
+            recordingElapsedMs = 0
+            while (isRecordingSample) {
+                delay(150L)
+                recordingElapsedMs += 150
+            }
+        }
+    }
 
     var isBusy by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
     var showMicRationale by remember { mutableStateOf(false) }
+    var micPurposeIsClone by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("") }
 
-    val selectedTtsOpt = ttsOptions.firstOrNull { it.id == selectedTtsModelId } ?: ttsOptions.first()
-    val selectedSttOpt = sttOptions.firstOrNull { it.id == selectedSttModelId } ?: sttOptions.first()
-    val selectedTtsStatus = selectedTtsOpt.modelSpec?.let { modelStatuses[it.id] }
-    val selectedSttStatus = selectedSttOpt.modelSpec?.let { modelStatuses[it.id] }
+    fun attachSampleUri(uriStr: String, label: String, kind: String) {
+        pendingSampleUri = uriStr
+        pendingSampleLabel = label
+        pendingSampleKind = kind
+        statusMsg = "Listening & analyzing sample…"
+        scope.launch {
+            val analysis = engine.analyzeSampleForClone(uriStr)
+            sampleAnalysis = analysis
+            editRate = analysis.suggestedRate
+            editPitch = analysis.suggestedPitch
+            statusMsg = "Sample ready: ${analysis.summary}"
+        }
+    }
+
+    val cloneUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            attachSampleUri(uri.toString(), uri.lastPathSegment?.substringAfterLast("/") ?: "Uploaded audio", "uploaded")
+        }
+    }
+
+    val beginSampleRecord: () -> Unit = {
+        val res = engine.startRecordingSample()
+        res.onSuccess {
+            isRecordingSample = true
+            statusMsg = "Recording voice sample… speak naturally for 5–15 seconds."
+        }.onFailure {
+            statusMsg = "Could not start recorder: ${it.message}"
+        }
+    }
 
     val beginListening: () -> Unit = {
         isDictating = true
+        val selectedSttOpt = sttOptions.firstOrNull { it.id == selectedSttModelId } ?: sttOptions.first()
         val sttNote = when {
             selectedSttOpt.isBuiltIn -> "Listening offline ($editLang · Android Speech)..."
-            selectedSttStatus?.installed == true -> "Listening ($editLang · Android Speech; ${selectedSttOpt.name} weights saved)..."
-            else -> "Listening ($editLang · Android Speech; ${selectedSttOpt.name} not downloaded)..."
+            modelStatuses[selectedSttOpt.id]?.installed == true -> "Listening ($editLang · Android Speech; ${selectedSttOpt.name} weights saved)..."
+            else -> "Listening ($editLang · Android Speech)..."
         }
         statusMsg = sttNote
         engine.startDictation(
@@ -228,9 +311,9 @@ fun EditorVoiceOverlayPanel(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            beginListening()
+            if (micPurposeIsClone) beginSampleRecord() else beginListening()
         } else {
-            statusMsg = "Microphone permission denied — enable it to dictate voiceovers."
+            statusMsg = "Microphone permission denied."
         }
     }
 
@@ -246,14 +329,75 @@ fun EditorVoiceOverlayPanel(
         if (granted) {
             beginListening()
         } else {
+            micPurposeIsClone = false
             showMicRationale = true
         }
     }
 
+    fun startOrStopCloneRecord() {
+        if (isRecordingSample) {
+            isRecordingSample = false
+            val file = engine.stopRecordingSample()
+            if (file != null) {
+                attachSampleUri(file.toURI().toString(), file.name, "recorded")
+            } else {
+                statusMsg = "Recording was too short — try again."
+            }
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            beginSampleRecord()
+        } else {
+            micPurposeIsClone = true
+            showMicRationale = true
+        }
+    }
+
+    fun toggleSamplePlay(uri: String) {
+        if (playingSampleUri == uri) {
+            engine.stopSamplePlayback()
+            playingSampleUri = null
+        } else {
+            playingSampleUri = uri
+            engine.playSampleUri(uri) { _, msg ->
+                playingSampleUri = null
+                if (msg.isNotBlank()) statusMsg = msg
+            }
+        }
+    }
+
+    fun buildActiveVoiceProfile(): VoiceCloneProfile {
+        return activeSavedProfile?.copy(
+            pitch = editPitch,
+            rate = editRate,
+            languageTag = editLang,
+            styleHint = styleHint.trim().ifEmpty { activeSavedProfile.styleHint },
+        ) ?: VoiceCloneProfile(
+            id = activeCatalogVoice?.id ?: "sys_default",
+            name = activeCatalogVoice?.name ?: "System Voice",
+            languageTag = editLang,
+            pitch = editPitch,
+            rate = editRate,
+            styleHint = styleHint.trim().ifEmpty { activeCatalogVoice?.genderOrStyle ?: "Default" },
+            deviceVoiceName = activeCatalogVoice?.deviceVoiceName,
+            engineId = selectedTtsModelId,
+        )
+    }
+
+    val selectedTtsOpt = ttsOptions.firstOrNull { it.id == selectedTtsModelId } ?: ttsOptions.first()
+    val selectedSttOpt = sttOptions.firstOrNull { it.id == selectedSttModelId } ?: sttOptions.first()
+    val selectedTtsStatus = selectedTtsOpt.modelSpec?.let { modelStatuses[it.id] }
+    val selectedSttStatus = selectedSttOpt.modelSpec?.let { modelStatuses[it.id] }
+    val activeVoiceDisplayName = activeSavedProfile?.let { "★ ${it.name}" }
+        ?: activeCatalogVoice?.name
+        ?: if (totalVoiceCount == 0 && selectedTtsModelId == ENGINE_ANDROID_TTS) "Loading voices…" else "Select a voice"
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 310.dp)
+            .heightIn(max = 360.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -262,18 +406,42 @@ fun EditorVoiceOverlayPanel(
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("TTS & Dictate", "Voice Profiles", "Offline Models").forEachIndexed { idx, label ->
+            listOf(
+                "TTS & Dictate",
+                "Voices & Clone (${modelVoices.size})",
+                "Models",
+            ).forEachIndexed { idx, label ->
                 OverlayPillChip(label, tab == idx) {
                     tab = idx
-                    if (idx == 2) refreshModelStatuses()
+                    if (idx == 2) refreshVoicesAndModels()
+                }
+            }
+            Surface(
+                onClick = {
+                    refreshVoicesAndModels(forceRebind = true)
+                    viewModel.showToast("Refreshed $ttsEngineLabel voices")
+                },
+                shape = RoundedCornerShape(999.dp),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.line),
+                modifier = Modifier.minimumInteractiveComponentSize(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(StudioIcons.Regen, contentDescription = "Refresh voices", tint = VOICE_TEAL, modifier = Modifier.size(12.dp))
+                    Text("Refresh", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = VOICE_TEAL)
                 }
             }
         }
 
         when (tab) {
             0 -> {
-                // Inline Offline Model Selectors (TTS + STT) — front & center!
+                // Model Selectors (TTS + STT)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -295,10 +463,11 @@ fun EditorVoiceOverlayPanel(
                         ) {
                             ttsOptions.forEach { opt ->
                                 val st = opt.modelSpec?.let { modelStatuses[it.id] }
+                                val countForOpt = engine.voicesForModel(opt.id).size
                                 val statusTxt = when {
-                                    opt.isBuiltIn -> "Built-in · $offlineVoiceCount offline voices"
-                                    st?.installed == true -> "Downloaded · ${fmtBytesMb(st.bytesOnDisk)}"
-                                    else -> "Not downloaded · ${opt.sizeLabel}"
+                                    opt.isBuiltIn -> "$ttsEngineLabel · $offlineVoiceCount offline ($totalVoiceCount total)"
+                                    st?.installed == true -> "$countForOpt voices · Downloaded ${fmtBytesMb(st.bytesOnDisk)}"
+                                    else -> "$countForOpt voices · ${opt.sizeLabel}"
                                 }
                                 DropdownMenuItem(
                                     text = {
@@ -321,14 +490,16 @@ fun EditorVoiceOverlayPanel(
                                     },
                                     onClick = {
                                         selectedTtsModelId = opt.id
+                                        selectedProfileId = null
+                                        langFilter = "ALL"
                                         engine.setSelectedTtsModelId(opt.id)
                                         showTtsDropdown = false
-                                        if (!opt.isBuiltIn && st?.installed != true && opt.modelSpec != null) {
-                                            statusMsg = "${opt.name} selected — tap Download on the card to save weights offline."
-                                        } else if (!opt.isBuiltIn) {
-                                            statusMsg = "${opt.name} weights ready (audio renders via Android offline TTS until ONNX runtime is bundled)."
-                                        } else {
-                                            statusMsg = "Using Android Built-in Offline TTS."
+                                        val nextVoices = engine.voicesForModel(opt.id)
+                                        selectedCatalogVoiceId = nextVoices.firstOrNull()?.id.orEmpty()
+                                        statusMsg = when {
+                                            opt.isBuiltIn -> "Switched to $ttsEngineLabel ($offlineVoiceCount offline voices loaded)."
+                                            st?.installed == true -> "${opt.name}: showing ${nextVoices.size} model voices (renders via $ttsEngineLabel until ONNX runtime is bundled)."
+                                            else -> "${opt.name}: showing ${nextVoices.size} model voices — tap Get to download offline weights."
                                         }
                                     },
                                 )
@@ -384,7 +555,7 @@ fun EditorVoiceOverlayPanel(
                                         statusMsg = when {
                                             opt.isBuiltIn -> "Using Android Offline Speech Recognition."
                                             st?.installed == true -> "${opt.name} weights ready (dictation runs via Android offline speech until ONNX runtime is bundled)."
-                                            else -> "${opt.name} selected — tap Download on the card to save weights offline."
+                                            else -> "${opt.name} selected — tap Get to save weights offline."
                                         }
                                     },
                                 )
@@ -393,20 +564,21 @@ fun EditorVoiceOverlayPanel(
                     }
                 }
 
-                // Script textarea (supports multi-line sequential WAV clips, matching index.html:8419)
+                // Script input
                 StudioInputField(
                     value = scriptText,
                     onValueChange = { scriptText = it },
-                    placeholder = "Type script — one line per clip on A1, or tap Dictate...",
+                    placeholder = "Type narration (one line per clip on A1), or tap Dictate...",
                     singleLine = false,
                     minLines = 2,
                     modifier = Modifier.testTag("vo_script_input"),
                 )
 
-                // Voice + Language pickers (matching index.html:8422-8423)
+                // Voice Picker (reflects selected model voices + bookmarked + saved clone profiles)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         Surface(
@@ -422,81 +594,149 @@ fun EditorVoiceOverlayPanel(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Voice", fontSize = 9.5.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
-                                    Text(activeProfile.name, fontSize = 11.5.sp, color = palette.txt, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = "${selectedTtsOpt.name} · $editLang",
+                                        fontSize = 9.5.sp,
+                                        color = VOICE_TEAL,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = activeVoiceDisplayName,
+                                        fontSize = 11.5.sp,
+                                        color = palette.txt,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 Icon(StudioIcons.ChevDown, contentDescription = "Choose voice", tint = palette.mut, modifier = Modifier.size(16.dp))
                             }
                         }
-                        DropdownMenu(expanded = showVoiceDropdown, onDismissRequest = { showVoiceDropdown = false }) {
-                            profiles.forEach { p ->
+                        DropdownMenu(
+                            expanded = showVoiceDropdown,
+                            onDismissRequest = { showVoiceDropdown = false },
+                            modifier = Modifier.heightIn(max = 320.dp),
+                        ) {
+                            if (profiles.isNotEmpty()) {
+                                profiles.forEach { p ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("★ ${p.name}", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("Cloned/Custom · ${p.languageTag} ${if (p.sampleSourceKind.isNotBlank()) "· ${p.sampleSourceKind}" else ""}", fontSize = 10.sp, color = VOICE_TEAL)
+                                            }
+                                        },
+                                        onClick = {
+                                            selectedProfileId = p.id
+                                            editLang = p.languageTag
+                                            editPitch = p.pitch
+                                            editRate = p.rate
+                                            showVoiceDropdown = false
+                                        },
+                                    )
+                                }
+                                HorizontalDivider()
+                            }
+                            val previewList = modelVoices.sortedByDescending { it.id in bookmarkedIds }.take(60)
+                            previewList.forEach { v ->
+                                val isBm = v.id in bookmarkedIds
                                 DropdownMenuItem(
-                                    text = { Text("${p.name} (${p.languageTag})") },
-                                    trailingIcon = if (p.id == activeProfile.id) {
-                                        { Icon(StudioIcons.Check, contentDescription = null, tint = VOICE_TEAL, modifier = Modifier.size(16.dp)) }
-                                    } else {
-                                        null
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = (if (isBm) "★ " else "") + v.name,
+                                                fontWeight = if (v.id == selectedCatalogVoiceId && selectedProfileId == null) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text("${v.localeLabel} · ${v.genderOrStyle}", fontSize = 10.sp, color = if (v.isOffline) VOICE_TEAL else palette.mut)
+                                        }
                                     },
                                     onClick = {
-                                        activeProfileId = p.id
-                                        editLang = p.languageTag
-                                        editPitch = p.pitch
-                                        editRate = p.rate
+                                        selectedProfileId = null
+                                        selectedCatalogVoiceId = v.id
+                                        editLang = v.languageTag
+                                        editPitch = v.pitch
+                                        editRate = v.rate
                                         showVoiceDropdown = false
                                     },
                                 )
                             }
-                        }
-                    }
-
-                    Box(modifier = Modifier.weight(0.85f)) {
-                        val langLabel = VOICE_LANG_OPTIONS.firstOrNull { it.first == editLang }?.second ?: editLang
-                        Surface(
-                            onClick = { showLangDropdown = true },
-                            shape = RoundedCornerShape(9.dp),
-                            color = palette.card,
-                            border = BorderStroke(1.dp, palette.line),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vo_lang_picker"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Language", fontSize = 9.5.sp, color = palette.mut, fontWeight = FontWeight.SemiBold)
-                                    Text(langLabel, fontSize = 11.5.sp, color = palette.txt, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Icon(StudioIcons.ChevDown, contentDescription = "Choose language", tint = palette.mut, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        DropdownMenu(expanded = showLangDropdown, onDismissRequest = { showLangDropdown = false }) {
-                            VOICE_LANG_OPTIONS.forEach { (tag, label) ->
+                            if (modelVoices.size > 60) {
                                 DropdownMenuItem(
-                                    text = { Text(label) },
-                                    trailingIcon = if (editLang == tag) {
-                                        { Icon(StudioIcons.Check, contentDescription = null, tint = VOICE_TEAL, modifier = Modifier.size(16.dp)) }
-                                    } else {
-                                        null
-                                    },
+                                    text = { Text("Browse all ${modelVoices.size} voices in \"Voices & Clone\" tab →", color = palette.acc, fontWeight = FontWeight.Bold) },
                                     onClick = {
-                                        editLang = tag
-                                        showLangDropdown = false
+                                        showVoiceDropdown = false
+                                        tab = 1
                                     },
                                 )
                             }
                         }
                     }
+
+                    // Bookmark button for currently active voice
+                    val activeBmId = activeSavedProfile?.id ?: activeCatalogVoice?.id
+                    val activeIsBm = activeBmId != null && (activeSavedProfile?.isBookmarked == true || activeBmId in bookmarkedIds)
+                    Surface(
+                        onClick = {
+                            if (activeSavedProfile != null) {
+                                val updated = profiles.map {
+                                    if (it.id == activeSavedProfile.id) it.copy(isBookmarked = !it.isBookmarked) else it
+                                }
+                                profiles = updated
+                                engine.saveProfiles(updated)
+                                viewModel.showToast(if (!activeSavedProfile.isBookmarked) "Bookmarked ${activeSavedProfile.name}" else "Removed bookmark")
+                            } else if (activeCatalogVoice != null) {
+                                bookmarkedIds = engine.toggleBookmarkVoice(activeCatalogVoice.id)
+                                viewModel.showToast(if (activeCatalogVoice.id in bookmarkedIds) "Bookmarked ${activeCatalogVoice.name}" else "Removed bookmark")
+                            }
+                        },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (activeIsBm) VOICE_AMBER.copy(alpha = 0.18f) else palette.card,
+                        border = BorderStroke(1.dp, if (activeIsBm) VOICE_AMBER else palette.line),
+                        modifier = Modifier.size(48.dp).testTag("vo_bookmark_active_btn"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (activeIsBm) StudioIcons.BookmarkFill else StudioIcons.Bookmark,
+                                contentDescription = if (activeIsBm) "Remove voice bookmark" else "Bookmark voice",
+                                tint = if (activeIsBm) VOICE_AMBER else palette.mut,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
 
-                // Style / emotion hint (matching index.html:8424)
+                // Style hint
                 StudioInputField(
                     value = styleHint,
                     onValueChange = { styleHint = it },
-                    placeholder = "Optional tone/style (e.g. warm documentary, excited)...",
+                    placeholder = "Optional tone/style (e.g. warm documentary, excited, calm)...",
                 )
 
-                // Primary synthesis / dictation actions
+                // Pitch / Pace quick tune
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pitch ${String.format(Locale.US, "%.2fx", editPitch)}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.mut, modifier = Modifier.width(64.dp))
+                    Slider(
+                        value = editPitch,
+                        onValueChange = { editPitch = it },
+                        valueRange = 0.6f..1.6f,
+                        colors = SliderDefaults.colors(thumbColor = VOICE_TEAL, activeTrackColor = VOICE_TEAL),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Pace ${String.format(Locale.US, "%.2fx", editRate)}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.mut, modifier = Modifier.width(60.dp))
+                    Slider(
+                        value = editRate,
+                        onValueChange = { editRate = it },
+                        valueRange = 0.6f..1.8f,
+                        colors = SliderDefaults.colors(thumbColor = VOICE_TEAL, activeTrackColor = VOICE_TEAL),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Actions
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -516,34 +756,28 @@ fun EditorVoiceOverlayPanel(
                             }
                             isBusy = true
                             val pitchAdj = when {
-                                styleHint.contains("deep", ignoreCase = true) || styleHint.contains("calm", ignoreCase = true) -> (editPitch - 0.12f).coerceIn(0.6f, 1.6f)
-                                styleHint.contains("excited", ignoreCase = true) || styleHint.contains("bright", ignoreCase = true) -> (editPitch + 0.12f).coerceIn(0.6f, 1.6f)
+                                styleHint.contains("deep", true) || styleHint.contains("calm", true) -> (editPitch - 0.10f).coerceIn(0.6f, 1.6f)
+                                styleHint.contains("excited", true) || styleHint.contains("bright", true) -> (editPitch + 0.10f).coerceIn(0.6f, 1.6f)
                                 else -> editPitch
                             }
                             val rateAdj = when {
-                                styleHint.contains("slow", ignoreCase = true) || styleHint.contains("documentary", ignoreCase = true) -> (editRate - 0.1f).coerceIn(0.6f, 1.8f)
-                                styleHint.contains("fast", ignoreCase = true) || styleHint.contains("excited", ignoreCase = true) -> (editRate + 0.14f).coerceIn(0.6f, 1.8f)
+                                styleHint.contains("slow", true) || styleHint.contains("documentary", true) -> (editRate - 0.10f).coerceIn(0.6f, 1.8f)
+                                styleHint.contains("fast", true) || styleHint.contains("excited", true) -> (editRate + 0.12f).coerceIn(0.6f, 1.8f)
                                 else -> editRate
                             }
-                            val chosen = activeProfile.copy(
-                                pitch = pitchAdj,
-                                rate = rateAdj,
-                                languageTag = editLang,
-                                styleHint = styleHint.trim().ifEmpty { activeProfile.styleHint },
-                            )
+                            val chosen = buildActiveVoiceProfile().copy(pitch = pitchAdj, rate = rateAdj)
                             statusMsg = if (lines.size > 1) "Synthesizing ${lines.size} lines..." else "Synthesizing offline audio..."
                             scope.launch {
                                 var created = 0
                                 var lastEngine = ""
                                 var firstErr = ""
                                 lines.forEachIndexed { idx, line ->
-                                    statusMsg = "Synthesizing line ${idx + 1}/${lines.size}..."
                                     val res = engine.synthesizeToTimelineWav(line, chosen, selectedTtsModelId)
                                     if (res.ok) {
                                         created++
                                         lastEngine = res.engineUsed
                                         val label = if (lines.size > 1) {
-                                            "${chosen.name.substringBefore(" ·")} ${idx + 1}/${lines.size}: ${line.take(18)}"
+                                            "${chosen.name.substringBefore(" ·").take(12)} ${idx + 1}/${lines.size}"
                                         } else {
                                             "VO: ${line.take(18)}"
                                         }
@@ -577,14 +811,14 @@ fun EditorVoiceOverlayPanel(
                         icon = StudioIcons.Play,
                         compact = true,
                         onClick = {
-                            val chosen = activeProfile.copy(pitch = editPitch, rate = editRate, languageTag = editLang)
-                            engine.previewSpeech(scriptText, chosen) { _, msg ->
+                            val chosen = buildActiveVoiceProfile()
+                            engine.previewSpeech(scriptText.ifBlank { "Hello, this is a preview of ${chosen.name}." }, chosen) { _, msg ->
                                 statusMsg = msg
                             }
                         },
                     )
                     StudioGhostButton(
-                        label = if (isDictating) "Stop Mic" else "Dictate (STT)",
+                        label = if (isDictating) "Stop Mic" else "Dictate",
                         icon = StudioIcons.Mic,
                         compact = true,
                         onClick = ::startOrStopDictation,
@@ -605,180 +839,342 @@ fun EditorVoiceOverlayPanel(
                         Text(statusMsg, fontSize = 11.sp, color = palette.mut, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
-
-                // Voice Cloning quick row from project video/audio (matching index.html:8451-8473)
-                HorizontalDivider(thickness = 1.dp, color = palette.line.copy(alpha = 0.6f))
-                Text(
-                    "Clone Voice Profile from Project Media",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.txt,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        val pickedLabel = avMedia.firstOrNull { it.first == cloneSourceId }?.second
-                            ?: "Add audio/video first"
-                        Surface(
-                            onClick = { if (avMedia.isNotEmpty()) showCloneDropdown = true },
-                            shape = RoundedCornerShape(9.dp),
-                            color = palette.card,
-                            border = BorderStroke(1.dp, palette.line),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(pickedLabel, fontSize = 11.sp, color = if (avMedia.isNotEmpty()) palette.txt else palette.mut, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Icon(StudioIcons.ChevDown, contentDescription = null, tint = palette.mut, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                        DropdownMenu(expanded = showCloneDropdown, onDismissRequest = { showCloneDropdown = false }) {
-                            avMedia.forEach { (id, name) ->
-                                DropdownMenuItem(
-                                    text = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    onClick = {
-                                        cloneSourceId = id
-                                        showCloneDropdown = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    StudioInputField(
-                        value = cloneName,
-                        onValueChange = { cloneName = it },
-                        placeholder = "Profile name",
-                        modifier = Modifier.weight(0.85f),
-                    )
-                    StudioGhostButton(
-                        label = "Clone",
-                        icon = StudioIcons.Spark,
-                        compact = true,
-                        onClick = {
-                            val src = avMedia.firstOrNull { it.first == cloneSourceId }
-                            if (src == null) {
-                                viewModel.showToast("Add a video or audio clip first")
-                                return@StudioGhostButton
-                            }
-                            val nm = cloneName.trim().ifEmpty {
-                                src.second.substringBeforeLast(".").take(18).ifBlank { "Speaker" } + " Voice"
-                            }
-                            val created = VoiceCloneProfile(
-                                id = "vc_${UUID.randomUUID().toString().take(6)}",
-                                name = nm,
-                                languageTag = editLang,
-                                pitch = editPitch,
-                                rate = editRate,
-                                styleHint = "From ${src.second.take(20)}",
-                                engineId = selectedTtsModelId,
-                            )
-                            val updated = listOf(created) + profiles
-                            profiles = updated
-                            activeProfileId = created.id
-                            engine.saveProfiles(updated)
-                            cloneName = ""
-                            statusMsg = "Saved profile \"$nm\" ($editLang) — adjust pitch/pace in Voice Profiles."
-                            viewModel.showToast("Saved speaker profile \"$nm\"")
-                        },
-                    )
-                }
             }
 
             1 -> {
+                // ==================== VOICES CATALOG + REAL VOICE CLONING LAB ====================
                 Text(
-                    "Customize speaker pitch, pace, and language tag, then save as a reusable offline voice profile.",
-                    fontSize = 11.sp,
-                    color = palette.mut,
-                    lineHeight = 15.sp,
+                    "Voice Cloning Studio (listens to Recorded, Library, or Uploaded audio)",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.txt,
+                )
+
+                // Source Mode Toggle: Record / Library / Upload
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Record", "Library", "Upload").forEachIndexed { idx, label ->
+                        OverlayPillChip(label, cloneSourceMode == idx) { cloneSourceMode = idx }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.card,
+                    border = BorderStroke(1.dp, if (pendingSampleUri.isNotBlank()) VOICE_TEAL.copy(alpha = 0.6f) else palette.line),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (cloneSourceMode) {
+                            0 -> {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    StudioPrimaryButton(
+                                        label = if (isRecordingSample) "Stop (${fmtSec(recordingElapsedMs.toLong())})" else "Record Sample",
+                                        icon = if (isRecordingSample) StudioIcons.Pause else StudioIcons.Mic,
+                                        onClick = ::startOrStopCloneRecord,
+                                        modifier = Modifier.testTag("vo_clone_record_btn"),
+                                    )
+                                    if (isRecordingSample) {
+                                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(VOICE_RED))
+                                        Text("Listening…", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = VOICE_RED)
+                                    }
+                                }
+                            }
+                            1 -> {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    val pickedLabel = avMedia.firstOrNull { it.first == cloneLibraryId }?.second
+                                        ?: "No project audio/video with file URI"
+                                    Surface(
+                                        onClick = { if (avMedia.isNotEmpty()) showCloneDropdown = true },
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = palette.optionBg,
+                                        border = BorderStroke(1.dp, palette.line),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(pickedLabel, fontSize = 11.sp, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Icon(StudioIcons.ChevDown, contentDescription = "Pick media", tint = palette.mut, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    DropdownMenu(expanded = showCloneDropdown, onDismissRequest = { showCloneDropdown = false }) {
+                                        avMedia.forEach { (id, name, uri) ->
+                                            DropdownMenuItem(
+                                                text = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                                onClick = {
+                                                    cloneLibraryId = id
+                                                    showCloneDropdown = false
+                                                    attachSampleUri(uri, name, "library")
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (avMedia.isNotEmpty() && pendingSampleUri.isBlank()) {
+                                    StudioGhostButton(
+                                        label = "Use Selected Media",
+                                        icon = StudioIcons.Check,
+                                        compact = true,
+                                        onClick = {
+                                            avMedia.firstOrNull { it.first == cloneLibraryId }?.let {
+                                                attachSampleUri(it.third, it.second, "library")
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            2 -> {
+                                StudioPrimaryButton(
+                                    label = "Upload Audio File",
+                                    icon = StudioIcons.Upload,
+                                    onClick = { cloneUploadLauncher.launch("audio/*") },
+                                    modifier = Modifier.testTag("vo_clone_upload_btn"),
+                                )
+                            }
+                        }
+
+                        if (pendingSampleUri.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                StudioGhostButton(
+                                    label = if (playingSampleUri == pendingSampleUri) "Stop" else "Play Sample",
+                                    icon = if (playingSampleUri == pendingSampleUri) StudioIcons.Pause else StudioIcons.Play,
+                                    compact = true,
+                                    onClick = { toggleSamplePlay(pendingSampleUri) },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pendingSampleLabel.ifBlank { "Sample" }, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sampleAnalysis?.summary ?: "Ready ($pendingSampleKind)", fontSize = 10.sp, color = VOICE_TEAL, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StudioInputField(
+                                value = cloneName,
+                                onValueChange = { cloneName = it },
+                                placeholder = "Profile name (e.g. My Narrator)",
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioPrimaryButton(
+                                label = "Save Clone",
+                                icon = StudioIcons.Check,
+                                enabled = pendingSampleUri.isNotBlank() || cloneName.isNotBlank(),
+                                onClick = {
+                                    val nm = cloneName.trim().ifEmpty {
+                                        pendingSampleLabel.substringBeforeLast(".").take(18).ifBlank { "Speaker ${profiles.size + 1}" }
+                                    }
+                                    val created = VoiceCloneProfile(
+                                        id = "vc_${UUID.randomUUID().toString().take(8)}",
+                                        name = nm,
+                                        languageTag = editLang,
+                                        pitch = editPitch,
+                                        rate = editRate,
+                                        styleHint = sampleAnalysis?.summary ?: "Custom voice profile",
+                                        deviceVoiceName = activeCatalogVoice?.deviceVoiceName,
+                                        engineId = selectedTtsModelId,
+                                        sampleUri = pendingSampleUri,
+                                        sampleDurationMs = sampleAnalysis?.durationMs ?: 0L,
+                                        sampleSourceKind = pendingSampleKind,
+                                        isBookmarked = true,
+                                    )
+                                    val updated = listOf(created) + profiles
+                                    profiles = updated
+                                    selectedProfileId = created.id
+                                    engine.saveProfiles(updated)
+                                    cloneName = ""
+                                    viewModel.showToast("Saved cloned profile \"$nm\"")
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Saved Cloned Profiles
+                if (profiles.isNotEmpty()) {
+                    Text("Saved Voice Profiles (${profiles.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                    profiles.forEach { p ->
+                        val isSel = selectedProfileId == p.id
+                        Surface(
+                            onClick = {
+                                selectedProfileId = p.id
+                                editLang = p.languageTag
+                                editPitch = p.pitch
+                                editRate = p.rate
+                                viewModel.showToast("Active profile: ${p.name}")
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isSel) VOICE_TEAL.copy(alpha = 0.14f) else palette.card,
+                            border = BorderStroke(1.dp, if (isSel) VOICE_TEAL else palette.line),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(p.name, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${p.languageTag} · ${if (p.sampleSourceKind.isNotBlank()) p.sampleSourceKind else "custom"}${if (p.sampleDurationMs > 0) " · ${fmtSec(p.sampleDurationMs)}" else ""}",
+                                        fontSize = 10.sp,
+                                        color = palette.mut,
+                                    )
+                                }
+                                if (p.sampleUri.isNotBlank()) {
+                                    IconButton(onClick = { toggleSamplePlay(p.sampleUri) }) {
+                                        Icon(
+                                            if (playingSampleUri == p.sampleUri) StudioIcons.Pause else StudioIcons.Play,
+                                            contentDescription = "Play voice sample",
+                                            tint = VOICE_TEAL,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val updated = profiles.map { if (it.id == p.id) it.copy(isBookmarked = !it.isBookmarked) else it }
+                                        profiles = updated
+                                        engine.saveProfiles(updated)
+                                    },
+                                ) {
+                                    Icon(
+                                        if (p.isBookmarked) StudioIcons.BookmarkFill else StudioIcons.Bookmark,
+                                        contentDescription = "Bookmark profile",
+                                        tint = if (p.isBookmarked) VOICE_AMBER else palette.mut,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val updated = profiles.filterNot { it.id == p.id }
+                                        profiles = updated
+                                        if (selectedProfileId == p.id) selectedProfileId = null
+                                        engine.saveProfiles(updated)
+                                    },
+                                ) {
+                                    Icon(StudioIcons.Trash, contentDescription = "Delete profile", tint = palette.mut, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = palette.line.copy(alpha = 0.6f))
+
+                // Model Voice Browser with Search, Bookmarked filter, Offline filter, Language/Accent filter
+                Text(
+                    "${selectedTtsOpt.name} Voices (${modelVoices.size}${if (selectedTtsModelId == ENGINE_ANDROID_TTS) " · $offlineVoiceCount offline" else ""})",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.txt,
+                )
+                StudioInputField(
+                    value = voiceSearch,
+                    onValueChange = { voiceSearch = it },
+                    placeholder = "Search voice, language, or accent (e.g. en-GB, hindi, adam)...",
+                    singleLine = true,
+                    modifier = Modifier.testTag("vo_voice_search_input"),
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    VOICE_LANG_OPTIONS.forEach { (tag, _) ->
-                        OverlayPillChip(tag, editLang == tag) { editLang = tag }
+                    OverlayPillChip("★ Saved (${bookmarkedIds.size})", onlyBookmarked) { onlyBookmarked = !onlyBookmarked }
+                    if (selectedTtsModelId == ENGINE_ANDROID_TTS) {
+                        OverlayPillChip("Offline only", onlyOffline) { onlyOffline = !onlyOffline }
+                    }
+                    OverlayPillChip("All (${allLanguageTags.size})", langFilter == "ALL") { langFilter = "ALL" }
+                    allLanguageTags.take(24).forEach { tag ->
+                        OverlayPillChip(tag, langFilter == tag) { langFilter = tag }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pitch", fontSize = 11.sp, color = palette.mut, modifier = Modifier.width(42.dp))
-                    Slider(
-                        value = editPitch,
-                        onValueChange = { editPitch = it },
-                        valueRange = 0.6f..1.6f,
-                        colors = SliderDefaults.colors(thumbColor = VOICE_TEAL, activeTrackColor = VOICE_TEAL),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(String.format(Locale.US, "%.2fx", editPitch), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.width(42.dp))
+
+                val filteredVoices = remember(modelVoices, voiceSearch, langFilter, onlyBookmarked, onlyOffline, bookmarkedIds) {
+                    val q = voiceSearch.trim().lowercase(Locale.US)
+                    modelVoices.filter { v ->
+                        (!onlyBookmarked || v.id in bookmarkedIds) &&
+                            (!onlyOffline || v.isOffline) &&
+                            (langFilter == "ALL" || v.languageTag == langFilter) &&
+                            (q.isEmpty() || v.name.lowercase(Locale.US).contains(q) || v.localeLabel.lowercase(Locale.US).contains(q) || v.languageTag.lowercase(Locale.US).contains(q))
+                    }.sortedByDescending { it.id in bookmarkedIds }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pace", fontSize = 11.sp, color = palette.mut, modifier = Modifier.width(42.dp))
-                    Slider(
-                        value = editRate,
-                        onValueChange = { editRate = it },
-                        valueRange = 0.6f..1.8f,
-                        colors = SliderDefaults.colors(thumbColor = VOICE_TEAL, activeTrackColor = VOICE_TEAL),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(String.format(Locale.US, "%.2fx", editRate), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, modifier = Modifier.width(42.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StudioInputField(
-                        value = newProfileName,
-                        onValueChange = { newProfileName = it },
-                        placeholder = "Voice profile name (e.g. Studio Host)",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StudioPrimaryButton(
-                        label = "Save",
-                        onClick = {
-                            val nm = newProfileName.trim().ifEmpty { "Voice ${profiles.size + 1}" }
-                            val created = VoiceCloneProfile(
-                                id = "vc_${UUID.randomUUID().toString().take(6)}",
-                                name = nm,
-                                languageTag = editLang,
-                                pitch = editPitch,
-                                rate = editRate,
-                                styleHint = "Custom Profile",
-                                engineId = selectedTtsModelId,
-                            )
-                            val updated = profiles + created
-                            profiles = updated
-                            activeProfileId = created.id
-                            engine.saveProfiles(updated)
-                            newProfileName = ""
-                            viewModel.showToast("Saved voice profile \"$nm\"")
+
+                if (filteredVoices.isEmpty()) {
+                    Text(
+                        text = if (modelVoices.isEmpty()) {
+                            "No device voices returned yet. Tap Refresh above or open Models → Download Voice Packs (Speech Recognition & Synthesis from Google)."
+                        } else {
+                            "No voices match your filters."
                         },
+                        fontSize = 11.sp,
+                        color = palette.mut,
                     )
-                }
-                if (profiles.size > 1) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        profiles.forEach { p ->
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (p.id == activeProfile.id) VOICE_TEAL.copy(alpha = 0.2f) else palette.card,
-                                border = BorderStroke(1.dp, if (p.id == activeProfile.id) VOICE_TEAL else palette.line),
-                                modifier = Modifier.heightIn(min = 48.dp).clickable {
-                                    activeProfileId = p.id
-                                    editLang = p.languageTag
-                                    editPitch = p.pitch
-                                    editRate = p.rate
-                                },
+                } else {
+                    Text(
+                        text = "Showing ${filteredVoices.size.coerceAtMost(80)} of ${filteredVoices.size} matching voices",
+                        fontSize = 10.sp,
+                        color = palette.mut,
+                    )
+                    filteredVoices.take(80).forEach { v ->
+                        val isBm = v.id in bookmarkedIds
+                        val isSelected = selectedProfileId == null && selectedCatalogVoiceId == v.id
+                        Surface(
+                            onClick = {
+                                selectedProfileId = null
+                                selectedCatalogVoiceId = v.id
+                                editLang = v.languageTag
+                                editPitch = v.pitch
+                                editRate = v.rate
+                                viewModel.showToast("Selected ${v.name}")
+                            },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (isSelected) VOICE_TEAL.copy(alpha = 0.14f) else palette.card,
+                            border = BorderStroke(1.dp, if (isSelected) VOICE_TEAL else palette.line),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                    Text(
-                                        "${p.name} (${p.languageTag})",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.txt,
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(v.name, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${v.localeLabel} · ${v.genderOrStyle}", fontSize = 9.5.sp, color = if (v.isOffline) VOICE_TEAL else palette.mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val testProfile = VoiceCloneProfile(
+                                            id = v.id,
+                                            name = v.name,
+                                            languageTag = v.languageTag,
+                                            pitch = v.pitch,
+                                            rate = v.rate,
+                                            deviceVoiceName = v.deviceVoiceName,
+                                            engineId = v.engineModelId,
+                                        )
+                                        engine.previewSpeech(scriptText.ifBlank { "Sample voice preview." }, testProfile) { _, msg ->
+                                            statusMsg = msg
+                                        }
+                                    },
+                                ) {
+                                    Icon(StudioIcons.Play, contentDescription = "Preview ${v.name}", tint = VOICE_TEAL, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        bookmarkedIds = engine.toggleBookmarkVoice(v.id)
+                                    },
+                                ) {
+                                    Icon(
+                                        if (isBm) StudioIcons.BookmarkFill else StudioIcons.Bookmark,
+                                        contentDescription = if (isBm) "Remove bookmark" else "Bookmark ${v.name}",
+                                        tint = if (isBm) VOICE_AMBER else palette.mut,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -788,7 +1184,7 @@ fun EditorVoiceOverlayPanel(
             }
 
             2 -> {
-                // Built-in Android offline engine card
+                // Built-in Google / Android offline engine card
                 val usingBuiltInTts = selectedTtsModelId == ENGINE_ANDROID_TTS
                 val usingBuiltInStt = selectedSttModelId == ENGINE_ANDROID_STT
                 Surface(
@@ -801,21 +1197,21 @@ fun EditorVoiceOverlayPanel(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(VOICE_TEAL))
                             Text(
-                                "Built-in Offline Voice & Speech",
+                                "Bound Engine: $ttsEngineLabel",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.txt,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                "$offlineVoiceCount offline voices",
+                                "$offlineVoiceCount offline / $totalVoiceCount total",
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = VOICE_TEAL,
                             )
                         }
                         Text(
-                            "No URL or API key needed. System voice & speech packs synthesize real WAV voiceovers and dictate captions 100% offline.",
+                            "Directly bound to Speech Recognition & Synthesis from Google when installed so all your downloaded offline voice packs appear here.",
                             fontSize = 10.sp,
                             color = palette.mut,
                             lineHeight = 14.sp,
@@ -833,12 +1229,13 @@ fun EditorVoiceOverlayPanel(
                                 },
                             )
                             StudioGhostButton(
-                                label = if (usingBuiltInTts) "TTS Active" else "Use Built-in TTS",
+                                label = if (usingBuiltInTts) "TTS Active" else "Use Google/Android TTS",
                                 compact = true,
                                 onClick = {
                                     selectedTtsModelId = ENGINE_ANDROID_TTS
                                     engine.setSelectedTtsModelId(ENGINE_ANDROID_TTS)
-                                    viewModel.showToast("Active TTS: Android Built-in")
+                                    refreshVoicesAndModels(forceRebind = true)
+                                    viewModel.showToast("Active TTS: $ttsEngineLabel")
                                 },
                             )
                             StudioGhostButton(
@@ -855,7 +1252,7 @@ fun EditorVoiceOverlayPanel(
                 }
 
                 Text(
-                    "Open-Weight Models (stored privately on device — Android offline engine executes synthesis until ONNX runtime is bundled)",
+                    "Open-Weight HuggingFace Models (each model shows its own voices & accents; audio executes via $ttsEngineLabel until an ONNX runtime is bundled)",
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.txt,
@@ -953,6 +1350,7 @@ fun EditorVoiceOverlayPanel(
                                         onClick = {
                                             if (spec.task == "TTS") {
                                                 selectedTtsModelId = spec.id
+                                                selectedProfileId = null
                                                 engine.setSelectedTtsModelId(spec.id)
                                             } else {
                                                 selectedSttModelId = spec.id
@@ -982,7 +1380,7 @@ fun EditorVoiceOverlayPanel(
                                                 selectedSttModelId = ENGINE_ANDROID_STT
                                                 engine.setSelectedSttModelId(ENGINE_ANDROID_STT)
                                             }
-                                            refreshModelStatuses()
+                                            refreshVoicesAndModels()
                                             viewModel.showToast("Removed ${spec.name}")
                                         },
                                     )
@@ -998,12 +1396,13 @@ fun EditorVoiceOverlayPanel(
                                         onClick = {
                                             if (spec.task == "TTS") {
                                                 selectedTtsModelId = spec.id
+                                                selectedProfileId = null
                                                 engine.setSelectedTtsModelId(spec.id)
                                             } else {
                                                 selectedSttModelId = spec.id
                                                 engine.setSelectedSttModelId(spec.id)
                                             }
-                                            viewModel.showToast("Selected ${spec.name} (download to store weights offline)")
+                                            viewModel.showToast("Selected ${spec.name}")
                                         },
                                     )
                                 }
@@ -1017,7 +1416,7 @@ fun EditorVoiceOverlayPanel(
 
     if (showMicRationale) {
         MicrophoneRationaleDialog(
-            featureName = "Voiceover Dictation",
+            featureName = if (micPurposeIsClone) "Voice Sample Recording" else "Voiceover Dictation",
             onAllow = {
                 showMicRationale = false
                 micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)

@@ -633,17 +633,15 @@ object AiToolExecutor {
                 }
 
                 "ask_user_input" -> {
-                    val question = a.optString("question", "How would you like to proceed?")
-                    val optsArr = a.optJSONArray("options")
-                    val options = buildList {
-                        if (optsArr != null) {
-                            for (i in 0 until optsArr.length()) {
-                                val o = optsArr.optJSONObject(i) ?: continue
+                    fun parseOpts(arr: JSONArray?, prefix: String): List<ChatPollOption> = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
                                 val lbl = o.optString("label").trim()
                                 if (lbl.isNotBlank()) {
                                     add(
                                         ChatPollOption(
-                                            id = "opt_${System.currentTimeMillis()}_$i",
+                                            id = "${prefix}_opt_$i",
                                             label = lbl,
                                             detail = o.optString("detail").trim(),
                                         ),
@@ -652,15 +650,64 @@ object AiToolExecutor {
                             }
                         }
                     }
+
+                    val ts = System.currentTimeMillis()
+                    val qArr = a.optJSONArray("questions")
+                    val parsedQuestions = buildList {
+                        if (qArr != null && qArr.length() > 0) {
+                            val maxQ = qArr.length().coerceAtMost(10)
+                            for (qIdx in 0 until maxQ) {
+                                val qObj = qArr.optJSONObject(qIdx) ?: continue
+                                val qText = qObj.optString("question").trim()
+                                if (qText.isBlank()) continue
+                                val qOpts = parseOpts(qObj.optJSONArray("options"), "q${ts}_$qIdx")
+                                add(
+                                    com.example.data.ChatPollQuestion(
+                                        id = "q_${ts}_$qIdx",
+                                        question = qText,
+                                        options = qOpts,
+                                        multiSelect = qObj.optBoolean("multiSelect", false),
+                                        allowCustom = qObj.optBoolean("allowCustom", true),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    val finalQuestions = if (parsedQuestions.isNotEmpty()) {
+                        parsedQuestions
+                    } else {
+                        val singleQ = a.optString("question", "How would you like to proceed?").trim()
+                        val singleOpts = parseOpts(a.optJSONArray("options"), "s_$ts")
+                        listOf(
+                            com.example.data.ChatPollQuestion(
+                                id = "q_${ts}_0",
+                                question = singleQ,
+                                options = singleOpts,
+                                multiSelect = a.optBoolean("multiSelect", false),
+                                allowCustom = a.optBoolean("allowCustom", true),
+                            ),
+                        )
+                    }
+
+                    val first = finalQuestions.first()
                     val poll = ChatPollState(
-                        question = question,
-                        options = options,
-                        multiSelect = a.optBoolean("multiSelect", false),
-                        allowCustom = a.optBoolean("allowCustom", true),
+                        question = first.question,
+                        options = first.options,
+                        multiSelect = first.multiSelect,
+                        allowCustom = first.allowCustom,
+                        questions = finalQuestions,
                     )
                     AiToolExecutionResult(
-                        responseJson = JSONObject().put("ok", true).put("awaitingUserChoice", true),
-                        chip = ChatToolChip(call.name, "Asked user choice (${options.size} options)", "done"),
+                        responseJson = JSONObject()
+                            .put("ok", true)
+                            .put("awaitingUserChoice", true)
+                            .put("questionCount", finalQuestions.size),
+                        chip = ChatToolChip(
+                            call.name,
+                            if (finalQuestions.size > 1) "Plan poll (${finalQuestions.size} questions)" else "Asked user choice (${first.options.size} options)",
+                            "done",
+                        ),
                         poll = poll,
                         pauseLoop = true,
                     )

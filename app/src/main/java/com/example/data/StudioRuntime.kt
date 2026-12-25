@@ -1004,9 +1004,9 @@ object StudioRuntime {
                     append("\n\n")
                     append(buildProjectSnapshotText(latestProj))
                     if (eff.confirmManual) {
-                        append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input with clear options.")
+                        append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input (1 to 10 clear questions as needed).")
                     } else {
-                        append("\nAUTONOMOUS MODE: ON. For actual editing commands, act directly with tools and use ask_user_input only when a genuine creative choice should be confirmed. For casual chat or questions, reply directly without modifying the timeline.")
+                        append("\nAUTONOMOUS MODE: ON. For actual editing commands, act directly with tools and use ask_user_input (1 to 10 questions when planning a rich video/script, or 1 question for quick choices) only when genuine creative choices should be confirmed. For casual chat or questions, reply directly without modifying the timeline.")
                     }
                     if (liveSearchResults.isNotEmpty()) {
                         append("\n\nLIVE WEB SEARCH CONTEXT (cite relevant links naturally):\n")

@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,10 +52,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -69,11 +79,14 @@ import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
 
 private val TEAL = Color(0xFF14B8A6)
 private val SPD_MAJ = listOf(0.1f, 1f, 2f, 5f, 10f, 100f)
@@ -188,6 +201,7 @@ fun EditorToolOverlayPanel(
             "fx_presets" -> FxOrFilterGridOverlay(
                 clip = selectedClip,
                 isFilter = false,
+                playheadMs = playheadMs,
                 onSelectFx = { fx -> viewModel.updateSelectedClip(pushUndo = true) { it.copy(fx = fx) } },
                 onChangeFxSpeed = { sp -> viewModel.updateSelectedClip { it.copy(fxSpeed = sp) } },
                 onChangeFxRange = { rg -> viewModel.updateSelectedClip { it.copy(fxRange = rg) } },
@@ -197,6 +211,7 @@ fun EditorToolOverlayPanel(
             "filter_presets" -> FxOrFilterGridOverlay(
                 clip = selectedClip,
                 isFilter = true,
+                playheadMs = playheadMs,
                 onSelectFx = { fx -> viewModel.updateSelectedClip(pushUndo = true) { it.copy(fx = fx, filterName = fx) } },
                 onChangeFxSpeed = {},
                 onChangeFxRange = { rg -> viewModel.updateSelectedClip { it.copy(fxRange = rg) } },
@@ -570,6 +585,7 @@ fun EditorToolOverlayPanel(
             )
             "animation" -> AnimationOverlayPanel(
                 clip = selectedClip,
+                playheadMs = playheadMs,
                 onSelectAnimation = { anim, mode ->
                     viewModel.updateSelectedClip(pushUndo = true) {
                         it.copy(animation = anim, animMode = mode)
@@ -1279,9 +1295,46 @@ private fun CropOverlayPanel(
     }
 }
 
+private fun animSummary(key: String, mode: String): String {
+    val dir = when (mode.lowercase()) {
+        "out" -> "Out"
+        "combo" -> "Combo"
+        else -> "In"
+    }
+    val desc = when (key.lowercase()) {
+        "none" -> "No motion animation"
+        "fade_in" -> "Smooth opacity dissolve"
+        "zoom_in" -> "Scales frame smoothly larger"
+        "zoom_out" -> "Pulls back from zoomed crop"
+        "pop" -> "Snappy scale overshoot pop"
+        "slide_up" -> "Glides vertically upward"
+        "slide_down" -> "Glides vertically downward"
+        "slide_left" -> "Slides horizontally from right"
+        "slide_right" -> "Slides horizontally from left"
+        "flash" -> "Bright rhythmic exposure flash"
+        "bounce" -> "Springy vertical drop bounce"
+        "shake" -> "Rapid horizontal energy jitter"
+        "pulse" -> "Rhythmic beat-like scale pulse"
+        "spin" -> "Full dynamic rotation sweep"
+        "swing" -> "Top-hinged pendulum sway"
+        "drop" -> "Drops firmly into place"
+        "blur_in" -> "Pulls cleanly from blur to sharp"
+        "glitch_in" -> "Micro RGB jitter snap"
+        "flip_x" -> "3D horizontal card flip"
+        "flip_y" -> "3D vertical tilt flip"
+        "rotate_zoom" -> "Vortex spin combined with zoom"
+        "wipe_left" -> "Crisp horizontal reveal wipe"
+        "wipe_up" -> "Crisp vertical reveal wipe"
+        "typewriter" -> "Stepped progressive reveal"
+        else -> "Custom motion preset"
+    }
+    return if (key == "none") desc else "$desc ($dir)"
+}
+
 @Composable
 private fun AnimationOverlayPanel(
     clip: TimelineClip?,
+    playheadMs: Long = 0L,
     onSelectAnimation: (String, String) -> Unit,
     onChangeDuration: (Float) -> Unit,
     onDone: () -> Unit,
@@ -1295,7 +1348,18 @@ private fun AnimationOverlayPanel(
     var catTab by remember { mutableStateOf("Trending") }
     var savedAnims by remember { mutableStateOf(setOf<String>()) }
     var favsOnly by remember { mutableStateOf(false) }
-    val thumbUri = remember(clip.id, clip.mediaUri, clip.thumbUri) { clip.displayThumbUri() }
+    val (activeFrameBitmap, thumbUri) = rememberActiveClipPreviewFrame(clip = clip, playheadMs = playheadMs)
+
+    val animTransition = rememberInfiniteTransition(label = "anim_card_preview")
+    val animPhaseRaw by animTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "anim_phase",
+    )
 
     val filtered = remember(catTab, favsOnly, savedAnims) {
         ED_ANIMATIONS.filter { item ->
@@ -1414,24 +1478,161 @@ private fun AnimationOverlayPanel(
                                     .fillMaxWidth()
                                     .height(50.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Brush.linearGradient(listOf(Color(item.c1), Color(item.c2))))
+                                    .background(Color(0xFF0A0D16))
                                     .border(if (isOn) 2.dp else 1.dp, if (isOn) TEAL else Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (item.key != "none" && thumbUri != null) {
+                                val motionMod = if (item.key == "none") {
+                                    Modifier.fillMaxSize()
+                                } else {
+                                    Modifier
+                                        .fillMaxSize()
+                                        .then(if (item.key == "blur_in" && (isOn || animPhaseRaw < 0.55f)) Modifier.blur(1.5.dp) else Modifier)
+                                        .graphicsLayer {
+                                            // Map 0..0.75 as active animation motion and 0.75..1 as settle hold
+                                            val rawT = (animPhaseRaw / 0.72f).coerceIn(0f, 1f)
+                                            val p = when (modeTab) {
+                                                "out" -> 1f - rawT
+                                                "combo" -> if (animPhaseRaw < 0.5f) animPhaseRaw * 2f else (1f - animPhaseRaw) * 2f
+                                                else -> rawT
+                                            }
+                                            val ease = 1f - (1f - p) * (1f - p)
+                                            when (item.key) {
+                                                "fade_in" -> alpha = 0.18f + 0.82f * ease
+                                                "zoom_in" -> {
+                                                    val s = 0.62f + 0.48f * ease
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "zoom_out" -> {
+                                                    val s = 1.32f - 0.34f * ease
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "pop" -> {
+                                                    val s = if (p < 0.65f) 0.55f + (p / 0.65f) * 0.62f else 1.17f - ((p - 0.65f) / 0.35f) * 0.17f
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "slide_up" -> translationY = (1f - ease) * size.height * 0.65f
+                                                "slide_down" -> translationY = -(1f - ease) * size.height * 0.65f
+                                                "slide_left" -> translationX = (1f - ease) * size.width * 0.65f
+                                                "slide_right" -> translationX = -(1f - ease) * size.width * 0.65f
+                                                "drop" -> {
+                                                    translationY = -(1f - ease) * size.height * 0.8f
+                                                    val s = 0.9f + 0.1f * ease
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "flash" -> alpha = if (animPhaseRaw in 0.1f..0.24f || animPhaseRaw in 0.42f..0.52f) 0.35f else 1f
+                                                "bounce" -> {
+                                                    val hop = abs(sin(rawT * PI * 2.5)).toFloat() * (1f - rawT * 0.7f)
+                                                    translationY = -hop * size.height * 0.32f
+                                                }
+                                                "shake" -> translationX = sin(animPhaseRaw * PI * 10).toFloat() * 6f
+                                                "pulse" -> {
+                                                    val s = 0.92f + 0.18f * abs(sin(animPhaseRaw * PI * 2)).toFloat()
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "spin" -> rotationZ = ease * 360f
+                                                "swing" -> {
+                                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                                    rotationZ = sin(animPhaseRaw * PI * 2).toFloat() * 16f
+                                                }
+                                                "blur_in" -> {
+                                                    val s = 1.08f - 0.08f * ease
+                                                    scaleX = s; scaleY = s
+                                                    alpha = 0.45f + 0.55f * ease
+                                                }
+                                                "glitch_in" -> {
+                                                    translationX = if (animPhaseRaw > 0.2f && animPhaseRaw < 0.38f) 6f else if (animPhaseRaw > 0.56f && animPhaseRaw < 0.68f) -5f else 0f
+                                                }
+                                                "flip_x" -> {
+                                                    cameraDistance = 8f * density
+                                                    rotationY = (1f - ease) * 180f
+                                                }
+                                                "flip_y" -> {
+                                                    cameraDistance = 8f * density
+                                                    rotationX = (1f - ease) * 180f
+                                                }
+                                                "rotate_zoom" -> {
+                                                    rotationZ = (1f - ease) * -180f
+                                                    val s = 0.5f + 0.5f * ease
+                                                    scaleX = s; scaleY = s
+                                                }
+                                                "wipe_left" -> {
+                                                    translationX = -(1f - ease) * size.width * 0.35f
+                                                    alpha = 0.25f + 0.75f * ease
+                                                }
+                                                "wipe_up" -> {
+                                                    translationY = (1f - ease) * size.height * 0.4f
+                                                    alpha = 0.25f + 0.75f * ease
+                                                }
+                                                "typewriter" -> {
+                                                    val steps = (ease * 5f).toInt().coerceAtLeast(1) / 5f
+                                                    alpha = 0.3f + 0.7f * steps
+                                                }
+                                            }
+                                        }
+                                }
+                                if (activeFrameBitmap != null) {
+                                    Image(
+                                        bitmap = activeFrameBitmap,
+                                        contentDescription = "${item.label} animation preview",
+                                        contentScale = ContentScale.Crop,
+                                        alpha = if (item.key == "none") 0.6f else 1f,
+                                        modifier = motionMod,
+                                    )
+                                } else if (thumbUri != null) {
                                     AsyncImage(
                                         model = thumbUri,
-                                        contentDescription = item.label,
+                                        contentDescription = "${item.label} animation preview",
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                        alpha = if (item.key == "none") 0.6f else 1f,
+                                        modifier = motionMod,
                                     )
+                                } else {
+                                    Box(
+                                        modifier = motionMod.background(
+                                            Brush.linearGradient(listOf(Color(item.c1), Color(item.c2))),
+                                        ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = (clip.textContent ?: clip.name).take(8),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                if (item.key == "glitch_in") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(Brush.verticalGradient(listOf(Color(0x22000000), Color(0x88000000)))),
+                                            .background(Brush.horizontalGradient(listOf(Color(0x3322D3EE), Color.Transparent, Color(0x33E879F9)))),
                                     )
+                                } else if (item.key == "flash") {
+                                    Box(modifier = Modifier.fillMaxSize().background(Color(0x28FDE047)))
                                 }
                                 if (item.key != "none") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Brush.verticalGradient(listOf(Color(0x10000000), Color(0x55000000)))),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x99000000))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = item.glyph,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isOn) TEAL else Color.White,
+                                        )
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
@@ -1450,13 +1651,16 @@ private fun AnimationOverlayPanel(
                                             modifier = Modifier.size(8.dp),
                                         )
                                     }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0x88000000))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text("None", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE2E8F0))
+                                    }
                                 }
-                                Text(
-                                    text = item.glyph,
-                                    fontSize = if (item.key == "none") 18.sp else 17.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isOn) TEAL else Color.White,
-                                )
                             }
                             Text(
                                 text = item.label,
@@ -1472,6 +1676,16 @@ private fun AnimationOverlayPanel(
                 }
             }
         }
+
+        // Concise summary of the active animation
+        val activeAnimItem = ED_ANIMATIONS.firstOrNull { it.key == clip.animation }
+        Text(
+            text = "${activeAnimItem?.label ?: "None"} · ${animSummary(clip.animation, modeTab)}",
+            fontSize = 10.sp,
+            color = palette.mut,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
 
         // Bottom Duration slider
         StudioTickRuler(
