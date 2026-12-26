@@ -41,6 +41,7 @@ jobs:
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
+            echo "::warning::No debug.keystore.base64 or DEBUG_KEYSTORE_BASE64 secret found — generating a new debug keystore (this will cause signature mismatch if users already installed an older build!)."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -53,11 +54,27 @@ jobs:
           fi
           mkdir -p ~/.android
           cp debug.keystore ~/.android/debug.keystore
+          CERT_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          echo "CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+          echo "Signing cert SHA-256: ${CERT_SHA256:0:16}..."
 
       - name: Setup Environment Variables
         run: |
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
+          fi
+
+      - name: Fetch Official sherpa-onnx Android AAR (Free Offline TTS & Voice Cloning)
+        run: |
+          mkdir -p app/libs
+          AAR_URL=$(curl -fsSL "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest" \
+            | python3 -c "import sys, json; data=json.load(sys.stdin); print(next((a['browser_download_url'] for a in data.get('assets',[]) if a['name'].endswith('.aar') and 'sherpa-onnx' in a['name']), ''))" || true)
+          if [ -n "$AAR_URL" ]; then
+            echo "Downloading $AAR_URL"
+            curl -fL "$AAR_URL" -o app/libs/sherpa-onnx.aar
+            ls -lh app/libs/sherpa-onnx.aar
+          else
+            echo "::warning::Could not resolve latest sherpa-onnx .aar asset; building without bundled native offline TTS runtime."
           fi
 
       - name: Build Debug APK
@@ -125,8 +142,12 @@ jobs:
               "• Updated AI Clipper, documentation hub, and offline BYOK reliability."
             ]
 
+          cert_sig = os.environ.get("CERT_SHA256", "").strip().upper()
+          meta_parts = [f"version={ver}", f"versionCode={run_num}"]
+          if cert_sig:
+            meta_parts.append(f"sig={cert_sig}")
           body = (
-            f"<!-- VIDEO_EDITOR_AI_META:version={ver};versionCode={run_num} -->\n"
+            f"<!-- VIDEO_EDITOR_AI_META:{';'.join(meta_parts)} -->\n"
             f"What's New in Video-Editor-AI v{ver} (Build {run_num}):\n\n"
             + "\n".join(bullets)
             + "\n"
@@ -140,11 +161,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: always() && steps.build_apk.outcome == 'success'
         with:
-          tag_name: latest
+          tag_name: "v1.0.${{ github.run_number }}"
           name: "Video-Editor-AI v1.0.${{ github.run_number }} (Build #${{ github.run_number }})"
           body_path: release-assets/release-notes.md
           prerelease: false
-          make_latest: true
+          make_latest: "true"
           files: release-assets/Video-Editor-AI.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

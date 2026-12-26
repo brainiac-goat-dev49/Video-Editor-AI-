@@ -16,8 +16,8 @@ android {
     applicationId = "com.videoeditorai.pap"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -106,6 +106,8 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation(libs.commons.compress)
+  implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai) // Unused: open-source BYOK uses direct Gemini REST API
   // Uncomment to use Firestore:

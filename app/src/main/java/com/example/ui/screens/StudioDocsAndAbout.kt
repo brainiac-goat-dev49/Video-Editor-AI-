@@ -636,7 +636,7 @@ fun DocsPage(
                                         listOf("Deep Reasoning Fallback", "gemini-2.5-pro", "Auto-switches on 404/429/503 if unavailable on key"),
                                         listOf("Fast Low-Latency", "gemini-2.5-flash-lite", "Gemini 3.5 Flash Lite & Flash-Lite Latest"),
                                         listOf("Image Generation", "BYOK configurable", "Selectable in AI Settings dropdown"),
-                                        listOf("Voice / TTS & Cloning", "On-Device / Offline", "Google & Android offline voice packs (284+ packs) + HuggingFace ONNX catalogs (Kokoro-82M, Piper). No mock Gemini TTS."),
+                                        listOf("Voice / TTS & Cloning", "On-Device / Offline (Free)", "Google & Android offline voice packs (284+ packs) + sherpa-onnx neural models (Pocket TTS zero-shot cloning, Kokoro-82M, Piper). Zero tokens or API keys."),
                                     ),
                                 )
                                 DocTableCard(

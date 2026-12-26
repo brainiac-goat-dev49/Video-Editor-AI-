@@ -152,8 +152,9 @@ fun UpdatesPage(
                             color = palette.txt,
                             letterSpacing = (-0.4).sp,
                         )
+                        val shortSig = AppUpdateManager.shortFingerprint(updateState.installedCertSha256)
                         Text(
-                            "GitHub Releases · v${updateState.installedVersion} installed",
+                            "v${updateState.installedVersion} (Build ${updateState.installedVersionCode}) · Sig $shortSig",
                             fontSize = 12.sp,
                             color = palette.mut,
                             maxLines = 1,
@@ -238,6 +239,45 @@ fun UpdatesPage(
                             color = Color(0xFFF59E0B),
                             lineHeight = 17.sp,
                         )
+                    }
+
+                    val relCert = rel?.certSha256
+                    if (rel != null && relCert != null) {
+                        val isMismatch = updateState.signatureMismatch
+                        val sigColor = if (isMismatch) Color(0xFFF59E0B) else Color(0xFF10B981)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = sigColor.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, sigColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = if (isMismatch) {
+                                        "Signing key mismatch detected"
+                                    } else {
+                                        "Signature matches — safe in-place update"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = sigColor,
+                                )
+                                Text(
+                                    text = if (isMismatch) {
+                                        "Installed ${AppUpdateManager.shortFingerprint(updateState.installedCertSha256)} vs release ${AppUpdateManager.shortFingerprint(relCert)}. " +
+                                            "Android blocks updating across different keys (\"package conflicts with an existing package\"). Uninstall this old copy once before installing, or build both with the same debug.keystore."
+                                    } else {
+                                        "Both APKs use signing key ${AppUpdateManager.shortFingerprint(relCert)} (${context.packageName})."
+                                    },
+                                    fontSize = 11.sp,
+                                    color = palette.mut,
+                                    lineHeight = 15.sp,
+                                )
+                            }
+                        }
                     }
 
                     Row(

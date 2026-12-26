@@ -1193,18 +1193,28 @@ private fun TimelineVideoSurface(
     }
 
     var lastAppliedSpeed by remember(uriString) { mutableFloatStateOf(-1f) }
+    var lastAppliedVolume by remember(uriString) { mutableFloatStateOf(-1f) }
+    val latestPositionMs by rememberUpdatedState(positionMs)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestSpeed by rememberUpdatedState(speed)
+    val latestVolume by rememberUpdatedState(volume)
 
     fun applyPlaybackState(mp: MediaPlayer, targetPosMs: Long, play: Boolean, spd: Float, vol: Float) {
-        runCatching {
+        try {
             val safeVol = vol.coerceIn(0f, 1f)
-            mp.setVolume(safeVol, safeVol)
+            if (abs(lastAppliedVolume - safeVol) > 0.02f) {
+                lastAppliedVolume = safeVol
+                mp.setVolume(safeVol, safeVol)
+            }
             val dur = mp.duration.coerceAtLeast(0)
             val clampedTarget = targetPosMs.coerceAtLeast(0L).toInt().let { if (dur > 0) it.coerceAtMost(dur) else it }
-            val threshold = if (play) 1500 else 120
             val curPos = mp.currentPosition
-            if (abs(curPos - clampedTarget) > threshold) {
+            val drift = abs(curPos - clampedTarget)
+            val threshold = if (play) 3500 else 120
+            if (drift > threshold) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    mp.seekTo(clampedTarget.toLong(), MediaPlayer.SEEK_CLOSEST)
+                    val mode = if (play) MediaPlayer.SEEK_CLOSEST_SYNC else MediaPlayer.SEEK_CLOSEST
+                    mp.seekTo(clampedTarget.toLong(), mode)
                 } else {
                     mp.seekTo(clampedTarget)
                 }
@@ -1223,6 +1233,9 @@ private fun TimelineVideoSurface(
             } else if (!play && mp.isPlaying) {
                 mp.pause()
             }
+        } catch (_: IllegalStateException) {
+            // Player is resetting or not yet prepared; ignore safely.
+        } catch (_: Throwable) {
         }
     }
 
@@ -1260,6 +1273,8 @@ private fun TimelineVideoSurface(
             loadedUri = uriString
             prepared = false
             firstFrameSent = false
+            lastAppliedSpeed = -1f
+            lastAppliedVolume = -1f
             runCatching {
                 player.reset()
                 val uri = Uri.parse(uriString)
@@ -1281,6 +1296,9 @@ private fun TimelineVideoSurface(
                     }
                     false
                 }
+                player.setOnCompletionListener {
+                    // Hold final frame cleanly until timeline loops or advances.
+                }
                 player.setOnPreparedListener { mp ->
                     prepared = true
                     if (mp.videoWidth > 0 && mp.videoHeight > 0) {
@@ -1288,7 +1306,7 @@ private fun TimelineVideoSurface(
                         videoH = mp.videoHeight
                         textureViewRef?.let { tv -> tv.post { applyTextureContainTransform(tv, mp.videoWidth, mp.videoHeight) } }
                     }
-                    applyPlaybackState(mp, positionMs, isPlaying, speed, volume)
+                    applyPlaybackState(mp, latestPositionMs, latestIsPlaying, latestSpeed, latestVolume)
                 }
                 player.setOnErrorListener { _, _, _ ->
                     prepared = false
@@ -1299,10 +1317,10 @@ private fun TimelineVideoSurface(
         }
     }
 
-    val seekBucket = if (isPlaying) positionMs / 260L else positionMs / 90L
+    val seekBucket = if (isPlaying) positionMs / 500L else positionMs / 80L
     LaunchedEffect(prepared, seekBucket, isPlaying, speed, volume) {
         if (prepared) {
-            applyPlaybackState(player, positionMs, isPlaying, speed, volume)
+            applyPlaybackState(player, latestPositionMs, latestIsPlaying, latestSpeed, latestVolume)
         }
     }
 

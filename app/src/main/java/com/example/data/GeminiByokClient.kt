@@ -391,8 +391,12 @@ object GeminiByokClient {
                         }
                     }
                 }
-                val replyText = textBuilder.toString().trim()
-                if (replyText.isEmpty() && toolCalls.isEmpty()) {
+                val (extractedThought, cleanReply) = splitThoughtAndReply(textBuilder.toString())
+                if (extractedThought.isNotBlank()) {
+                    if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
+                    thoughtBuilder.append(extractedThought)
+                }
+                if (cleanReply.isEmpty() && toolCalls.isEmpty() && thoughtBuilder.isEmpty()) {
                     val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
                     val reason = finishReason.ifBlank { blockReason }.ifBlank { "EMPTY" }
                     error("Model $modelId returned empty content ($reason).")
@@ -400,7 +404,7 @@ object GeminiByokClient {
                 val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
                 return@withContext GeminiTurnResult(
                     ok = true,
-                    text = replyText,
+                    text = cleanReply,
                     thoughtText = thoughtBuilder.toString().trim(),
                     toolCalls = toolCalls,
                     rawModelParts = parts,
@@ -494,7 +498,7 @@ object GeminiByokClient {
                     }
                 }
             }
-            val reply = textBuilder.toString().trim()
+            val (_, reply) = splitThoughtAndReply(textBuilder.toString())
             if (reply.isEmpty()) error("Gemini returned an empty response for $modelId.")
             Result.success(reply to sources)
         } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -502,6 +506,46 @@ object GeminiByokClient {
         } catch (t: Throwable) {
             Result.failure(t)
         }
+    }
+
+    /**
+     * Separates explicit thinking tags (`<think>`, `<thought>`, `<reasoning>`) and leading
+     * third-person/meta-planning monologue paragraphs from the final user-facing markdown reply.
+     */
+    private fun splitThoughtAndReply(rawText: String): Pair<String, String> {
+        var working = rawText.trim()
+        if (working.isEmpty()) return "" to ""
+        val thoughts = mutableListOf<String>()
+
+        val tagRegex = Regex("<(think|thought|reasoning)>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
+        working = tagRegex.replace(working) { m ->
+            val inner = m.groupValues[2].trim()
+            if (inner.isNotBlank()) thoughts.add(inner)
+            ""
+        }.trim()
+
+        val metaPrefixRegex = Regex(
+            "^(?:\\*\\*)?(?:thought|thinking|reasoning|internal note|plan)?(?::\\s*)?" +
+                "(?:the user (?:asks|asked|wants|is asking|requested)|my objective is|my goal is|" +
+                "let me (?:first|check|inspect|analyze|search|think|start)|" +
+                "i (?:need to|will now|should first|am going to first|will first)|" +
+                "first,? i (?:will|need to|should)|okay,? let(?:'s| me)|alright,? let(?:'s| me))\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        val paras = working.split(Regex("\\n{2,}"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        var stripCount = 0
+        while (stripCount < paras.size - 1 && metaPrefixRegex.containsMatchIn(paras[stripCount])) {
+            thoughts.add(paras[stripCount])
+            stripCount++
+        }
+        val cleanedReply = if (stripCount > 0) {
+            paras.drop(stripCount).joinToString("\n\n").trim()
+        } else {
+            working
+        }
+        return thoughts.joinToString("\n\n").trim() to cleanedReply
     }
 
     suspend fun generateClipperSequence(

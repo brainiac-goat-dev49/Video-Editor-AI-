@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiBackgroundNotice
@@ -216,12 +217,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
             result.onSuccess { release ->
                 val installed = _updateState.value.installedVersion
-                val hasNew = release != null && AppUpdateManager.isVersionNewer(release.versionTag, installed)
+                val installedCode = _updateState.value.installedVersionCode
+                val installedCert = _updateState.value.installedCertSha256
+                val hasNew = release != null && AppUpdateManager.isReleaseNewer(release, installed, installedCode)
+                val sigMismatch = AppUpdateManager.isSignatureMismatch(installedCert, release?.certSha256)
                 _updateState.update {
                     it.copy(
                         isChecking = false,
                         hasChecked = true,
                         hasUpdate = hasNew,
+                        signatureMismatch = sigMismatch,
                         bannerDismissed = if (hasNew) false else it.bannerDismissed,
                         latestRelease = release,
                         lastCheckedAt = System.currentTimeMillis(),
@@ -1030,10 +1035,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _isPlaying.value = true
             playJob?.cancel()
             playJob = viewModelScope.launch {
-                val stepMs = 60L
+                val anchorWallMs = SystemClock.elapsedRealtime()
+                val anchorPlayheadMs = _playheadPositionMs.value
                 while (_isPlaying.value) {
-                    delay(stepMs)
-                    val next = _playheadPositionMs.value + stepMs
+                    delay(33L)
+                    val elapsed = (SystemClock.elapsedRealtime() - anchorWallMs).coerceAtLeast(0L)
+                    val next = anchorPlayheadMs + elapsed
                     val dur = effectiveTimelineDurationMs()
                     if (next >= dur) {
                         _playheadPositionMs.value = 0L

@@ -3,6 +3,9 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -27,11 +30,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
+import kotlin.math.sqrt
 
 data class VoiceCloneProfile(
     val id: String,
@@ -104,14 +109,44 @@ const val GOOGLE_TTS_PACKAGE = "com.google.android.tts"
 
 val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
     OfflineVoiceModelSpec(
-        id = "kokoro-82m-onnx",
-        name = "Kokoro-82M Neural TTS",
+        id = "pocket-tts-clone",
+        name = "Pocket TTS · Zero-Shot Voice Clone",
         task = "TTS",
-        languages = "EN-US, EN-GB, ES, FR, HI, IT, JA, PT-BR, ZH",
-        sizeLabel = "~88 MB (q8 ONNX)",
-        fileName = "kokoro-82m-q8.onnx",
-        downloadUrl = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_quantized.onnx",
-        notes = "Open-weight multilingual TTS catalog (20 voices across 8 languages). Weights save offline; audio currently renders via on-device Google/Android TTS tuned to each voice's locale/pitch/pace until an ONNX runtime is bundled.",
+        languages = "English (Zero-Shot Cloning)",
+        sizeLabel = "~100 MB (int8 tar.bz2)",
+        fileName = "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+        notes = "100% free & offline zero-shot voice cloning via sherpa-onnx. No API key or HuggingFace token — downloads once and clones any recorded/library/uploaded voice sample directly on-device.",
+    ),
+    OfflineVoiceModelSpec(
+        id = "kokoro-82m-onnx",
+        name = "Kokoro-82M Multi-Lang Neural TTS",
+        task = "TTS",
+        languages = "EN-US, EN-GB, ZH (53 neural speakers)",
+        sizeLabel = "~300 MB (tar.bz2)",
+        fileName = "kokoro-multi-lang-v1_0.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
+        notes = "Studio-quality open-source neural TTS running 100% offline via sherpa-onnx. Downloads once from GitHub Releases — zero tokens or cloud calls.",
+    ),
+    OfflineVoiceModelSpec(
+        id = "piper-en-us-lessac",
+        name = "Piper EN-US Lessac Neural TTS",
+        task = "TTS",
+        languages = "English (US)",
+        sizeLabel = "~64 MB (tar.bz2)",
+        fileName = "vits-piper-en_US-lessac-medium.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-lessac-medium.tar.bz2",
+        notes = "Fast, natural open-source English narrator running 100% offline via sherpa-onnx. No API key or HuggingFace token required.",
+    ),
+    OfflineVoiceModelSpec(
+        id = "piper-es-sharvard",
+        name = "Piper ES Sharvard Neural TTS",
+        task = "TTS",
+        languages = "Spanish (ES)",
+        sizeLabel = "~64 MB (tar.bz2)",
+        fileName = "vits-piper-es_ES-sharvard-medium.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-es_ES-sharvard-medium.tar.bz2",
+        notes = "Fast, natural open-source Spanish narrator running 100% offline via sherpa-onnx. No API key or HuggingFace token required.",
     ),
     OfflineVoiceModelSpec(
         id = "whisper-tiny-encoder",
@@ -120,29 +155,13 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         languages = "99+ languages",
         sizeLabel = "~10 MB (encoder q8)",
         fileName = "whisper-tiny-encoder-q8.onnx",
-        downloadUrl = "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx",
-        notes = "Lightweight open-weight speech encoder weights saved offline. Dictation currently runs via Android offline speech recognition until an ONNX runtime is bundled.",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
+        notes = "Open-source offline speech encoder archive from sherpa-onnx GitHub Releases (no token needed).",
     ),
-    OfflineVoiceModelSpec(
-        id = "piper-en-us-lessac",
-        name = "Piper EN-US Studio Voices",
-        task = "TTS",
-        languages = "English (US)",
-        sizeLabel = "~63 MB (ONNX)",
-        fileName = "en_US-lessac-medium.onnx",
-        downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
-        notes = "Open-weight English narrator pack (6 EN-US speaker profiles). Weights save offline; audio currently renders via matching EN-US on-device TTS voices until an ONNX runtime is bundled.",
-    ),
-    OfflineVoiceModelSpec(
-        id = "piper-es-sharvard",
-        name = "Piper ES Multilingual Voices",
-        task = "TTS",
-        languages = "Spanish (ES)",
-        sizeLabel = "~77 MB (ONNX)",
-        fileName = "es_ES-sharvard-medium.onnx",
-        downloadUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx",
-        notes = "Open-weight Spanish narration pack (4 ES speaker profiles). Weights save offline; audio currently renders via matching Spanish on-device TTS voices until an ONNX runtime is bundled.",
-    ),
+)
+
+private val POCKET_VOICES: List<CatalogVoice> = listOf(
+    CatalogVoice("pocket_clone_default", "Your Cloned Sample (Zero-Shot)", "en-US", "English (US)", "Zero-Shot Clone", true, "pocket-tts-clone", 1.0f, 1.0f),
 )
 
 private val KOKORO_VOICES: List<CatalogVoice> = listOf(
@@ -244,13 +263,24 @@ class VoiceAndSpeechEngine(private val context: Context) {
         File(File(modelsDir(), spec.id), spec.fileName)
 
     fun modelStatus(spec: OfflineVoiceModelSpec): OfflineModelStatus {
+        val dir = File(modelsDir(), spec.id)
+        val extracted = SherpaOnnxRuntimeBridge.resolveExtractedModelDir(dir)
+        if (extracted != null) {
+            return OfflineModelStatus(
+                installed = true,
+                bytesOnDisk = SherpaOnnxRuntimeBridge.directorySizeBytes(extracted),
+                filePath = extracted.absolutePath,
+            )
+        }
         val f = modelFile(spec)
-        return if (f.exists() && f.length() > 1024L) {
+        return if (f.exists() && f.length() > 10_000L && !f.name.endsWith(".tar.bz2", true)) {
             OfflineModelStatus(installed = true, bytesOnDisk = f.length(), filePath = f.absolutePath)
         } else {
             OfflineModelStatus(installed = false)
         }
     }
+
+    fun isOfflineNeuralRuntimeBundled(): Boolean = SherpaOnnxRuntimeBridge.isRuntimeBundled()
 
     fun deleteOfflineModel(spec: OfflineVoiceModelSpec): Boolean = runCatching {
         val dir = File(modelsDir(), spec.id)
@@ -365,6 +395,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     fun voicesForModel(modelId: String): List<CatalogVoice> {
         return when (modelId) {
+            "pocket-tts-clone" -> POCKET_VOICES
             "kokoro-82m-onnx" -> KOKORO_VOICES
             "piper-en-us-lessac" -> PIPER_EN_VOICES
             "piper-es-sharvard" -> PIPER_ES_VOICES
@@ -435,7 +466,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                         }
                     }
                 }
-                if (!tmpFile.exists() || tmpFile.length() < 1024L) {
+                if (!tmpFile.exists() || tmpFile.length() < 10_000L) {
                     runCatching { tmpFile.delete() }
                     return@withContext Result.failure(IllegalStateException("Downloaded file was incomplete"))
                 }
@@ -444,8 +475,20 @@ class VoiceAndSpeechEngine(private val context: Context) {
                     tmpFile.copyTo(finalFile, overwrite = true)
                     tmpFile.delete()
                 }
-                onProgress(100, finalFile.length(), finalFile.length())
-                Result.success(finalFile)
+                val resultFile = if (finalFile.name.endsWith(".tar.bz2", ignoreCase = true)) {
+                    val extractedRes = SherpaOnnxRuntimeBridge.extractTarBz2(finalFile, targetDir)
+                    runCatching { finalFile.delete() }
+                    if (extractedRes.isFailure) {
+                        return@withContext Result.failure(
+                            extractedRes.exceptionOrNull() ?: IllegalStateException("Failed to extract model archive"),
+                        )
+                    }
+                    extractedRes.getOrThrow()
+                } else {
+                    finalFile
+                }
+                onProgress(100, SherpaOnnxRuntimeBridge.directorySizeBytes(resultFile), SherpaOnnxRuntimeBridge.directorySizeBytes(resultFile))
+                Result.success(resultFile)
             }
         } catch (ce: CancellationException) {
             runCatching { tmpFile.delete() }
@@ -588,6 +631,33 @@ class VoiceAndSpeechEngine(private val context: Context) {
         runCatching { tts?.stop() }
     }
 
+    private fun measureAudioDurationMs(file: File, fallbackMs: Long): Long {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (d > 200L) d else fallbackMs
+        } catch (_: Throwable) {
+            fallbackMs
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun resolveSpeakerId(modelId: String, profile: VoiceCloneProfile): Int {
+        return when (modelId) {
+            "kokoro-82m-onnx" -> {
+                val idx = KOKORO_VOICES.indexOfFirst { it.name.equals(profile.name, ignoreCase = true) }
+                if (idx >= 0) idx else 0
+            }
+            "piper-es-sharvard" -> {
+                val idx = PIPER_ES_VOICES.indexOfFirst { it.name.equals(profile.name, ignoreCase = true) }
+                if (idx in 0..1) idx else 0
+            }
+            else -> 0
+        }
+    }
+
     suspend fun synthesizeToTimelineWav(
         text: String,
         profile: VoiceCloneProfile,
@@ -600,7 +670,78 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val mediaDir = File(appContext.filesDir, "offline_media").apply { mkdirs() }
         val wordCount = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
         val estMs = ((wordCount / (2.4 * profile.rate.coerceIn(0.5f, 2.0f))) * 1000.0).toLong().coerceIn(1500L, 60_000L)
+        val safeName = profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14).ifBlank { "vo" }
 
+        // 1. Free, offline zero-shot voice cloning via sherpa-onnx Pocket TTS whenever a reference sample is attached
+        //    and Pocket TTS is selected or downloaded.
+        val pocketSpec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == "pocket-tts-clone" }
+        val usePocketClone = selectedTtsModelId == "pocket-tts-clone" ||
+            (profile.sampleUri.isNotBlank() && pocketSpec != null && modelStatus(pocketSpec).installed && SherpaOnnxRuntimeBridge.isRuntimeBundled())
+        if (usePocketClone && pocketSpec != null) {
+            if (!modelStatus(pocketSpec).installed) {
+                return@withContext TtsSynthResult(
+                    ok = false,
+                    error = "Download 'Pocket TTS · Zero-Shot Voice Clone' in Voice → Offline Models (100% free, no token required).",
+                )
+            }
+            val outFile = File(mediaDir, "vo_clone_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
+            val res = SherpaOnnxRuntimeBridge.synthesizeOffline(
+                context = appContext,
+                modelId = pocketSpec.id,
+                modelDir = File(modelsDir(), pocketSpec.id),
+                text = clean,
+                speakerId = 0,
+                speed = profile.rate,
+                referenceSampleUri = profile.sampleUri.takeIf { it.isNotBlank() },
+                outWavFile = outFile,
+            )
+            return@withContext if (res.ok && res.outputFile != null) {
+                TtsSynthResult(
+                    ok = true,
+                    localUri = res.outputFile.toURI().toString(),
+                    fileName = res.outputFile.name,
+                    estimatedDurationMs = res.durationMs.coerceAtLeast(500L),
+                    engineUsed = "Pocket TTS Offline Clone (${profile.name})",
+                )
+            } else {
+                TtsSynthResult(ok = false, error = res.error)
+            }
+        }
+
+        // 2. Free, offline neural TTS (Kokoro-82M, Piper EN-US, Piper ES) via sherpa-onnx.
+        //    Never requires any API key or token, and never silently swaps in robotic Android TTS.
+        val selectedSpec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == selectedTtsModelId && it.task == "TTS" }
+        if (selectedSpec != null) {
+            if (!modelStatus(selectedSpec).installed) {
+                return@withContext TtsSynthResult(
+                    ok = false,
+                    error = "Download ${selectedSpec.name} in Voice → Offline Models (free & offline, no token needed), or switch to Google/Android TTS.",
+                )
+            }
+            val outFile = File(mediaDir, "vo_nn_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
+            val res = SherpaOnnxRuntimeBridge.synthesizeOffline(
+                context = appContext,
+                modelId = selectedSpec.id,
+                modelDir = File(modelsDir(), selectedSpec.id),
+                text = clean,
+                speakerId = resolveSpeakerId(selectedSpec.id, profile),
+                speed = profile.rate,
+                outWavFile = outFile,
+            )
+            return@withContext if (res.ok && res.outputFile != null) {
+                TtsSynthResult(
+                    ok = true,
+                    localUri = res.outputFile.toURI().toString(),
+                    fileName = res.outputFile.name,
+                    estimatedDurationMs = res.durationMs.coerceAtLeast(500L),
+                    engineUsed = "${selectedSpec.name} (Offline)",
+                )
+            } else {
+                TtsSynthResult(ok = false, error = res.error)
+            }
+        }
+
+        // 3. Built-in Google / Android offline TTS when explicitly selected.
         val ready = suspendCancellableCoroutine { cont ->
             ensureTtsReady { ok ->
                 if (cont.isActive) cont.resume(ok)
@@ -614,15 +755,10 @@ class VoiceAndSpeechEngine(private val context: Context) {
             )
         }
 
-        val selectedSpec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == selectedTtsModelId && it.task == "TTS" }
-        val selectedInstalled = selectedSpec != null && modelStatus(selectedSpec).installed
-        val engineLabel = when {
-            selectedSpec != null && selectedInstalled ->
-                "$installedEngineName (${profile.languageTag}) · ${selectedSpec.name} weights saved"
-            selectedSpec != null ->
-                "$installedEngineName (${profile.languageTag}) · mapped for ${selectedSpec.name}"
-            else ->
-                "$installedEngineName (${profile.languageTag})"
+        val engineLabel = if (profile.sampleUri.isNotBlank()) {
+            "$installedEngineName (${profile.languageTag}) · pitch/pace matched (download Pocket TTS for zero-shot timbre cloning)"
+        } else {
+            "$installedEngineName (${profile.languageTag})"
         }
 
         val fileName = "vo_${profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14)}_${System.currentTimeMillis() % 100_000}.wav"
@@ -653,7 +789,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 ok = true,
                 localUri = outFile.toURI().toString(),
                 fileName = fileName,
-                estimatedDurationMs = estMs,
+                estimatedDurationMs = measureAudioDurationMs(outFile, estMs),
                 engineUsed = engineLabel,
             )
         } else {
@@ -778,6 +914,154 @@ class VoiceAndSpeechEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Decodes up to ~3 seconds of PCM audio from [uriString] using MediaExtractor + MediaCodec
+     * and estimates median fundamental frequency (F0 Hz via autocorrelation) and speech activity ratio.
+     */
+    private fun extractAcousticPitchAndCadence(uriString: String): Pair<Float, Float>? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        return try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file" || uriString.startsWith("/")) {
+                extractor.setDataSource(uri.path ?: uriString)
+            } else {
+                extractor.setDataSource(appContext, uri, null)
+            }
+            var audioTrack = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrack = i
+                    format = f
+                    break
+                }
+            }
+            if (audioTrack < 0 || format == null) return null
+            extractor.selectTrack(audioTrack)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            } else {
+                1
+            }
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val targetSamples = sampleRate * 3
+            val mono = FloatArray(targetSamples)
+            var monoCount = 0
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var safety = 0
+
+            while (!outputDone && monoCount < targetSamples && safety < 500) {
+                safety++
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)
+                        val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 10_000L)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = codec.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                } else if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        while (sb.remaining() >= channels && monoCount < targetSamples) {
+                            var sum = 0f
+                            for (c in 0 until channels) sum += sb.get() / 32768f
+                            mono[monoCount++] = sum / channels
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                }
+            }
+
+            if (monoCount < sampleRate / 4) return null
+            val frameSize = (sampleRate * 0.03f).toInt().coerceIn(256, 2048)
+            val hop = frameSize
+            val minLag = (sampleRate / 350f).toInt().coerceAtLeast(8)
+            val maxLag = (sampleRate / 70f).toInt().coerceAtMost(frameSize - 2)
+            val pitches = mutableListOf<Float>()
+            var activeFrames = 0
+            var totalFrames = 0
+
+            var offset = 0
+            while (offset + frameSize <= monoCount) {
+                totalFrames++
+                var energy = 0.0
+                for (i in 0 until frameSize) {
+                    val v = mono[offset + i]
+                    energy += (v * v)
+                }
+                val rms = sqrt(energy / frameSize).toFloat()
+                if (rms > 0.018f) {
+                    activeFrames++
+                    var bestLag = -1
+                    var bestCorr = 0.0
+                    for (lag in minLag..maxLag) {
+                        var num = 0.0
+                        var denA = 0.0
+                        var denB = 0.0
+                        val limit = frameSize - lag
+                        var i = 0
+                        while (i < limit) {
+                            val a = mono[offset + i]
+                            val b = mono[offset + i + lag]
+                            num += a * b
+                            denA += a * a
+                            denB += b * b
+                            i += 2
+                        }
+                        val den = sqrt(denA * denB)
+                        val corr = if (den > 1e-6) num / den else 0.0
+                        if (corr > bestCorr) {
+                            bestCorr = corr
+                            bestLag = lag
+                        }
+                    }
+                    if (bestLag > 0 && bestCorr > 0.45) {
+                        pitches.add(sampleRate.toFloat() / bestLag.toFloat())
+                    }
+                }
+                offset += hop
+            }
+            val speechRatio = if (totalFrames > 0) activeFrames.toFloat() / totalFrames.toFloat() else 0.5f
+            if (pitches.isEmpty()) return null
+            pitches.sort()
+            val medianHz = pitches[pitches.size / 2]
+            medianHz to speechRatio
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
     suspend fun analyzeSampleForClone(uriString: String): SampleAnalysisResult = withContext(Dispatchers.IO) {
         val mmr = MediaMetadataRetriever()
         try {
@@ -795,14 +1079,25 @@ class VoiceAndSpeechEngine(private val context: Context) {
             } else {
                 0
             }
-            val sec = (durationMs / 1000f)
+            val acoustics = extractAcousticPitchAndCadence(uriString)
+            val detectedHz = acoustics?.first
+            val speechRatio = acoustics?.second ?: 0.5f
+            val suggestedPitch = if (detectedHz != null && detectedHz in 70f..350f) {
+                (detectedHz / 165f).coerceIn(0.65f, 1.45f)
+            } else {
+                1.0f
+            }
             val suggestedRate = when {
+                speechRatio > 0.78f -> 1.10f
+                speechRatio > 0.62f -> 1.03f
+                speechRatio < 0.35f -> 0.91f
                 durationMs in 1..2500L -> 1.06f
                 durationMs > 18_000L -> 0.96f
                 else -> 1.00f
             }
-            val suggestedPitch = 1.0f
+            val sec = (durationMs / 1000f)
             val info = buildString {
+                if (detectedHz != null) append("~${detectedHz.toInt()} Hz · ")
                 append(String.format(Locale.US, "%.1fs sample", sec))
                 if (sr > 0) append(" · ${sr / 1000} kHz")
                 else if (bitrate > 0) append(" · ${bitrate / 1000} kbps")
@@ -957,5 +1252,6 @@ class VoiceAndSpeechEngine(private val context: Context) {
         }
         tts = null
         ttsReady = false
+        SherpaOnnxRuntimeBridge.release()
     }
 }

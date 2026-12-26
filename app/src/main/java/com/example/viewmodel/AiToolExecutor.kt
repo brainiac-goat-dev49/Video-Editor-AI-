@@ -572,20 +572,85 @@ object AiToolExecutor {
                     }
                 }
 
+                "read_script" -> {
+                    val scriptId = a.optString("scriptId").trim()
+                    val found = p.scripts.firstOrNull { it.id == scriptId }
+                    if (found == null) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Script not found: $scriptId"),
+                            ChatToolChip(call.name, "Script not found", "err"),
+                        )
+                    } else {
+                        AiToolExecutionResult(
+                            JSONObject()
+                                .put("ok", true)
+                                .put("id", found.id)
+                                .put("title", found.title)
+                                .put("kind", found.kind)
+                                .put("body", found.body.take(12_000)),
+                            ChatToolChip(call.name, "Read \"${found.title.take(22)}\"", "done"),
+                        )
+                    }
+                }
+
                 "write_script" -> {
+                    val existingId = a.optString("scriptId").trim().takeIf { it.isNotBlank() }
                     val title = a.optString("title", "AI Script").take(100)
-                    val kind = a.optString("kind", "script")
+                    val rawKind = a.optString("kind", "script").lowercase(Locale.US).trim()
+                    val kind = if (rawKind == "notes") "note" else rawKind.ifBlank { "script" }
                     val body = a.optString("body")
-                    val id = StudioRuntime.addOrUpdateScriptInProject(projectId, title = title, kind = kind, body = body)
+                    val id = StudioRuntime.addOrUpdateScriptInProject(
+                        projectId = projectId,
+                        title = title,
+                        kind = kind,
+                        body = body,
+                        existingId = existingId,
+                    )
                     val imported = if (a.optBoolean("importAsCaptions", false)) {
                         StudioRuntime.importCaptionsFromScriptBodyInProject(projectId, body)
                     } else {
                         0
                     }
+                    val verb = if (existingId != null) "Updated" else "Saved"
                     AiToolExecutionResult(
-                        JSONObject().put("ok", true).put("scriptId", id).put("importedCaptions", imported),
-                        ChatToolChip(call.name, "Saved script \"$title\"", "done"),
+                        JSONObject().put("ok", true).put("scriptId", id).put("kind", kind).put("importedCaptions", imported),
+                        ChatToolChip(call.name, "$verb $kind \"${title.take(22)}\"", "done"),
                     )
+                }
+
+                "delete_script" -> {
+                    val scriptId = a.optString("scriptId").trim()
+                    val ok = StudioRuntime.deleteScriptInProject(projectId, scriptId)
+                    AiToolExecutionResult(
+                        JSONObject().put("ok", ok).put("scriptId", scriptId),
+                        ChatToolChip(call.name, if (ok) "Deleted note" else "Note not found", if (ok) "done" else "err"),
+                    )
+                }
+
+                "web_search" -> {
+                    val query = a.optString("query").trim()
+                    val maxResults = a.optInt("maxResults", 5).coerceIn(1, 8)
+                    if (query.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Empty search query"),
+                            ChatToolChip(call.name, "Empty query", "err"),
+                        )
+                    } else {
+                        val results = WebAndMediaTools.searchWeb(query, maxResults = maxResults)
+                        val arr = JSONArray()
+                        results.forEach { r ->
+                            arr.put(
+                                JSONObject()
+                                    .put("title", r.title)
+                                    .put("url", r.url)
+                                    .put("snippet", r.snippet.take(400)),
+                            )
+                        }
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", true).put("query", query).put("results", arr),
+                            ChatToolChip(call.name, "Searched \"${query.take(20)}\" (${results.size})", "done"),
+                        )
+                    }
                 }
 
                 "inspect_youtube_or_web" -> {

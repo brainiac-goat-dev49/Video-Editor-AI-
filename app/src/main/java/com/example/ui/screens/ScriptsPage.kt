@@ -74,6 +74,7 @@ import com.example.data.ScriptNote
 import com.example.data.TrackType
 import com.example.data.VideoProject
 import com.example.data.VoiceAndSpeechEngine
+import com.example.data.VoiceCloneProfile
 import com.example.ui.components.StudioDangerButton
 import com.example.ui.components.StudioGhostButton
 import com.example.ui.components.StudioIcons
@@ -274,12 +275,30 @@ fun ScriptsAndNotesPage(
             }
 
             if (activeTab == "scripts" && !isEditorOpen) {
-                StudioPrimaryButton(
-                    label = "New",
-                    icon = StudioIcons.Plus,
-                    onClick = { openEditor(null) },
-                    modifier = Modifier.testTag("sc_new_btn"),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StudioGhostButton(
+                        label = "AI Write",
+                        icon = StudioIcons.Spark,
+                        compact = true,
+                        onClick = {
+                            viewModel.sendChatMessage(
+                                "Act as my autonomous scriptwriter. Inspect this project (\"${project.title}\") and any existing notes/scripts. " +
+                                    "First check if live web research would help (use web_search if needed), then autonomously write complete, production-ready " +
+                                    "sections using write_script: (1) main scene-by-scene 'script', (2) clean spoken 'voiceover' lines, and " +
+                                    "(3) timestamped 'captions' formatted as [0.0s -> 2.5s] so I can import them directly onto T1.",
+                            )
+                            onClose()
+                            viewModel.showToast("AI Co-Writer started in Chat")
+                        },
+                        modifier = Modifier.testTag("sc_ai_write_btn"),
+                    )
+                    StudioPrimaryButton(
+                        label = "New",
+                        icon = StudioIcons.Plus,
+                        onClick = { openEditor(null) },
+                        modifier = Modifier.testTag("sc_new_btn"),
+                    )
+                }
             }
         }
 
@@ -408,8 +427,19 @@ fun ScriptsAndNotesPage(
                         } else if (!isSpeaking) {
                             isSpeaking = true
                             scope.launch {
-                                val profile = voiceEngine.loadProfiles().first()
-                                val res = voiceEngine.synthesizeToTimelineWav(txt, profile)
+                                val activeModelId = voiceEngine.getSelectedTtsModelId()
+                                val profile = voiceEngine.loadProfiles().firstOrNull()
+                                    ?: VoiceCloneProfile(
+                                        id = "default_sys",
+                                        name = "Default Voice",
+                                        languageTag = "en-US",
+                                        engineId = activeModelId,
+                                    )
+                                val res = voiceEngine.synthesizeToTimelineWav(
+                                    text = txt,
+                                    profile = profile,
+                                    selectedTtsModelId = activeModelId,
+                                )
                                 isSpeaking = false
                                 if (res.ok && res.localUri.isNotBlank()) {
                                     viewModel.addClipToCurrentProject(
@@ -421,7 +451,7 @@ fun ScriptsAndNotesPage(
                                         mediaKind = "audio",
                                         targetTrackId = "A1",
                                     )
-                                    viewModel.showToast("Offline voiceover generated & added to Audio track")
+                                    viewModel.showToast("Generated via ${res.engineUsed}")
                                 } else {
                                     viewModel.showToast(res.error.ifBlank { "Voice generation failed" })
                                 }

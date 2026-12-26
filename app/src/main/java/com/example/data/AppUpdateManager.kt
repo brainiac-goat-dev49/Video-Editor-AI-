@@ -20,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -31,14 +32,18 @@ data class AppReleaseInfo(
     val apkName: String? = null,
     val apkDownloadUrl: String? = null,
     val apkSizeBytes: Long = 0L,
+    val versionCode: Int? = null,
+    val certSha256: String? = null,
 )
 
 data class AppUpdateState(
     val installedVersion: String = BuildConfig.VERSION_NAME,
     val installedVersionCode: Int = BuildConfig.VERSION_CODE,
+    val installedCertSha256: String = "",
     val isChecking: Boolean = false,
     val hasChecked: Boolean = false,
     val hasUpdate: Boolean = false,
+    val signatureMismatch: Boolean = false,
     val bannerDismissed: Boolean = false,
     val latestRelease: AppReleaseInfo? = null,
     val lastCheckedAt: Long = 0L,
@@ -85,19 +90,58 @@ object AppUpdateManager {
         val cachedRaw = prefs.getString(KEY_CACHED_JSON, null)
         val cached = cachedRaw?.let { runCatching { parseReleaseJson(JSONObject(it)) }.getOrNull() }
         val installed = BuildConfig.VERSION_NAME
-        val newer = cached != null && isVersionNewer(cached.versionTag, installed)
+        val installedCode = BuildConfig.VERSION_CODE
+        val installedCert = getInstalledSigningCertSha256(context)
+        val newer = cached != null && isReleaseNewer(cached, installed, installedCode)
+        val sigMismatch = isSignatureMismatch(installedCert, cached?.certSha256)
         val dismissedTag = prefs.getString(KEY_DISMISSED_TAG, "").orEmpty()
         return AppUpdateState(
             installedVersion = installed,
-            installedVersionCode = BuildConfig.VERSION_CODE,
+            installedVersionCode = installedCode,
+            installedCertSha256 = installedCert,
             hasChecked = cached != null,
             hasUpdate = newer,
+            signatureMismatch = sigMismatch,
             bannerDismissed = newer && cached?.versionTag == dismissedTag,
             latestRelease = cached,
             lastCheckedAt = prefs.getLong(KEY_LAST_CHECK, 0L),
             autoCheckEnabled = prefs.getBoolean(KEY_AUTO_CHECK, true),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFY, true),
         )
+    }
+
+    fun getInstalledSigningCertSha256(context: Context): String = runCatching {
+        val pm = context.applicationContext.packageManager
+        val pkg = context.applicationContext.packageName
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return@runCatching ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
+        digest.joinToString("") { "%02X".format(it) }
+    }.getOrDefault("")
+
+    fun isSignatureMismatch(installedSha256: String, remoteSha256: String?): Boolean {
+        val inst = installedSha256.replace(":", "").trim().uppercase()
+        val rem = remoteSha256?.replace(":", "")?.trim()?.uppercase().orEmpty()
+        return inst.length >= 16 && rem.length >= 16 && inst != rem
+    }
+
+    fun shortFingerprint(sha256: String?): String {
+        val clean = sha256?.replace(":", "")?.trim()?.uppercase().orEmpty()
+        if (clean.length < 8) return "unknown"
+        return clean.take(8)
     }
 
     fun setAutoCheck(context: Context, enabled: Boolean) {
@@ -149,7 +193,7 @@ object AppUpdateManager {
                 .apply()
 
             val installed = BuildConfig.VERSION_NAME
-            val isNewer = isVersionNewer(parsed.versionTag, installed)
+            val isNewer = isReleaseNewer(parsed, installed, BuildConfig.VERSION_CODE)
             val prevNotified = prefs.getString(KEY_NOTIFIED_TAG, "").orEmpty()
             val notificationsAllowed = prefs.getBoolean(KEY_NOTIFY, true)
 
@@ -195,10 +239,35 @@ object AppUpdateManager {
         }
     }
 
+    private val metaRegex = Regex("<!--\\s*VIDEO_EDITOR_AI_META:([^>]+?)\\s*-->")
+    private val titleVersionRegex = Regex("v?(\\d+\\.\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+
     private fun parseReleaseJson(obj: JSONObject): AppReleaseInfo {
-        val tag = obj.optString("tag_name").trim().ifBlank { obj.optString("name").trim() }
-        val title = obj.optString("name").trim().ifBlank { "Release $tag" }
-        val changelog = obj.optString("body").trim()
+        val rawTag = obj.optString("tag_name").trim()
+        val title = obj.optString("name").trim().ifBlank { "Release $rawTag" }
+        val rawBody = obj.optString("body").trim()
+        val metaMap = mutableMapOf<String, String>()
+        val metaMatch = metaRegex.find(rawBody)
+        if (metaMatch != null) {
+            metaMatch.groupValues[1].split(';').forEach { entry ->
+                val idx = entry.indexOf('=')
+                if (idx > 0) {
+                    metaMap[entry.substring(0, idx).trim()] = entry.substring(idx + 1).trim()
+                }
+            }
+        }
+        val cleanChangelog = metaRegex.replace(rawBody, "").trim()
+        val metaVersion = metaMap["version"]?.takeIf { it.isNotBlank() }
+        val metaVersionCode = metaMap["versionCode"]?.toIntOrNull()
+        val metaSig = metaMap["sig"]?.replace(":", "")?.trim()?.uppercase()?.takeIf { it.length >= 16 }
+
+        // Resolve real version string even if GitHub tag_name is literally "latest"
+        val resolvedTag = when {
+            metaVersion != null -> if (metaVersion.startsWith("v", true)) metaVersion else "v$metaVersion"
+            normalizeVersionParts(rawTag).isNotEmpty() -> rawTag
+            else -> titleVersionRegex.find(title)?.groupValues?.get(1)?.let { "v$it" } ?: rawTag.ifBlank { title }
+        }
+
         val publishedAt = obj.optString("published_at").trim()
         val htmlUrl = obj.optString("html_url").trim().ifBlank { REPO_RELEASES_PAGE }
         val assets = obj.optJSONArray("assets")
@@ -218,15 +287,27 @@ object AppUpdateManager {
             }
         }
         return AppReleaseInfo(
-            versionTag = tag,
+            versionTag = resolvedTag,
             title = title,
-            changelog = changelog,
+            changelog = cleanChangelog,
             publishedAt = publishedAt,
             htmlUrl = htmlUrl,
             apkName = apkName,
             apkDownloadUrl = apkUrl,
             apkSizeBytes = apkSize,
+            versionCode = metaVersionCode,
+            certSha256 = metaSig,
         )
+    }
+
+    fun isReleaseNewer(
+        release: AppReleaseInfo,
+        installedVersion: String,
+        installedVersionCode: Int = BuildConfig.VERSION_CODE,
+    ): Boolean {
+        val rc = release.versionCode
+        if (rc != null && rc > installedVersionCode) return true
+        return isVersionNewer(release.versionTag, installedVersion)
     }
 
     fun isVersionNewer(remoteTag: String, installedVersion: String): Boolean {

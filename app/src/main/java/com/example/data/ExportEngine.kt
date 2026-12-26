@@ -125,6 +125,8 @@ object ExportEngine {
 
         val imageCache = mutableMapOf<String, Bitmap?>()
         val retrieverCache = mutableMapOf<String, MediaMetadataRetriever?>()
+        val decoderCache = mutableMapOf<String, SequentialVideoDecoder?>()
+        val sourceDurCache = mutableMapOf<String, Long>()
         val frameCache = mutableMapOf<String, Bitmap?>()
 
         var encoder: MediaCodec? = null
@@ -177,7 +179,7 @@ object ExportEngine {
                 .filter { c ->
                     val laneMuted = project.laneMeta[c.trackId]?.muted == true
                     !laneMuted && c.volume > 0.02f && !c.mediaUri.isNullOrBlank() &&
-                        (c.trackType == TrackType.AUDIO || c.mediaKind == "video")
+                        (c.trackType == TrackType.AUDIO || c.isVideoMedia())
                 }
                 .sortedBy { if (it.trackType == TrackType.AUDIO) 0 else 1 }
 
@@ -249,10 +251,10 @@ object ExportEngine {
                     runCatching { enc.signalEndOfInputStream() }
                 }
                 while (true) {
-                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) TIMEOUT_US else 0L)
+                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (endOfStream) TIMEOUT_US else 1_500L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            if (!endOfStream) break
+                            break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
@@ -324,6 +326,8 @@ object ExportEngine {
                                 targetH = height,
                                 imageCache = imageCache,
                                 retrieverCache = retrieverCache,
+                                decoderCache = decoderCache,
+                                sourceDurCache = sourceDurCache,
                                 frameCache = frameCache,
                             )
                             drawMediaClip(
@@ -431,6 +435,7 @@ object ExportEngine {
             runCatching { audioExtractor?.release() }
             imageCache.values.forEach { runCatching { it?.recycle() } }
             frameCache.values.forEach { runCatching { it?.recycle() } }
+            decoderCache.values.forEach { runCatching { it?.release() } }
             retrieverCache.values.forEach { runCatching { it?.release() } }
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
@@ -470,6 +475,215 @@ object ExportEngine {
         }
     }
 
+    /**
+     * Real sequential hardware/software video frame decoder (MediaExtractor + MediaCodec ByteBuffer
+     * YUV_420_888 Image -> ARGB_8888 Bitmap). Eliminates Android MediaMetadataRetriever bugs where
+     * OPTION_CLOSEST stalls and repeats frame 0 (still picture exports).
+     */
+    private class SequentialVideoDecoder(
+        context: Context,
+        uriStr: String,
+        private val targetW: Int,
+        private val targetH: Int,
+    ) {
+        private val extractor = MediaExtractor()
+        private var codec: MediaCodec? = null
+        private val bufInfo = MediaCodec.BufferInfo()
+        private var rotationDeg = 0
+        private var inputDone = false
+        private var outputDone = false
+        private var lastFrameBitmap: Bitmap? = null
+        private var lastPtsUs = -1L
+        var durationMs: Long = 0L
+            private set
+
+        init {
+            setDataSourceSafe(context, extractor, uriStr)
+            var trackIdx = -1
+            var trackFmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/")) {
+                    trackIdx = i
+                    trackFmt = fmt
+                    break
+                }
+            }
+            require(trackIdx >= 0 && trackFmt != null) { "No video track found" }
+            extractor.selectTrack(trackIdx)
+            durationMs = if (trackFmt.containsKey(MediaFormat.KEY_DURATION)) {
+                (trackFmt.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            rotationDeg = if (trackFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                trackFmt.getInteger(MediaFormat.KEY_ROTATION)
+            } else {
+                0
+            }
+            val mime = trackFmt.getString(MediaFormat.KEY_MIME).orEmpty()
+            trackFmt.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            )
+            val dec = MediaCodec.createDecoderByType(mime)
+            dec.configure(trackFmt, null, null, 0)
+            dec.start()
+            codec = dec
+        }
+
+        fun frameAt(targetMs: Long): Bitmap? {
+            val dec = codec ?: return lastFrameBitmap
+            val targetUs = targetMs.coerceAtLeast(0L) * 1000L
+
+            // If caller jumped backwards or far forward, seek cleanly
+            if (lastPtsUs >= 0L && (targetUs + 50_000L < lastPtsUs || targetUs - lastPtsUs > 3_500_000L)) {
+                extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                dec.flush()
+                inputDone = false
+                outputDone = false
+                lastPtsUs = -1L
+            }
+
+            if (lastFrameBitmap != null && lastPtsUs >= targetUs - 16_000L) {
+                return lastFrameBitmap
+            }
+
+            var guard = 0
+            while (!outputDone && guard < 180) {
+                guard++
+                if (!inputDone) {
+                    val inIdx = dec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            inBuf.clear()
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                dec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = dec.dequeueOutputBuffer(bufInfo, 10_000L)
+                if (outIdx >= 0) {
+                    val isEos = (bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val ptsUs = bufInfo.presentationTimeUs
+                    val shouldConvert = bufInfo.size > 0 && (ptsUs >= targetUs - 18_000L || lastFrameBitmap == null || isEos)
+                    if (shouldConvert) {
+                        val img = runCatching { dec.getOutputImage(outIdx) }.getOrNull()
+                        if (img != null) {
+                            val converted = runCatching { yuvImageToScaledBitmap(img, targetW, targetH, rotationDeg) }.getOrNull()
+                            img.close()
+                            if (converted != null) {
+                                val prev = lastFrameBitmap
+                                lastFrameBitmap = converted
+                                if (prev != null && prev !== converted && !prev.isRecycled) {
+                                    prev.recycle()
+                                }
+                                lastPtsUs = ptsUs
+                            }
+                        }
+                    }
+                    dec.releaseOutputBuffer(outIdx, false)
+                    if (isEos) {
+                        outputDone = true
+                        break
+                    }
+                    if (lastFrameBitmap != null && lastPtsUs >= targetUs - 18_000L) {
+                        return lastFrameBitmap
+                    }
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
+                    // keep draining until EOS
+                    if (guard > 60) break
+                }
+            }
+            return lastFrameBitmap
+        }
+
+        private fun yuvImageToScaledBitmap(
+            image: android.media.Image,
+            maxW: Int,
+            maxH: Int,
+            rotation: Int,
+        ): Bitmap {
+            val crop = image.cropRect
+            val srcW = crop.width().coerceAtLeast(1)
+            val srcH = crop.height().coerceAtLeast(1)
+            val step = maxOf(1, minOf(srcW / maxW.coerceAtLeast(1), srcH / maxH.coerceAtLeast(1)))
+            val outW = (srcW / step).coerceAtLeast(1)
+            val outH = (srcH / step).coerceAtLeast(1)
+
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            val yBuf = yPlane.buffer
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixStride = yPlane.pixelStride
+            val uRowStride = uPlane.rowStride
+            val uPixStride = uPlane.pixelStride
+            val vRowStride = vPlane.rowStride
+            val vPixStride = vPlane.pixelStride
+            val yLimit = yBuf.limit()
+            val uLimit = uBuf.limit()
+            val vLimit = vBuf.limit()
+
+            val argb = IntArray(outW * outH)
+            var outIdx = 0
+            for (dy in 0 until outH) {
+                val sy = crop.top + dy * step
+                val yRowOff = sy * yRowStride
+                val uvY = sy shr 1
+                val uRowOff = uvY * uRowStride
+                val vRowOff = uvY * vRowStride
+                for (dx in 0 until outW) {
+                    val sx = crop.left + dx * step
+                    val yPos = (yRowOff + sx * yPixStride).coerceIn(0, yLimit - 1)
+                    val uvX = sx shr 1
+                    val uPos = (uRowOff + uvX * uPixStride).coerceIn(0, uLimit - 1)
+                    val vPos = (vRowOff + uvX * vPixStride).coerceIn(0, vLimit - 1)
+
+                    val yVal = (yBuf.get(yPos).toInt() and 0xFF) - 16
+                    val uVal = (uBuf.get(uPos).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(vPos).toInt() and 0xFF) - 128
+
+                    val yMul = if (yVal > 0) 1192 * yVal else 0
+                    val r = ((yMul + 1634 * vVal) shr 10).coerceIn(0, 255)
+                    val g = ((yMul - 833 * vVal - 400 * uVal) shr 10).coerceIn(0, 255)
+                    val b = ((yMul + 2066 * uVal) shr 10).coerceIn(0, 255)
+                    argb[outIdx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            val rawBmp = Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888)
+            val normRot = ((rotation % 360) + 360) % 360
+            return if (normRot == 0) {
+                rawBmp
+            } else {
+                val m = android.graphics.Matrix().apply { postRotate(normRot.toFloat()) }
+                val rotated = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                if (rotated !== rawBmp) rawBmp.recycle()
+                rotated
+            }
+        }
+
+        fun release() {
+            runCatching { lastFrameBitmap?.recycle() }
+            lastFrameBitmap = null
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            codec = null
+            runCatching { extractor.release() }
+        }
+    }
+
     private fun resolveFrameBitmap(
         context: Context,
         clip: TimelineClip,
@@ -478,51 +692,61 @@ object ExportEngine {
         targetH: Int,
         imageCache: MutableMap<String, Bitmap?>,
         retrieverCache: MutableMap<String, MediaMetadataRetriever?>,
+        decoderCache: MutableMap<String, SequentialVideoDecoder?>,
+        sourceDurCache: MutableMap<String, Long>,
         frameCache: MutableMap<String, Bitmap?>,
     ): Bitmap? {
         val uriStr = clip.mediaUri ?: return null
-        if (clip.mediaKind == "video") {
+        if (clip.isVideoMedia()) {
+            val spd = clip.speed.coerceIn(0.1f, 100f)
+            val rawMs = if (clip.frozen) 0L else (relMs * spd).toLong()
+
+            // Primary path: real sequential MediaExtractor + MediaCodec decoder (never repeats frame 0!)
+            if (!clip.reversed) {
+                val decoder = decoderCache.getOrPut(clip.id) {
+                    runCatching {
+                        SequentialVideoDecoder(context, uriStr, targetW, targetH)
+                    }.getOrNull()
+                }
+                if (decoder != null) {
+                    val safeMs = if (decoder.durationMs > 0L) rawMs.coerceIn(0L, (decoder.durationMs - 10L).coerceAtLeast(0L)) else rawMs
+                    val decoded = runCatching { decoder.frameAt(safeMs) }.getOrNull()
+                    if (decoded != null && !decoded.isRecycled) return decoded
+                }
+            }
+
+            // Fallback path (used for reversed clips or codecs unsupported by ByteBuffer decoder)
             val retriever = retrieverCache.getOrPut(clip.id) {
                 runCatching {
                     MediaMetadataRetriever().also { setRetrieverDataSourceSafe(context, it, uriStr) }
                 }.getOrNull()
             } ?: return null
 
+            val srcDurMs = sourceDurCache.getOrPut(clip.id) {
+                runCatching {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: clip.durationMs
+                }.getOrDefault(clip.durationMs).coerceAtLeast(100L)
+            }
             val effectiveMs = if (clip.frozen) {
                 0L
+            } else if (clip.reversed) {
+                (srcDurMs - rawMs).coerceIn(0L, srcDurMs)
             } else {
-                val spd = clip.speed.coerceIn(0.1f, 100f)
-                val rawMs = (relMs * spd).toLong()
-                if (clip.reversed) {
-                    (clip.durationMs - rawMs).coerceAtLeast(0L)
-                } else {
-                    rawMs
-                }
+                rawMs.coerceIn(0L, srcDurMs)
             }
-            // Per-frame lookup (20ms granularity) with OPTION_CLOSEST so video actually moves smoothly instead of repeating I-frames
-            val bucketMs = (effectiveMs / 20L) * 20L
+            val bucketMs = (effectiveMs / 33L) * 33L
             val cacheKey = "${clip.id}_$bucketMs"
             if (frameCache.containsKey(cacheKey)) return frameCache[cacheKey]
             val frameUs = bucketMs * 1000L
             val raw = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(
-                        frameUs,
-                        MediaMetadataRetriever.OPTION_CLOSEST,
-                        targetW,
-                        targetH,
-                    ) ?: retriever.getScaledFrameAtTime(
-                        frameUs,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        targetW,
-                        targetH,
-                    )
-                } else {
-                    retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        ?: retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
+                retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetW, targetH)
+                    } else {
+                        retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
             }.getOrNull()
-            if (frameCache.size > 12) {
+            if (frameCache.size > 10) {
                 val firstKey = frameCache.keys.firstOrNull()
                 if (firstKey != null) {
                     runCatching { frameCache.remove(firstKey)?.recycle() }

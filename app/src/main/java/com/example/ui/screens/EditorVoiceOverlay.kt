@@ -1251,8 +1251,51 @@ fun EditorVoiceOverlayPanel(
                     }
                 }
 
+                // Free, open-source, zero-token offline sherpa-onnx runtime status card
+                val runtimeBundled = remember { engine.isOfflineNeuralRuntimeBundled() }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.card,
+                    border = BorderStroke(1.dp, if (runtimeBundled) VOICE_TEAL.copy(alpha = 0.55f) else VOICE_AMBER.copy(alpha = 0.55f)),
+                ) {
+                    Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (runtimeBundled) VOICE_TEAL else VOICE_AMBER),
+                            )
+                            Text(
+                                "Offline Neural Engine (sherpa-onnx)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.txt,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (runtimeBundled) "Ready · Free" else "GitHub APK",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (runtimeBundled) VOICE_TEAL else VOICE_AMBER,
+                            )
+                        }
+                        Text(
+                            if (runtimeBundled) {
+                                "100% free, open-source, and offline — zero API keys or HuggingFace tokens. Download any model below once to generate neural speech or zero-shot cloned voices directly on your device."
+                            } else {
+                                "100% free & zero-token (no HuggingFace token needed). This preview build omits the native sherpa-onnx AAR to stay lightweight; GitHub Actions APKs automatically bundle it so downloaded models run offline on-device."
+                            },
+                            fontSize = 10.sp,
+                            color = palette.mut,
+                            lineHeight = 14.sp,
+                        )
+                    }
+                }
+
                 Text(
-                    "Open-Weight HuggingFace Models (each model shows its own voices & accents; audio executes via $ttsEngineLabel until an ONNX runtime is bundled)",
+                    "Free Offline Open-Source Models (downloaded directly from sherpa-onnx GitHub Releases — zero tokens, never silently swapped with Android TTS)",
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.txt,

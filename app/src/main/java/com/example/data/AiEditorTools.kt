@@ -291,15 +291,51 @@ object AiEditorTools {
         )
         put(
             decl(
-                name = "write_script",
-                description = "Save a production-ready, project-specific script, shot list, caption list, or AI analysis note to the project's Scripts & Notes page.",
+                name = "read_script",
+                description = "Read the full body of a saved script, voiceover, caption sheet, web note, or note by scriptId so you can revise or expand it section by section.",
                 properties = mapOf(
+                    "scriptId" to prop("STRING", "ID of the script/note to read (from LIVE PROJECT SNAPSHOT or get_timeline_state)"),
+                ),
+                required = listOf("scriptId"),
+            ),
+        )
+        put(
+            decl(
+                name = "write_script",
+                description = "Create or update a production-ready entry on the Scripts & Notes page (script, voiceover, captions formatted [0.0s -> 2.5s], transcription, stt, web, note, or storyboard). Pass scriptId to edit/expand an existing note section by section.",
+                properties = mapOf(
+                    "scriptId" to prop("STRING", "Optional existing scriptId to update instead of creating a duplicate"),
                     "title" to prop("STRING", "Specific title tailored to the user's video topic"),
-                    "kind" to prop("STRING", "Note category", listOf("script", "captions", "notes", "storyboard")),
-                    "body" to prop("STRING", "Complete scene-by-scene script with timestamps, framing, visual/B-roll direction, exact VO lines, on-screen text, FX/pacing notes, and CTA"),
+                    "kind" to prop(
+                        "STRING",
+                        "Note category matching the Scripts & Notes page",
+                        listOf("script", "voiceover", "captions", "transcription", "stt", "web", "note", "storyboard"),
+                    ),
+                    "body" to prop("STRING", "Complete markdown content: scene-by-scene script for 'script', clean spoken lines for 'voiceover', '[0.0s -> 2.5s] Text' cues for 'captions', facts+URLs for 'web'"),
                     "importAsCaptions" to prop("BOOLEAN", "If true, also parse lines onto the T1 caption lane"),
                 ),
                 required = listOf("title", "body"),
+            ),
+        )
+        put(
+            decl(
+                name = "delete_script",
+                description = "Delete a script or note from the Scripts & Notes page by scriptId.",
+                properties = mapOf(
+                    "scriptId" to prop("STRING", "ID of the script/note to delete"),
+                ),
+                required = listOf("scriptId"),
+            ),
+        )
+        put(
+            decl(
+                name = "web_search",
+                description = "Search the live web for up-to-date facts, trends, product specs, tutorials, news, or references. Use autonomously whenever factual/current research helps answer or script accurately.",
+                properties = mapOf(
+                    "query" to prop("STRING", "Focused web search query"),
+                    "maxResults" to prop("INTEGER", "Number of results to fetch (1..8, default 5)"),
+                ),
+                required = listOf("query"),
             ),
         )
         put(

@@ -771,6 +771,15 @@ object StudioRuntime {
         return resolvedId
     }
 
+    fun deleteScriptInProject(projectId: String, scriptId: String): Boolean {
+        val proj = getProject(projectId) ?: return false
+        if (proj.scripts.none { it.id == scriptId }) return false
+        updateProjectById(projectId) { p ->
+            p.copy(scripts = p.scripts.filterNot { it.id == scriptId })
+        }
+        return true
+    }
+
     fun importCaptionsFromScriptBodyInProject(projectId: String, body: String): Int {
         val tsRegex = Regex("\\[(\\d+\\.?\\d*)s\\s*[→>\\-]+\\s*(\\d+\\.?\\d*)s\\]")
         val numPrefixRegex = Regex("^\\d+\\.\\s*")
@@ -847,9 +856,21 @@ object StudioRuntime {
                 appendLine()
             }
             if (p.scripts.isNotEmpty()) {
-                appendLine("- Saved scripts (${p.scripts.size}): " + p.scripts.take(8).joinToString { "\"${it.title}\" (${it.kind})" })
+                appendLine("- Saved scripts/notes (${p.scripts.size}):")
+                p.scripts.take(12).forEach { s ->
+                    val preview = s.body.replace(Regex("\\s+"), " ").trim().take(90)
+                    appendLine("  * [${s.id}] kind=${s.kind} title=\"${s.title}\" chars=${s.body.length} preview=\"$preview\"")
+                }
             }
         }
+    }
+
+    private fun shouldAutoSearchWeb(prompt: String): Boolean {
+        val p = prompt.lowercase()
+        if (p.length < 12) return false
+        return Regex(
+            "\\b(search|look up|research|latest|news|2025|2026|current|trending|price|pricing|release|specs|vs\\.?|compare|best .+ for|who is|what happened|statistics|fact check|sources?)\\b",
+        ).containsMatchIn(p)
     }
 
     /**
@@ -980,14 +1001,16 @@ object StudioRuntime {
             }
 
             try {
-                val liveSearchResults = if (webOn) {
-                    val lastQuery = historySnapshot.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty().take(160)
+                val lastUserText = historySnapshot.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
+                val doWebSearch = webOn || shouldAutoSearchWeb(lastUserText)
+                val liveSearchResults = if (doWebSearch) {
+                    val lastQuery = lastUserText.take(160)
                     if (lastQuery.isNotBlank()) WebAndMediaTools.searchWeb(lastQuery, maxResults = 5) else emptyList()
                 } else {
                     emptyList()
                 }
                 liveSources = liveSearchResults.map { GroundingSource(title = it.title, url = it.url) }
-                if (webOn) {
+                if (doWebSearch) {
                     allChips.add(
                         ChatToolChip(
                             name = "web_search",
@@ -1043,9 +1066,14 @@ object StudioRuntime {
                     succeeded = true
                     if (turnRes.modelUsed.isNotBlank()) lastModelUsed = turnRes.modelUsed
                     if (turnRes.thoughtText.isNotBlank()) thoughts.add(turnRes.thoughtText)
-                    if (turnRes.text.isNotBlank()) replyParts.add(turnRes.text)
-
-                    if (turnRes.toolCalls.isEmpty()) break
+                    if (turnRes.toolCalls.isEmpty()) {
+                        if (turnRes.text.isNotBlank()) replyParts.add(turnRes.text)
+                        break
+                    } else if (turnRes.text.isNotBlank()) {
+                        // Route intermediate tool-turn planning narration into collapsible Thoughts,
+                        // keeping the final user-facing bubble clean and free of leaked monologue.
+                        thoughts.add(turnRes.text)
+                    }
 
                     updateLiveCard(statusLabel = "Running ${turnRes.toolCalls.first().name.replace('_', ' ')}…")
 
