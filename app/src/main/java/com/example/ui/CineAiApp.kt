@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,11 +29,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,16 +52,23 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppPage
+import com.example.data.AppUpdateInstallPhase
+import com.example.data.AppUpdateManager
+import com.example.data.AppUpdateState
 import com.example.ui.components.NewProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.VideoGeneratorModal
@@ -173,7 +188,7 @@ fun CineAiApp(
                                     updateState = updateState,
                                     onCheckUpdates = { editorViewModel.checkForUpdates(manual = true) },
                                     onOpenUpdatesPage = { editorViewModel.openPage(AppPage.UPDATES) },
-                                    onInstallUpdate = { editorViewModel.openReleaseUpdate() },
+                                    onInstallUpdate = { editorViewModel.startInAppUpdateInstall() },
                                     onBack = { editorViewModel.openPage(AppPage.HOME) },
                                     onOpenDocs = { editorViewModel.openPage(AppPage.DOCS) },
                                 )
@@ -301,7 +316,228 @@ fun CineAiApp(
                 onDismiss = { showDocsVideoGenModal = false },
             )
         }
+
+        if (updateState.showInstallModal) {
+            InAppUpdateInstallDialog(
+                updateState = updateState,
+                onRetry = { editorViewModel.startInAppUpdateInstall() },
+                onMarkSettingsPrompted = { editorViewModel.markUnknownSourcesPrompted() },
+                onReturnFromSettings = { editorViewModel.onReturnFromUnknownSourcesSettings() },
+                onLaunchInstaller = { editorViewModel.launchDownloadedApkInstaller() },
+                onDismiss = { editorViewModel.dismissInstallModal() },
+            )
+        }
     }
+}
+
+@Composable
+private fun InAppUpdateInstallDialog(
+    updateState: AppUpdateState,
+    onRetry: () -> Unit,
+    onMarkSettingsPrompted: () -> Unit,
+    onReturnFromSettings: () -> Unit,
+    onLaunchInstaller: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val rel = updateState.latestRelease ?: return
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        onReturnFromSettings()
+    }
+
+    // Also catch resume events in case Android Settings returns without firing a normal result
+    DisposableEffect(lifecycleOwner, updateState.installPhase) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                updateState.installPhase == AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION
+            ) {
+                onReturnFromSettings()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    // Automatically open "Install unknown apps" Settings once download reaches 100% if permission is missing
+    LaunchedEffect(updateState.installPhase, updateState.autoPromptedUnknownSources) {
+        if (updateState.installPhase == AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION &&
+            !updateState.autoPromptedUnknownSources
+        ) {
+            onMarkSettingsPrompted()
+            runCatching {
+                unknownSourcesLauncher.launch(AppUpdateManager.createUnknownSourcesSettingsIntent(context))
+            }
+        }
+    }
+
+    val pct = (updateState.downloadProgress * 100f).toInt().coerceIn(0, 100)
+    val downloadedStr = AppUpdateManager.formatByteSize(updateState.downloadedBytes).ifBlank { "0.0 MB" }
+    val totalStr = AppUpdateManager.formatByteSize(updateState.totalBytes)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = {
+            Text(
+                text = when (updateState.installPhase) {
+                    AppUpdateInstallPhase.DOWNLOADING -> "Downloading ${rel.versionTag}…"
+                    AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Allow App Installs"
+                    AppUpdateInstallPhase.READY_TO_INSTALL -> "Ready to Update ${rel.versionTag}"
+                    AppUpdateInstallPhase.FAILED -> "Update Failed"
+                    AppUpdateInstallPhase.IDLE -> "Update ${rel.versionTag}"
+                },
+                color = palette.txt,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = rel.apkName ?: "Video-Editor-AI-${rel.versionTag}.apk",
+                    color = palette.txt,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                val indeterminate = updateState.installPhase == AppUpdateInstallPhase.DOWNLOADING && updateState.totalBytes <= 0L
+                if (indeterminate) {
+                    LinearProgressIndicator(
+                        color = Color(0xFF10B981),
+                        trackColor = palette.optionBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = {
+                            if (updateState.installPhase == AppUpdateInstallPhase.FAILED) 0f
+                            else updateState.downloadProgress.coerceIn(0f, 1f)
+                        },
+                        color = when {
+                            updateState.installPhase == AppUpdateInstallPhase.FAILED -> Color(0xFFEF4444)
+                            updateState.signatureMismatch -> Color(0xFFF59E0B)
+                            else -> Color(0xFF10B981)
+                        },
+                        trackColor = palette.optionBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val sizeLine = if (totalStr.isNotBlank()) "$downloadedStr / $totalStr" else downloadedStr
+                    Text(
+                        text = when (updateState.installPhase) {
+                            AppUpdateInstallPhase.DOWNLOADING -> "Downloading update package ($sizeLine)"
+                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Enable 'Allow from this source' in Settings, then navigate back"
+                            AppUpdateInstallPhase.READY_TO_INSTALL -> "Package ready ($sizeLine) — tap Update in Android installer"
+                            AppUpdateInstallPhase.FAILED -> updateState.installError ?: "Unable to download update"
+                            AppUpdateInstallPhase.IDLE -> "Preparing…"
+                        },
+                        color = if (updateState.installPhase == AppUpdateInstallPhase.FAILED) Color(0xFFEF4444) else palette.mut,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (updateState.installPhase != AppUpdateInstallPhase.FAILED && !indeterminate) {
+                        Text(
+                            "$pct%",
+                            color = palette.txt,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+
+                if (updateState.signatureMismatch) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0x22F59E0B),
+                        border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Signing certificate differs from installed copy — Android may require uninstalling the old copy first.",
+                            color = palette.mut,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("inapp_update_cancel_btn"),
+            ) {
+                Text(
+                    if (updateState.installPhase == AppUpdateInstallPhase.DOWNLOADING) "Cancel" else "Close",
+                    color = palette.mut,
+                )
+            }
+        },
+        confirmButton = {
+            when (updateState.installPhase) {
+                AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                unknownSourcesLauncher.launch(AppUpdateManager.createUnknownSourcesSettingsIntent(context))
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFF59E0B),
+                            contentColor = Color.Black,
+                        ),
+                        modifier = Modifier.testTag("inapp_update_settings_btn"),
+                    ) {
+                        Text("Open Settings", fontWeight = FontWeight.Bold)
+                    }
+                }
+                AppUpdateInstallPhase.READY_TO_INSTALL -> {
+                    Button(
+                        onClick = onLaunchInstaller,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF10B981),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.testTag("inapp_update_install_now_btn"),
+                    ) {
+                        Text("Install Update", fontWeight = FontWeight.Bold)
+                    }
+                }
+                AppUpdateInstallPhase.FAILED -> {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.acc,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.testTag("inapp_update_retry_btn"),
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.Bold)
+                    }
+                }
+                else -> Unit
+            }
+        },
+    )
 }
 
 @Composable

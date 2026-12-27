@@ -294,6 +294,94 @@ object GeminiByokClient {
     }
 
     /**
+     * Multimodal Gemini Vision inspection for project images and webpage screenshots.
+     * Returns raw JSON text (or prose fallback) describing what is visible plus suggested crop margins.
+     */
+    suspend fun analyzeImageWithVision(
+        apiKey: String,
+        selectedModelId: String,
+        base64Jpeg: String,
+        analysisPrompt: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No Gemini API key configured."))
+        }
+        val primaryModel = resolveRestModelId(selectedModelId)
+        val modelChain = buildList {
+            add(primaryModel)
+            TEXT_MODEL_FALLBACK_ORDER.forEach { if (it !in this) add(it) }
+        }
+        val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+        val promptText = buildString {
+            appendLine(analysisPrompt.ifBlank { "Analyze this image for video editing B-roll." })
+            appendLine()
+            appendLine("Respond ONLY with valid JSON containing:")
+            appendLine("""{"summary": "concise description of main subject, visible text, and any clutter/browser chrome", "textDetected": "key readable text if any", "qualityNotes": "sharpness/framing/lighting notes", "cropSuggestion": {"cropL": 0, "cropT": 0, "cropR": 0, "cropB": 0, "aspect": "custom", "reason": "why these % margins (each 0..45) frame the subject cleanly"}}""")
+        }
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", promptText))
+            .put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject()
+                        .put("mime_type", "image/jpeg")
+                        .put("data", base64Jpeg),
+                ),
+            )
+        val contents = JSONArray().put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", parts),
+        )
+
+        var lastError = "Vision analysis failed."
+        for (modelId in modelChain) {
+            try {
+                val payload = JSONObject()
+                    .put("contents", contents)
+                    .put(
+                        "generationConfig",
+                        JSONObject()
+                            .put("temperature", 0.2)
+                            .put("maxOutputTokens", 1024),
+                    )
+                val req = Request.Builder()
+                    .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+                val (code, bodyStr) = executeCancellable(req)
+                if (code !in 200..299) {
+                    lastError = parseApiError(bodyStr, code)
+                    continue
+                }
+                val root = JSONObject(bodyStr)
+                val respParts = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                val text = buildString {
+                    if (respParts != null) {
+                        for (i in 0 until respParts.length()) {
+                            val p = respParts.optJSONObject(i) ?: continue
+                            if (p.optBoolean("thought", false)) continue
+                            val t = p.optString("text")
+                            if (t.isNotBlank()) append(t)
+                        }
+                    }
+                }.trim()
+                if (text.isNotEmpty()) {
+                    return@withContext Result.success(text)
+                }
+            } catch (e: Exception) {
+                lastError = e.message ?: lastError
+            }
+        }
+        Result.failure(IllegalStateException(lastError))
+    }
+
+    /**
      * Single turn of the autonomous tool-calling loop with full editor functionDeclarations,
      * real Gemini thought-process extraction, and automatic model fallback.
      */

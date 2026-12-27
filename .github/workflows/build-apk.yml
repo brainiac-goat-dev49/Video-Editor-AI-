@@ -132,14 +132,14 @@ jobs:
             if key in seen:
               continue
             seen.add(key)
-            bullets.append(f"• {s}")
+            bullets.append(f"- {s}")
             if len(bullets) >= 6:
               break
 
           if not bullets:
             bullets = [
-              "• Bug fixes, stability improvements, and faster performance across timeline and AI tools.",
-              "• Updated AI Clipper, documentation hub, and offline BYOK reliability."
+              "- Bug fixes, stability improvements, and faster performance across timeline and AI tools.",
+              "- Updated AI Clipper, documentation hub, and offline BYOK reliability."
             ]
 
           cert_sig = os.environ.get("CERT_SHA256", "").strip().upper()
@@ -147,10 +147,9 @@ jobs:
           if cert_sig:
             meta_parts.append(f"sig={cert_sig}")
           body = (
-            f"<!-- VIDEO_EDITOR_AI_META:{';'.join(meta_parts)} -->\n"
-            f"What's New in Video-Editor-AI v{ver} (Build {run_num}):\n\n"
+            f"### What's New in Video-Editor-AI v{ver} (Build {run_num})\n\n"
             + "\n".join(bullets)
-            + "\n"
+            + f"\n\n<!-- VIDEO_EDITOR_AI_META:{';'.join(meta_parts)} -->\n"
           )
           with open("release-assets/release-notes.md", "w", encoding="utf-8") as f:
             f.write(body)

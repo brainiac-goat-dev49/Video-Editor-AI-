@@ -77,6 +77,7 @@ object AiEditorTools {
                     "targetTrackId" to prop("STRING", "Optional lane ID e.g. V1, V2, OV, A1, T1, FX, ADJ"),
                     "colorHex" to prop("STRING", "Optional hex color e.g. #4f46e5"),
                     "textContent" to prop("STRING", "Text/caption copy when trackType is TEXT"),
+                    "mediaId" to prop("STRING", "Optional project mediaLibrary item ID to attach to this clip"),
                     "fx" to prop("STRING", "Optional FX/filter key e.g. cinematic, glow, warm, noir"),
                     "animation" to prop("STRING", "Optional animation key e.g. fade_in, zoom_in, pop, slide_up"),
                 ),
@@ -341,11 +342,55 @@ object AiEditorTools {
         put(
             decl(
                 name = "inspect_youtube_or_web",
-                description = "Fetch real public YouTube metadata/chapters/transcript (via InnerTube & captions) or scrape a webpage URL for AI analysis.",
+                description = "Fetch public YouTube metadata/chapters/transcript or scrape a webpage URL for clean text AND image/media URLs (B-roll candidates).",
                 properties = mapOf(
                     "url" to prop("STRING", "Public http/https YouTube or webpage URL"),
                 ),
                 required = listOf("url"),
+            ),
+        )
+        put(
+            decl(
+                name = "download_web_media",
+                description = "Download a public scraped image, video, or audio URL directly into the project's offline Media Library and optionally add it onto the timeline.",
+                properties = mapOf(
+                    "url" to prop("STRING", "Direct public http/https media URL (from inspect_youtube_or_web images list or web result)"),
+                    "name" to prop("STRING", "Short descriptive title for the saved asset"),
+                    "kind" to prop("STRING", "Media kind hint", listOf("image", "video", "audio")),
+                    "addToTimeline" to prop("BOOLEAN", "If true, immediately place the downloaded asset onto V1/OV/A1"),
+                    "trackType" to prop("STRING", "Lane when addToTimeline is true", listOf("VIDEO", "OVERLAY", "AUDIO")),
+                    "durationMs" to prop("INTEGER", "Clip duration in ms when placed on timeline (default 4000)"),
+                ),
+                required = listOf("url"),
+            ),
+        )
+        put(
+            decl(
+                name = "capture_webpage_screenshot",
+                description = "Render a real live screenshot (PNG) of a public webpage using Android's offscreen WebView, save it to the project Media Library, and optionally place it on the timeline for B-roll or evidence overlays.",
+                properties = mapOf(
+                    "url" to prop("STRING", "Public http/https webpage URL to screenshot"),
+                    "name" to prop("STRING", "Optional clip/asset title"),
+                    "widthPx" to prop("INTEGER", "Viewport width in px (480..1440, default 1080)"),
+                    "heightPx" to prop("INTEGER", "Viewport height in px (480..2200, default 1920)"),
+                    "scrollPercent" to prop("INTEGER", "Scroll depth before capture (0..95, default 0)"),
+                    "addToTimeline" to prop("BOOLEAN", "If true, immediately add the screenshot onto the timeline (default true)"),
+                    "trackType" to prop("STRING", "Lane when addToTimeline is true", listOf("VIDEO", "OVERLAY")),
+                    "durationMs" to prop("INTEGER", "Clip duration in ms (default 4500)"),
+                ),
+                required = listOf("url"),
+            ),
+        )
+        put(
+            decl(
+                name = "analyze_image",
+                description = "Analyze a project image, downloaded photo, or webpage screenshot using Gemini Vision. Returns description, detected text, framing notes, and suggested crop margins (cropL/cropT/cropR/cropB 0..45%). Optionally applies the crop immediately.",
+                properties = mapOf(
+                    "clipId" to prop("STRING", "Optional timeline clip ID containing the image to inspect"),
+                    "mediaId" to prop("STRING", "Optional project mediaLibrary item ID to inspect"),
+                    "prompt" to prop("STRING", "What to inspect or how to frame/crop (e.g. 'crop tightly around the headline and photo, removing nav bar and ads')"),
+                    "autoApplyCrop" to prop("BOOLEAN", "If true and clipId is provided/resolved, apply the recommended crop margins right away"),
+                ),
             ),
         )
         put(

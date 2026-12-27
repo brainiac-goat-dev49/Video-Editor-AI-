@@ -110,6 +110,8 @@ object AiToolExecutor {
                     val textBody = a.optString("textContent").takeIf { it.isNotBlank() }
                     val fx = a.optString("fx", "none").ifBlank { "none" }
                     val anim = a.optString("animation").takeIf { it.isNotBlank() } ?: "none"
+                    val mediaId = a.optString("mediaId").trim().takeIf { it.isNotBlank() }
+                    val linkedMedia = mediaId?.let { mid -> p.mediaLibrary.firstOrNull { it.id == mid } }
 
                     val created = StudioRuntime.addClipToProject(
                         projectId = projectId,
@@ -118,6 +120,9 @@ object AiToolExecutor {
                         durationMs = durMs,
                         colorHex = colorHex,
                         desiredStartMs = startOverride,
+                        mediaUri = linkedMedia?.uri,
+                        mediaKind = linkedMedia?.kind.orEmpty(),
+                        thumbUri = linkedMedia?.thumbUri,
                         textContent = textBody,
                         targetTrackId = targetLane,
                         fx = fx,
@@ -248,6 +253,7 @@ object AiToolExecutor {
                             cropT = if (a.has("cropT")) a.optDouble("cropT").toFloat().coerceIn(0f, 45f) else c.cropT,
                             cropR = if (a.has("cropR")) a.optDouble("cropR").toFloat().coerceIn(0f, 45f) else c.cropR,
                             cropB = if (a.has("cropB")) a.optDouble("cropB").toFloat().coerceIn(0f, 45f) else c.cropB,
+                            cropAspect = a.optString("cropAspect").takeIf { it.isNotBlank() } ?: c.cropAspect,
                         )
                     }
                     AiToolExecutionResult(
@@ -670,21 +676,232 @@ object AiToolExecutor {
                         )
                     } else {
                         val kindLabel = if (res.isYouTube) "YouTube" else "webpage"
+                        val imagesArr = JSONArray()
+                        res.media.filter { it.kind == "image" }.take(12).forEach { m ->
+                            imagesArr.put(
+                                JSONObject()
+                                    .put("url", m.url)
+                                    .put("alt", m.alt)
+                                    .put("source", m.source),
+                            )
+                        }
                         val payload = JSONObject()
                             .put("ok", true)
                             .put("kind", kindLabel)
                             .put("title", res.title)
+                            .put("url", res.finalUrl)
                             .put("author", res.youtubeChannel ?: res.siteName)
                             .put("durationSec", res.durationSec)
                             .put("viewCount", res.viewCountText)
                             .put("chapters", JSONArray(res.chapters.take(20)))
                             .put("tags", JSONArray(res.tags.take(16)))
+                            .put("images", imagesArr)
+                            .put("mediaCount", res.media.size)
                             .put("transcript", res.transcript.take(6000))
                             .put("text", res.textContent.take(4500))
                         AiToolExecutionResult(
                             payload,
-                            ChatToolChip(call.name, "Analyzed $kindLabel: ${res.title.take(24)}", "done"),
+                            ChatToolChip(call.name, "Scraped $kindLabel (${imagesArr.length()} imgs)", "done"),
                         )
+                    }
+                }
+
+                "download_web_media" -> {
+                    val url = a.optString("url").trim()
+                    val nameHint = a.optString("name").trim().ifBlank { "web_media" }
+                    val kindHint = a.optString("kind").trim().takeIf { it.isNotBlank() }
+                    val addToTimeline = a.optBoolean("addToTimeline", false)
+                    val dl = WebAndMediaTools.downloadRemoteMedia(context, url, kindHint = kindHint, nameHint = nameHint)
+                    if (!dl.ok) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", dl.error),
+                            ChatToolChip(call.name, "Download failed", "err"),
+                        )
+                    } else {
+                        val saved = StudioRuntime.addMediaToProject(
+                            projectId = projectId,
+                            name = nameHint.ifBlank { dl.fileName },
+                            kind = dl.kind,
+                            uri = dl.localUri,
+                            durationMs = a.optLong("durationMs", 4000L),
+                        )
+                        var placedClipId = ""
+                        if (addToTimeline && saved != null) {
+                            val type = when (a.optString("trackType").uppercase(Locale.US)) {
+                                "OVERLAY" -> TrackType.OVERLAY
+                                "AUDIO" -> TrackType.AUDIO
+                                else -> if (dl.kind == "audio") TrackType.AUDIO else TrackType.VIDEO
+                            }
+                            val clip = StudioRuntime.addClipToProject(
+                                projectId = projectId,
+                                trackType = type,
+                                name = saved.name.take(36),
+                                durationMs = a.optLong("durationMs", 4000L).coerceIn(1000L, 60_000L),
+                                colorHex = if (type == TrackType.AUDIO) "#0f766e" else "#4f46e5",
+                                mediaUri = saved.uri,
+                                mediaKind = saved.kind,
+                                thumbUri = saved.thumbUri,
+                            )
+                            placedClipId = clip?.id.orEmpty()
+                        }
+                        AiToolExecutionResult(
+                            JSONObject()
+                                .put("ok", true)
+                                .put("mediaId", saved?.id.orEmpty())
+                                .put("clipId", placedClipId)
+                                .put("fileName", dl.fileName)
+                                .put("kind", dl.kind)
+                                .put("localUri", dl.localUri),
+                            ChatToolChip(
+                                call.name,
+                                if (placedClipId.isNotBlank()) "Saved & added ${saved?.name?.take(18) ?: dl.kind}" else "Saved ${saved?.name?.take(20) ?: dl.kind}",
+                                "done",
+                            ),
+                        )
+                    }
+                }
+
+                "capture_webpage_screenshot" -> {
+                    val url = a.optString("url").trim()
+                    val nameHint = a.optString("name").trim().ifBlank { "Web Screenshot" }
+                    val w = a.optInt("widthPx", 1080)
+                    val h = a.optInt("heightPx", 1920)
+                    val scrollPct = a.optInt("scrollPercent", 0)
+                    val addToTimeline = a.optBoolean("addToTimeline", true)
+                    val shot = WebAndMediaTools.captureWebpageScreenshot(
+                        context = context,
+                        rawUrl = url,
+                        widthPx = w,
+                        heightPx = h,
+                        scrollPercent = scrollPct,
+                    )
+                    if (!shot.ok) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", shot.error),
+                            ChatToolChip(call.name, "Screenshot failed", "err"),
+                        )
+                    } else {
+                        val durMs = a.optLong("durationMs", 4500L).coerceIn(1000L, 60_000L)
+                        val saved = StudioRuntime.addMediaToProject(
+                            projectId = projectId,
+                            name = nameHint,
+                            kind = "image",
+                            uri = shot.localUri,
+                            durationMs = durMs,
+                        )
+                        var placedClipId = ""
+                        if (addToTimeline && saved != null) {
+                            val type = if (a.optString("trackType").equals("OVERLAY", true)) {
+                                TrackType.OVERLAY
+                            } else {
+                                TrackType.VIDEO
+                            }
+                            val clip = StudioRuntime.addClipToProject(
+                                projectId = projectId,
+                                trackType = type,
+                                name = nameHint.take(36),
+                                durationMs = durMs,
+                                colorHex = "#0891b2",
+                                mediaUri = saved.uri,
+                                mediaKind = "image",
+                                thumbUri = saved.uri,
+                            )
+                            placedClipId = clip?.id.orEmpty()
+                        }
+                        AiToolExecutionResult(
+                            JSONObject()
+                                .put("ok", true)
+                                .put("mediaId", saved?.id.orEmpty())
+                                .put("clipId", placedClipId)
+                                .put("fileName", shot.fileName)
+                                .put("localUri", shot.localUri)
+                                .put("widthPx", w.coerceIn(480, 1440))
+                                .put("heightPx", h.coerceIn(480, 2200)),
+                            ChatToolChip(call.name, "Captured site screenshot", "done"),
+                        )
+                    }
+                }
+
+                "analyze_image" -> {
+                    val requestedClipId = a.optString("clipId").trim().takeIf { it.isNotBlank() }
+                    val requestedMediaId = a.optString("mediaId").trim().takeIf { it.isNotBlank() }
+                    val autoCrop = a.optBoolean("autoApplyCrop", false)
+                    val userPrompt = a.optString("prompt").trim()
+
+                    val targetClip = requestedClipId?.let { cid -> p.clips.firstOrNull { it.id == cid } }
+                        ?: if (requestedMediaId == null) resolveClipId(projectId, null)?.let { cid -> p.clips.firstOrNull { it.id == cid } } else null
+                    val targetMedia = requestedMediaId?.let { mid -> p.mediaLibrary.firstOrNull { it.id == mid } }
+                    val uriStr = targetMedia?.uri ?: targetClip?.thumbUri ?: targetClip?.mediaUri
+
+                    if (uriStr.isNullOrBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "No image URI found on that clip or media item."),
+                            ChatToolChip(call.name, "No image to analyze", "err"),
+                        )
+                    } else {
+                        val encoded = WebAndMediaTools.encodeLocalImageForVision(context, uriStr, maxSidePx = 1024)
+                        if (encoded == null) {
+                            AiToolExecutionResult(
+                                JSONObject().put("ok", false).put("error", "Could not decode image for vision analysis."),
+                                ChatToolChip(call.name, "Image decode failed", "err"),
+                            )
+                        } else {
+                            val (b64, origW, origH) = encoded
+                            val eff = StudioRuntime.effectiveAiConfigForProject(p)
+                            val visionRes = com.example.data.GeminiByokClient.analyzeImageWithVision(
+                                apiKey = eff.apiKey,
+                                selectedModelId = eff.model,
+                                base64Jpeg = b64,
+                                analysisPrompt = userPrompt,
+                            )
+                            val rawText = visionRes.getOrNull()
+                            if (rawText == null) {
+                                AiToolExecutionResult(
+                                    JSONObject().put("ok", false).put("error", visionRes.exceptionOrNull()?.message ?: "Vision failed"),
+                                    ChatToolChip(call.name, "Vision failed", "err"),
+                                )
+                            } else {
+                                val cleaned = rawText
+                                    .removePrefix("```json")
+                                    .removePrefix("```")
+                                    .removeSuffix("```")
+                                    .trim()
+                                val parsed = runCatching { JSONObject(cleaned) }.getOrNull()
+                                val cropObj = parsed?.optJSONObject("cropSuggestion")
+                                var appliedCrop = false
+                                if (autoCrop && cropObj != null && targetClip != null) {
+                                    val cL = cropObj.optDouble("cropL", 0.0).toFloat().coerceIn(0f, 45f)
+                                    val cT = cropObj.optDouble("cropT", 0.0).toFloat().coerceIn(0f, 45f)
+                                    val cR = cropObj.optDouble("cropR", 0.0).toFloat().coerceIn(0f, 45f)
+                                    val cB = cropObj.optDouble("cropB", 0.0).toFloat().coerceIn(0f, 45f)
+                                    val cAsp = cropObj.optString("aspect", "custom").ifBlank { "custom" }
+                                    StudioRuntime.updateClipInProject(projectId, targetClip.id) {
+                                        it.copy(cropL = cL, cropT = cT, cropR = cR, cropB = cB, cropAspect = cAsp)
+                                    }
+                                    appliedCrop = true
+                                }
+                                val resp = JSONObject()
+                                    .put("ok", true)
+                                    .put("widthPx", origW)
+                                    .put("heightPx", origH)
+                                    .put("clipId", targetClip?.id.orEmpty())
+                                    .put("mediaId", targetMedia?.id.orEmpty())
+                                    .put("appliedCrop", appliedCrop)
+                                if (parsed != null) {
+                                    resp.put("analysis", parsed)
+                                } else {
+                                    resp.put("summary", rawText.take(1500))
+                                }
+                                AiToolExecutionResult(
+                                    resp,
+                                    ChatToolChip(
+                                        call.name,
+                                        if (appliedCrop) "Analyzed & cropped image" else "Analyzed image (${origW}×${origH})",
+                                        "done",
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
 

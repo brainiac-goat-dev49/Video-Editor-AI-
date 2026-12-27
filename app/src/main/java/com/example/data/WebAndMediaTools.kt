@@ -1,15 +1,28 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.view.View
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.InetAddress
@@ -18,6 +31,9 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class ScrapedMediaItem(
     val kind: String, // image | video | audio
@@ -818,6 +834,183 @@ object WebAndMediaTools {
         .replace(Regex("&#x([0-9a-f]+);", RegexOption.IGNORE_CASE)) { m ->
             m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
         }
+
+    /**
+     * Renders a live webpage screenshot into a PNG inside offline_media using an offscreen WebView.
+     * Supports optional scrollPercent (0..100) to capture below-the-fold sections for documentary B-roll.
+     */
+    suspend fun captureWebpageScreenshot(
+        context: Context,
+        rawUrl: String,
+        widthPx: Int = 1080,
+        heightPx: Int = 1920,
+        scrollPercent: Int = 0,
+    ): CachedMediaResult {
+        val parsed = normalizePublicHttpUrl(rawUrl).getOrElse {
+            return CachedMediaResult(ok = false, error = it.message ?: "Invalid URL")
+        }
+        val safeW = widthPx.coerceIn(480, 1440)
+        val safeH = heightPx.coerceIn(480, 2200)
+        val safeScroll = scrollPercent.coerceIn(0, 95)
+
+        val bitmap: Bitmap? = withTimeoutOrNull(24_000L) {
+            withContext(Dispatchers.Main.immediate) {
+                suspendCancellableCoroutine { cont ->
+                    var finished = false
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    var webView: WebView? = null
+
+                    fun cleanup() {
+                        webView?.let { wv ->
+                            runCatching {
+                                wv.stopLoading()
+                                wv.destroy()
+                            }
+                        }
+                        webView = null
+                    }
+
+                    fun finishWith(bmp: Bitmap?) {
+                        if (finished) return
+                        finished = true
+                        cleanup()
+                        if (cont.isActive) cont.resume(bmp)
+                    }
+
+                    cont.invokeOnCancellation {
+                        mainHandler.post { cleanup() }
+                    }
+
+                    try {
+                        val wv = WebView(context.applicationContext)
+                        webView = wv
+                        wv.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            loadsImagesAutomatically = true
+                            blockNetworkImage = false
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            userAgentString = USER_AGENT
+                        }
+                        wv.measure(
+                            View.MeasureSpec.makeMeasureSpec(safeW, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(safeH, View.MeasureSpec.EXACTLY),
+                        )
+                        wv.layout(0, 0, safeW, safeH)
+                        wv.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                // Allow fonts/images a short moment to paint, then optionally scroll & snapshot
+                                mainHandler.postDelayed({
+                                    if (finished) return@postDelayed
+                                    runCatching {
+                                        val contentH = (wv.contentHeight * wv.scale).roundToInt()
+                                        if (safeScroll > 0 && contentH > safeH) {
+                                            val maxScroll = (contentH - safeH).coerceAtLeast(0)
+                                            val y = ((maxScroll * safeScroll) / 100f).roundToInt()
+                                            wv.scrollTo(0, y)
+                                        }
+                                    }
+                                    mainHandler.postDelayed({
+                                        if (finished) return@postDelayed
+                                        val captured = runCatching {
+                                            val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+                                            val canvas = Canvas(bmp)
+                                            wv.draw(canvas)
+                                            bmp
+                                        }.getOrNull()
+                                        finishWith(captured)
+                                    }, 650L)
+                                }, 1200L)
+                            }
+                        }
+                        wv.loadUrl(parsed.toString())
+                    } catch (_: Throwable) {
+                        finishWith(null)
+                    }
+                }
+            }
+        }
+
+        if (bitmap == null) {
+            return CachedMediaResult(ok = false, error = "Timed out or failed rendering webpage screenshot.")
+        }
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val safeHost = parsed.host.replace(Regex("[^a-zA-Z0-9_-]+"), "_").take(24).ifBlank { "page" }
+                val fileName = "shot_${safeHost}_${System.currentTimeMillis() % 1_000_000}.png"
+                val dest = File(offlineDir(context), fileName)
+                FileOutputStream(dest).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+                }
+                bitmap.recycle()
+                if (!dest.exists() || dest.length() == 0L) {
+                    return@withContext CachedMediaResult(ok = false, error = "Saved screenshot file was empty.")
+                }
+                CachedMediaResult(
+                    ok = true,
+                    localUri = Uri.fromFile(dest).toString(),
+                    fileName = fileName,
+                    kind = "image",
+                )
+            }.getOrElse {
+                runCatching { bitmap.recycle() }
+                CachedMediaResult(ok = false, error = it.message ?: "Failed saving screenshot")
+            }
+        }
+    }
+
+    /**
+     * Decodes a local/content image URI, downscales safely to [maxSidePx], and returns
+     * Triple(base64Jpeg, origWidth, origHeight) for Gemini multimodal vision analysis.
+     */
+    suspend fun encodeLocalImageForVision(
+        context: Context,
+        uriString: String,
+        maxSidePx: Int = 1024,
+    ): Triple<String, Int, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(uriString)
+            fun openStream() = if (uri.scheme == "file" || uriString.startsWith("/")) {
+                val path = uri.path ?: uriString
+                File(path).takeIf { it.exists() }?.inputStream()
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@runCatching null
+            val origW = bounds.outWidth
+            val origH = bounds.outHeight
+            if (origW <= 0 || origH <= 0) return@runCatching null
+
+            var sample = 1
+            while (max(origW / sample, origH / sample) > maxSidePx * 2) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = openStream()?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return@runCatching null
+
+            val longest = max(decoded.width, decoded.height)
+            val scaled = if (longest > maxSidePx) {
+                val ratio = maxSidePx.toFloat() / longest.toFloat()
+                val nw = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+                val nh = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+                val s = Bitmap.createScaledBitmap(decoded, nw, nh, true)
+                if (s !== decoded) decoded.recycle()
+                s
+            } else {
+                decoded
+            }
+
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            scaled.recycle()
+            val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            Triple(b64, origW, origH)
+        }.getOrNull()
+    }
 
     private fun unwrapDuckDuckGoUrl(href: String): String {
         if (href.startsWith("//")) return unwrapDuckDuckGoUrl("https:$href")

@@ -9,19 +9,26 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 data class AppReleaseInfo(
     val versionTag: String,
@@ -35,6 +42,14 @@ data class AppReleaseInfo(
     val versionCode: Int? = null,
     val certSha256: String? = null,
 )
+
+enum class AppUpdateInstallPhase {
+    IDLE,
+    DOWNLOADING,
+    NEEDS_UNKNOWN_SOURCES_PERMISSION,
+    READY_TO_INSTALL,
+    FAILED,
+}
 
 data class AppUpdateState(
     val installedVersion: String = BuildConfig.VERSION_NAME,
@@ -50,6 +65,14 @@ data class AppUpdateState(
     val errorMessage: String? = null,
     val autoCheckEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
+    val showInstallModal: Boolean = false,
+    val installPhase: AppUpdateInstallPhase = AppUpdateInstallPhase.IDLE,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val downloadedApkPath: String? = null,
+    val installError: String? = null,
+    val autoPromptedUnknownSources: Boolean = false,
 )
 
 /**
@@ -239,8 +262,20 @@ object AppUpdateManager {
         }
     }
 
-    private val metaRegex = Regex("<!--\\s*VIDEO_EDITOR_AI_META:([^>]+?)\\s*-->")
+    private val metaRegex = Regex("<!--\\s*VIDEO_EDITOR_AI_META:([\\s\\S]*?)-->")
+    private val anyHtmlCommentRegex = Regex("(?:<!|<)--[\\s\\S]*?-->")
+    private val escapedHtmlCommentRegex = Regex("&lt;!--[\\s\\S]*?--&gt;", RegexOption.IGNORE_CASE)
+    private val danglingCommentLineRegex = Regex("(?m)^\\s*(?:<!|<)--[^\\n]*$")
     private val titleVersionRegex = Regex("v?(\\d+\\.\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+
+    private fun stripReleaseMetaComments(rawBody: String): String =
+        rawBody
+            .replace(metaRegex, "")
+            .replace(anyHtmlCommentRegex, "")
+            .replace(escapedHtmlCommentRegex, "")
+            .replace(danglingCommentLineRegex, "")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
 
     private fun parseReleaseJson(obj: JSONObject): AppReleaseInfo {
         val rawTag = obj.optString("tag_name").trim()
@@ -256,7 +291,7 @@ object AppUpdateManager {
                 }
             }
         }
-        val cleanChangelog = metaRegex.replace(rawBody, "").trim()
+        val cleanChangelog = stripReleaseMetaComments(rawBody)
         val metaVersion = metaMap["version"]?.takeIf { it.isNotBlank() }
         val metaVersionCode = metaMap["versionCode"]?.toIntOrNull()
         val metaSig = metaMap["sig"]?.replace(":", "")?.trim()?.uppercase()?.takeIf { it.length >= 16 }
@@ -391,6 +426,149 @@ object AppUpdateManager {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Zero-permission compliant update handoff: opens the direct HTTPS APK asset URL
+     * (when present) or release page via Android's standard ACTION_VIEW intent.
+     */
+    fun openDirectApkOrRelease(context: Context, release: AppReleaseInfo?): Boolean {
+        val url = release?.apkDownloadUrl?.takeIf { it.isNotBlank() }
+            ?: release?.htmlUrl?.takeIf { it.isNotBlank() }
+            ?: REPO_RELEASES_PAGE
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.applicationContext.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun createUnknownSourcesSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.applicationContext.packageName}"),
+            )
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun clearCachedApks(context: Context) {
+        val dir = File(context.applicationContext.cacheDir, "apk_updates")
+        if (dir.exists()) {
+            runCatching { dir.listFiles()?.forEach { it.delete() } }
+        }
+    }
+
+    suspend fun downloadApkInApp(
+        context: Context,
+        apkUrl: String,
+        versionTag: String,
+        expectedSizeBytes: Long = 0L,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(apkUrl.startsWith("https://", ignoreCase = true)) {
+                "Only HTTPS release APK URLs are allowed."
+            }
+            val updatesDir = File(context.applicationContext.cacheDir, "apk_updates").apply { mkdirs() }
+            updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
+
+            val safeTag = versionTag.replace(Regex("[^a-zA-Z0-9._-]+"), "_").ifBlank { "latest" }
+            val partFile = File(updatesDir, "Video-Editor-AI-$safeTag.apk.part")
+            val finalFile = File(updatesDir, "Video-Editor-AI-$safeTag.apk")
+
+            val dlClient = client.newBuilder()
+                .readTimeout(120, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+            val req = Request.Builder()
+                .url(apkUrl)
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                .header("User-Agent", "Video-Editor-AI-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+
+            dlClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("Download failed (HTTP ${resp.code})")
+                }
+                val body = resp.body ?: error("Empty download body")
+                val headerTotal = body.contentLength()
+                val total = when {
+                    headerTotal > 0L -> headerTotal
+                    expectedSizeBytes > 0L -> expectedSizeBytes
+                    else -> -1L
+                }
+                var downloaded = 0L
+                var lastEmitTime = 0L
+                var lastEmitPct = -1
+
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buf, 0, read)
+                            downloaded += read
+
+                            val now = System.currentTimeMillis()
+                            val pct = if (total > 0L) {
+                                ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            } else {
+                                -1
+                            }
+                            if (now - lastEmitTime >= 90L || (pct >= 0 && pct != lastEmitPct)) {
+                                lastEmitTime = now
+                                lastEmitPct = pct
+                                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                onProgress(frac, downloaded, if (total > 0L) total else downloaded)
+                            }
+                        }
+                    }
+                }
+
+                if (!partFile.exists() || partFile.length() < 64_000L) {
+                    runCatching { partFile.delete() }
+                    error("Downloaded APK file appears incomplete.")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                val finalSize = finalFile.length()
+                onProgress(1f, finalSize, finalSize)
+                finalFile
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+        }
+    }
+
+    fun launchPackageInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
+        require(apkFile.exists() && apkFile.length() > 0L) { "Update APK file is missing." }
+        val appCtx = context.applicationContext
+        val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        appCtx.startActivity(intent)
     }
 
     fun formatByteSize(bytes: Long): String {

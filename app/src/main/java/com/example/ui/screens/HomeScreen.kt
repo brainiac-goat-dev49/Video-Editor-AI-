@@ -621,7 +621,7 @@ fun HomeScreen(
                             color = Color(0xFF10B981),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clickable { viewModel.openReleaseUpdate() }
+                                .clickable { viewModel.startInAppUpdateInstall() }
                                 .testTag("hm_update_install_btn"),
                         ) {
                             Text(

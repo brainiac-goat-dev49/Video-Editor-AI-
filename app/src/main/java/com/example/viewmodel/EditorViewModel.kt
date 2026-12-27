@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AiBackgroundNotice
 import com.example.data.AppPage
 import com.example.data.AppReleaseInfo
+import com.example.data.AppUpdateInstallPhase
 import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateState
 import com.example.data.ChatAttachment
@@ -146,6 +147,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var statusJob: Job? = null
     private var playJob: Job? = null
     private var updateJob: Job? = null
+    private var apkDownloadJob: Job? = null
 
     init {
         StudioRuntime.activeEditorProjectId.value = _currentProject.value.id
@@ -282,6 +284,182 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun openReleaseUpdate() {
         val ok = AppUpdateManager.openReleaseInBrowser(getApplication(), _updateState.value.latestRelease)
         if (!ok) showToast("Unable to open browser")
+    }
+
+    fun startInAppUpdateInstall() {
+        val release = _updateState.value.latestRelease
+        if (release == null) {
+            showToast("Check for an update first")
+            return
+        }
+        val apkUrl = release.apkDownloadUrl?.takeIf { it.isNotBlank() }
+        if (apkUrl == null) {
+            _updateState.update {
+                it.copy(
+                    showInstallModal = true,
+                    installPhase = AppUpdateInstallPhase.FAILED,
+                    installError = "No APK asset is attached to ${release.versionTag}.",
+                    downloadProgress = 0f,
+                )
+            }
+            return
+        }
+        if (!StudioRuntime.networkMonitor.checkCurrentlyOnline()) {
+            _updateState.update {
+                it.copy(
+                    showInstallModal = true,
+                    installPhase = AppUpdateInstallPhase.FAILED,
+                    installError = "Offline — connect to the internet to download ${release.versionTag}.",
+                    downloadProgress = 0f,
+                )
+            }
+            return
+        }
+
+        // Reuse already-downloaded APK for this version if still present on disk
+        val existingPath = _updateState.value.downloadedApkPath
+        val existingFile = existingPath?.let(::File)?.takeIf { it.exists() && it.length() > 64_000L }
+        if (existingFile != null && existingFile.name.contains(release.versionTag.replace(Regex("[^a-zA-Z0-9._-]+"), "_"))) {
+            val size = existingFile.length()
+            val canInstall = AppUpdateManager.canRequestPackageInstalls(getApplication())
+            _updateState.update {
+                it.copy(
+                    showInstallModal = true,
+                    downloadProgress = 1f,
+                    downloadedBytes = size,
+                    totalBytes = size,
+                    downloadedApkPath = existingFile.absolutePath,
+                    installError = null,
+                    autoPromptedUnknownSources = false,
+                    installPhase = if (canInstall) AppUpdateInstallPhase.READY_TO_INSTALL else AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION,
+                )
+            }
+            if (canInstall) {
+                launchDownloadedApkInstaller()
+            }
+            return
+        }
+
+        apkDownloadJob?.cancel()
+        _updateState.update {
+            it.copy(
+                showInstallModal = true,
+                installPhase = AppUpdateInstallPhase.DOWNLOADING,
+                downloadProgress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
+                downloadedApkPath = null,
+                installError = null,
+                autoPromptedUnknownSources = false,
+            )
+        }
+
+        apkDownloadJob = viewModelScope.launch {
+            val dlResult = AppUpdateManager.downloadApkInApp(
+                context = getApplication(),
+                apkUrl = apkUrl,
+                versionTag = release.versionTag,
+                expectedSizeBytes = release.apkSizeBytes,
+            ) { frac, downloaded, total ->
+                _updateState.update { cur ->
+                    cur.copy(
+                        downloadProgress = frac,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                    )
+                }
+            }
+            dlResult.onSuccess { file ->
+                val canInstall = AppUpdateManager.canRequestPackageInstalls(getApplication())
+                val len = file.length()
+                _updateState.update { cur ->
+                    cur.copy(
+                        downloadProgress = 1f,
+                        downloadedBytes = len,
+                        totalBytes = len,
+                        downloadedApkPath = file.absolutePath,
+                        installError = null,
+                        installPhase = if (canInstall) {
+                            AppUpdateInstallPhase.READY_TO_INSTALL
+                        } else {
+                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION
+                        },
+                    )
+                }
+                if (canInstall) {
+                    launchDownloadedApkInstaller()
+                }
+            }.onFailure { err ->
+                _updateState.update { cur ->
+                    cur.copy(
+                        installPhase = AppUpdateInstallPhase.FAILED,
+                        installError = err.message ?: "Failed to download APK",
+                    )
+                }
+            }
+        }
+    }
+
+    fun markUnknownSourcesPrompted() {
+        _updateState.update { it.copy(autoPromptedUnknownSources = true) }
+    }
+
+    fun onReturnFromUnknownSourcesSettings() {
+        val state = _updateState.value
+        if (!state.showInstallModal) return
+        if (state.installPhase != AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION) return
+        if (AppUpdateManager.canRequestPackageInstalls(getApplication())) {
+            _updateState.update { it.copy(installPhase = AppUpdateInstallPhase.READY_TO_INSTALL) }
+            launchDownloadedApkInstaller()
+        }
+    }
+
+    fun launchDownloadedApkInstaller() {
+        val path = _updateState.value.downloadedApkPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            _updateState.update {
+                it.copy(
+                    installPhase = AppUpdateInstallPhase.FAILED,
+                    installError = "Cached update file was removed — tap Retry.",
+                    downloadedApkPath = null,
+                )
+            }
+            return
+        }
+        if (!AppUpdateManager.canRequestPackageInstalls(getApplication())) {
+            _updateState.update {
+                it.copy(installPhase = AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION)
+            }
+            return
+        }
+        AppUpdateManager.launchPackageInstaller(getApplication(), file).onFailure { err ->
+            _updateState.update {
+                it.copy(
+                    installPhase = AppUpdateInstallPhase.FAILED,
+                    installError = err.message ?: "Unable to launch package installer",
+                )
+            }
+        }
+    }
+
+    fun dismissInstallModal() {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        if (_updateState.value.installPhase == AppUpdateInstallPhase.DOWNLOADING) {
+            AppUpdateManager.clearCachedApks(getApplication())
+        }
+        _updateState.update {
+            it.copy(
+                showInstallModal = false,
+                installPhase = AppUpdateInstallPhase.IDLE,
+                downloadProgress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                installError = null,
+                autoPromptedUnknownSources = false,
+            )
+        }
     }
 
     fun simulateTestUpdate() {

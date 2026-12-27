@@ -780,6 +780,29 @@ object StudioRuntime {
         return true
     }
 
+    fun addMediaToProject(
+        projectId: String,
+        name: String,
+        kind: String,
+        uri: String,
+        durationMs: Long = 4000L,
+    ): ProjectMediaItem? {
+        if (getProject(projectId) == null) return null
+        val item = ProjectMediaItem(
+            id = "media_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            name = name.take(64).ifBlank { kind },
+            kind = kind,
+            uri = uri,
+            thumbUri = if (kind == "image") uri else null,
+            durationMs = durationMs.coerceAtLeast(1000L),
+        )
+        updateProjectById(projectId) { p ->
+            val updated = listOf(item) + p.mediaLibrary.filterNot { it.uri == uri }
+            p.copy(mediaLibrary = updated.take(80))
+        }
+        return item
+    }
+
     fun importCaptionsFromScriptBodyInProject(projectId: String, body: String): Int {
         val tsRegex = Regex("\\[(\\d+\\.?\\d*)s\\s*[→>\\-]+\\s*(\\d+\\.?\\d*)s\\]")
         val numPrefixRegex = Regex("^\\d+\\.\\s*")
@@ -844,16 +867,26 @@ object StudioRuntime {
         return buildString {
             appendLine("LIVE PROJECT SNAPSHOT:")
             appendLine("- Title: ${p.title} | Aspect: ${p.aspectRatio} | Duration: ${p.durationMs}ms | Playhead: ${playhead}ms")
-            appendLine("- Selected clip: ${sel ?: "none"}")
+            appendLine("- Web Search Toggle: ${if (p.webSearch) "ON" else "OFF"} | Selected clip: ${sel ?: "none"}")
             appendLine("- Clips (${p.clips.size}):")
             p.clips.take(30).forEach { c ->
                 append("  * [${c.id}] lane=${c.trackId} type=${c.trackType.name} name=\"${c.name}\" ${c.startTimeMs}..${c.startTimeMs + c.durationMs}ms")
                 if (c.fx != "none") append(" fx=${c.fx}")
                 if (c.animation != "none") append(" anim=${c.animation}")
                 if (c.maskShape != "none") append(" mask=${c.maskShape}")
+                if (c.cropL > 0f || c.cropT > 0f || c.cropR > 0f || c.cropB > 0f) {
+                    append(" crop=(${c.cropL.toInt()},${c.cropT.toInt()},${c.cropR.toInt()},${c.cropB.toInt()})%")
+                }
+                if (!c.mediaUri.isNullOrBlank()) append(" media=${c.mediaKind.ifBlank { "asset" }}")
                 if (c.keyframes.isNotEmpty()) append(" kf=${c.keyframes.size}")
                 if (!c.textContent.isNullOrBlank()) append(" text=\"${c.textContent.take(60)}\"")
                 appendLine()
+            }
+            if (p.mediaLibrary.isNotEmpty()) {
+                appendLine("- Media Library (${p.mediaLibrary.size}):")
+                p.mediaLibrary.take(15).forEach { m ->
+                    appendLine("  * [${m.id}] kind=${m.kind} name=\"${m.name}\"")
+                }
             }
             if (p.scripts.isNotEmpty()) {
                 appendLine("- Saved scripts/notes (${p.scripts.size}):")
@@ -1042,7 +1075,7 @@ object StudioRuntime {
 
                 val contents = buildAutonomousContents(historySnapshot)
 
-                for (turn in 0 until 6) {
+                for (turn in 0 until 10) {
                     updateLiveCard(
                         statusLabel = if (turn == 0) {
                             "Thinking with ${modelDisplayName(eff.model)}…"

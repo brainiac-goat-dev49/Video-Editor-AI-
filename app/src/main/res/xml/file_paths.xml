@@ -6,4 +6,7 @@
     <files-path
         name="offline_media"
         path="offline_media/" />
+    <cache-path
+        name="apk_updates"
+        path="apk_updates/" />
 </paths>

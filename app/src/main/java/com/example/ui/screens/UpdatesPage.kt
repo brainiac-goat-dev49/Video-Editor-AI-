@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppUpdateManager
+import com.example.ui.components.ChatMarkdownText
 import com.example.ui.components.StudioIcons
 import com.example.ui.theme.AccentGradient
 import com.example.ui.theme.LocalStudioPalette
@@ -320,7 +323,13 @@ fun UpdatesPage(
 
                         if (updateState.hasUpdate || rel != null) {
                             Button(
-                                onClick = { viewModel.openReleaseUpdate() },
+                                onClick = {
+                                    if (updateState.hasUpdate) {
+                                        viewModel.startInAppUpdateInstall()
+                                    } else {
+                                        viewModel.openReleaseUpdate()
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (updateState.hasUpdate) Color(0xFF10B981) else palette.acc,
                                     contentColor = Color.White,
@@ -402,11 +411,29 @@ fun UpdatesPage(
                                 }
                             }
                         }
-                        Text(
-                            text = rel.changelog.ifBlank { "No changelog notes included with this release." },
-                            fontSize = 13.sp,
-                            color = palette.mut,
-                            lineHeight = 19.sp,
+                        val normalizedNotes = remember(rel.changelog) {
+                            rel.changelog
+                                .replace(Regex("(?:<!|<)--[\\s\\S]*?-->"), "")
+                                .replace(Regex("(?m)^\\s*[•▪▸]\\s+"), "- ")
+                                .trim()
+                                .ifBlank { "No changelog notes included with this release." }
+                        }
+                        ChatMarkdownText(
+                            markdown = normalizedNotes,
+                            textColor = palette.txt,
+                            mutedColor = palette.mut,
+                            accentColor = palette.acc,
+                            isLight = palette.isLight,
+                            onOpenUrl = { url ->
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedButton(
                             onClick = { viewModel.openReleaseUpdate() },
