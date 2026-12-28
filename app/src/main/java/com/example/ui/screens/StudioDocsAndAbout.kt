@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -788,6 +789,7 @@ fun AboutPage(
     BackHandler { onBack() }
     val palette = LocalStudioPalette.current
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var permTick by remember { mutableIntStateOf(0) }
     val permStatus = remember(permTick) { AppPermissionsHelper.getStatus(context) }
     var showPermsModal by remember { mutableStateOf(false) }
@@ -905,11 +907,11 @@ fun AboutPage(
                         .background(palette.card)
                         .border(1.dp, palette.line, RoundedCornerShape(18.dp))
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(StudioIcons.Chat, contentDescription = null, tint = palette.acc, modifier = Modifier.size(16.dp))
-                        Text("Maker", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+                        Text("Maker & Branding", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.txt)
                     }
                     Text("Brainiac-Goat-Dev", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.txt)
                     Text(
@@ -918,6 +920,34 @@ fun AboutPage(
                         color = palette.mut,
                         lineHeight = 20.sp,
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                runCatching { uriHandler.openUri("https://brainiac-goat-dev.vercel.app") }
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(StudioIcons.Link, contentDescription = null, tint = palette.acc, modifier = Modifier.size(14.dp))
+                        Text("https://brainiac-goat-dev.vercel.app", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = palette.acc)
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = palette.optionBg,
+                        border = BorderStroke(1.dp, palette.line),
+                    ) {
+                        Text(
+                            text = "A Product of Plug-and-Play.org",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = palette.txt,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
