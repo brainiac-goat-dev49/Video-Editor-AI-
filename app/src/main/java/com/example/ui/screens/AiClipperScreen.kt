@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -46,8 +48,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +74,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -89,14 +94,29 @@ import com.example.data.ClipperMusicTrack
 import com.example.data.ClipperSnapshot
 import com.example.data.ClipperSource
 import com.example.data.ClipperStage
+import com.example.data.DownloadMediaMode
+import com.example.data.ExportConfig
+import com.example.data.ExportEngine
+import com.example.data.ExportProgress
+import com.example.data.ExportResult
 import com.example.data.GeminiByokClient
 import com.example.data.LocalMediaHelper
+import com.example.data.SocialDownloadTask
+import com.example.data.SocialDownloadTaskStatus
+import com.example.data.SocialDownloaderEngine
+import com.example.data.VideoProject
 import com.example.data.WebAndMediaTools
 import com.example.data.buildLocalClipperSequence
 import com.example.data.formatClipperMmSs
+import com.example.data.formatMediaDuration
 import com.example.ui.components.StudioIcons
+import com.example.ui.components.StudioModalShell
+import com.example.ui.components.StudioPrimaryButton
 import com.example.ui.components.UrlImportModal
+import com.example.ui.theme.AccentGradient
+import com.example.ui.theme.LocalStudioPalette
 import com.example.viewmodel.EditorViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -169,8 +189,17 @@ fun AiClipperScreen(
     var activeSheet by remember { mutableStateOf<ClipperSheetSpec?>(null) }
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showUrlModal by remember { mutableStateOf(false) }
+    var showSocialPicker by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+    val socialTasks by SocialDownloaderEngine.tasks.collectAsStateWithLifecycle()
 
     val totalDurSec = clips.sumOf { it.effectiveDurationSec.toDouble() }.toFloat()
+
+    LaunchedEffect(totalDurSec) {
+        if (totalDurSec > 0f && playTimeSec > totalDurSec) {
+            playTimeSec = 0f
+        }
+    }
 
     fun pushHistory() {
         while (history.size > histIdx + 1) history.removeAt(history.lastIndex)
@@ -339,6 +368,7 @@ fun AiClipperScreen(
             sources = sources.toList(),
             clips = clips.toList(),
             music = music,
+            includeCaptions = features.autoCaptions,
         )
         dirty = false
         onSavedToWorkspace()
@@ -377,10 +407,12 @@ fun AiClipperScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(Color(0x14FFFFFF))
-                            .clickable(onClick = onBackToHome),
+                            .clickable(onClick = onBackToHome)
+                            .testTag("clipper_setup_back_btn"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(StudioIcons.X, "Back to Home", tint = Color(0xFFF8FAFC), modifier = Modifier.size(16.dp))
@@ -498,9 +530,14 @@ fun AiClipperScreen(
                                         onClick = { audioPicker.launch("audio/*") },
                                     )
                                     ClHeroButton(
-                                        label = "YouTube / Link",
+                                        label = "Social / URL",
                                         icon = StudioIcons.Link,
                                         onClick = { showUrlModal = true },
+                                    )
+                                    ClHeroButton(
+                                        label = "Social Downloads",
+                                        icon = StudioIcons.Download,
+                                        onClick = { showSocialPicker = true },
                                     )
                                 }
                             }
@@ -551,10 +588,11 @@ fun AiClipperScreen(
                                                     Box(
                                                         modifier = Modifier
                                                             .align(Alignment.TopEnd)
+                                                            .minimumInteractiveComponentSize()
                                                             .padding(4.dp)
-                                                            .size(20.dp)
+                                                            .size(22.dp)
                                                             .clip(CircleShape)
-                                                            .background(Color(0xB8000000))
+                                                            .background(Color(0xC8000000))
                                                             .clickable { sources.removeAt(idx) },
                                                         contentAlignment = Alignment.Center,
                                                     ) {
@@ -582,13 +620,22 @@ fun AiClipperScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Color(0x1F00D5E8))
                                         .border(1.dp, Color(0x4D00D5E8), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     Icon(StudioIcons.Music, null, tint = ClCyanSoft, modifier = Modifier.size(13.dp))
-                                    Text("${m.name} · ${formatClipperMmSs(m.durationSec)}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ClCyanSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("×", fontSize = 14.sp, fontWeight = FontWeight.Black, color = Color(0xFFF87171), modifier = Modifier.clickable { music = null })
+                                    Text("${m.name} · ${formatClipperMmSs(m.durationSec)}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ClCyanSoft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable { music = null },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("×", fontSize = 15.sp, fontWeight = FontWeight.Black, color = Color(0xFFF87171))
+                                    }
                                 }
                             }
                         }
@@ -657,6 +704,7 @@ fun AiClipperScreen(
                                 ClFeatureChip("Effects", features.effects) { features = features.copy(effects = !features.effects) }
                                 ClFeatureChip("Speed Ramps", features.speeds) { features = features.copy(speeds = !features.speeds) }
                                 ClFeatureChip("Beat-Sync", features.beatSync) { features = features.copy(beatSync = !features.beatSync) }
+                                ClFeatureChip("Captions", features.autoCaptions) { features = features.copy(autoCaptions = !features.autoCaptions) }
                             }
                         }
 
@@ -749,7 +797,8 @@ fun AiClipperScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(Color(0x14FFFFFF))
                             .clickable {
@@ -840,7 +889,10 @@ fun AiClipperScreen(
                     if (dirty) showLeaveDialog = true else stage = ClipperStage.SETUP
                 },
                 onSaveToTimeline = ::handleSaveToTimeline,
-                onExport = ::handleSaveToTimeline,
+                onExport = {
+                    playing = false
+                    showExportDialog = true
+                },
                 onTogglePlay = {
                     if (clips.isNotEmpty()) {
                         if (!playing && playTimeSec >= totalDurSec - 0.05f) playTimeSec = 0f
@@ -935,7 +987,8 @@ fun AiClipperScreen(
                     Text(spec.title, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFF8FAFC))
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(38.dp)
                             .clip(CircleShape)
                             .background(Color(0x14FFFFFF))
                             .clickable { activeSheet = null },
@@ -952,6 +1005,7 @@ fun AiClipperScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(if (isSel) Color(0x2E00D5E8) else Color(0xFF262933))
                                         .border(1.dp, if (isSel) Color(0x8C00D5E8) else Color(0x0FFFFFFF), RoundedCornerShape(11.dp))
@@ -992,7 +1046,7 @@ fun AiClipperScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(ClCyan)
                         .clickable { showLeaveDialog = false },
@@ -1004,7 +1058,7 @@ fun AiClipperScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             showLeaveDialog = false
@@ -1019,27 +1073,112 @@ fun AiClipperScreen(
         }
     }
 
-    // URL / YouTube / Web Search Import Modal
+    // URL / Social Video Downloader Modal
     if (showUrlModal) {
         UrlImportModal(
             isOnline = isOnline,
             onAttachTextToChat = { title, _, _ ->
-                viewModel.showToast("Inspected \"$title\" — import a cover/media item for AI Clipper.")
+                viewModel.showToast("Inspected \"$title\" — import downloaded media into AI Clipper.")
             },
             onAddMediaToTimeline = { name, kind, localUri, durationMs ->
-                sources.add(
-                    ClipperSource(
-                        name = name,
-                        kind = if (kind == "video") "video" else "image",
-                        durationSec = (durationMs / 1000f).coerceAtLeast(3f),
-                        uri = localUri,
-                        thumbUri = localUri,
-                    ),
-                )
-                viewModel.showToast("Added \"$name\" to AI Clipper")
+                scope.launch {
+                    if (kind == "audio") {
+                        val dur = withContext(Dispatchers.IO) {
+                            probeMediaDurationSec(context, Uri.parse(localUri), fallback = (durationMs / 1000f).coerceAtLeast(3f))
+                        }
+                        music = ClipperMusicTrack(name = name, durationSec = dur, uri = localUri)
+                        viewModel.showToast("Attached \"$name\" as music track")
+                    } else {
+                        val info = LocalMediaHelper.inspectAndThumbnail(
+                            context = context,
+                            uriString = localUri,
+                            fallbackName = name,
+                            fallbackKind = if (kind == "video") "video" else "image",
+                            fallbackDurationMs = durationMs.coerceAtLeast(3000L),
+                        )
+                        sources.add(
+                            ClipperSource(
+                                name = info.displayName,
+                                kind = info.kind,
+                                durationSec = (info.durationMs / 1000f).coerceAtLeast(3f),
+                                uri = localUri,
+                                thumbUri = info.thumbUri ?: "",
+                            ),
+                        )
+                        viewModel.showToast("Added \"$name\" to AI Clipper")
+                    }
+                }
             },
             onShowToast = { viewModel.showToast(it) },
             onDismiss = { showUrlModal = false },
+        )
+    }
+
+    // Pick from completed V-E-AI Social Downloads
+    if (showSocialPicker) {
+        SocialDownloadsPickerModal(
+            tasks = socialTasks.filter { it.status == SocialDownloadTaskStatus.COMPLETED && it.outputPath.isNotBlank() },
+            onPickTask = { task ->
+                showSocialPicker = false
+                scope.launch {
+                    val uri = SocialDownloaderEngine.taskFileUri(task)
+                    if (uri.isNullOrBlank()) {
+                        viewModel.showToast("Downloaded file missing on device")
+                        return@launch
+                    }
+                    if (task.mode == DownloadMediaMode.AUDIO) {
+                        val dur = withContext(Dispatchers.IO) {
+                            probeMediaDurationSec(context, Uri.parse(uri), fallback = task.durationSec.toFloat().coerceAtLeast(3f))
+                        }
+                        music = ClipperMusicTrack(name = task.title.take(36), durationSec = dur, uri = uri)
+                        viewModel.showToast("Attached \"${task.title.take(24)}\" as music track")
+                    } else {
+                        val info = LocalMediaHelper.inspectAndThumbnail(
+                            context = context,
+                            uriString = uri,
+                            fallbackName = task.title.take(36),
+                            fallbackKind = "video",
+                            fallbackDurationMs = (task.durationSec * 1000L).coerceAtLeast(4000L),
+                        )
+                        sources.add(
+                            ClipperSource(
+                                name = info.displayName,
+                                kind = "video",
+                                durationSec = (info.durationMs / 1000f).coerceAtLeast(3f),
+                                uri = uri,
+                                thumbUri = task.localThumbPath?.let { "file://$it" } ?: info.thumbUri ?: "",
+                            ),
+                        )
+                        viewModel.showToast("Added \"${task.title.take(24)}\" to AI Clipper")
+                    }
+                }
+            },
+            onOpenDownloaderModal = {
+                showSocialPicker = false
+                showUrlModal = true
+            },
+            onDismiss = { showSocialPicker = false },
+        )
+    }
+
+    // Direct MP4 Export Dialog (matches Main Workspace Editor's ExportEngine + Movies/Video-Editor-AI)
+    if (showExportDialog && clips.isNotEmpty()) {
+        val exportProject = remember(prompt, stylePreset, resolvedAspect, directorNote, clips.size, music) {
+            viewModel.buildClipperVideoProject(
+                prompt = prompt,
+                stylePreset = stylePreset,
+                aspectRatio = resolvedAspect,
+                directorNote = directorNote,
+                sources = sources.toList(),
+                clips = clips.toList(),
+                music = music,
+                includeCaptions = features.autoCaptions,
+            )
+        }
+        ClipperExportModal(
+            project = exportProject,
+            onToast = { viewModel.showToast(it) },
+            onDismiss = { showExportDialog = false },
         )
     }
 }
@@ -1053,11 +1192,12 @@ private fun ClHeroButton(
 ) {
     Row(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isCyan) Color(0x2900D5E8) else Color(0x12FFFFFF))
             .border(1.dp, if (isCyan) Color(0x6B00D5E8) else Color(0x1CFFFFFF), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1071,6 +1211,7 @@ private fun ClPrefRow(label: String, value: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1088,13 +1229,289 @@ private fun ClPrefRow(label: String, value: String, onClick: () -> Unit) {
 private fun ClFeatureChip(label: String, on: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (on) Color(0x2900D5E8) else Color(0xFF1C1F29))
             .border(1.dp, if (on) ClCyan else Color(0x17FFFFFF), RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = if (on) ClCyanSoft else Color(0xFF94A3B8))
+    }
+}
+
+@Composable
+private fun SocialDownloadsPickerModal(
+    tasks: List<SocialDownloadTask>,
+    onPickTask: (SocialDownloadTask) -> Unit,
+    onOpenDownloaderModal: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    StudioModalShell(title = "V-E-AI Social Downloads", onDismiss = onDismiss) {
+        if (tasks.isEmpty()) {
+            Text(
+                "No completed social downloads found yet. Download videos or audio first from Social Downloader.",
+                fontSize = 12.5.sp,
+                color = palette.mut,
+                lineHeight = 18.sp,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            StudioPrimaryButton(
+                label = "Open Social Downloader",
+                icon = StudioIcons.Link,
+                onClick = onOpenDownloaderModal,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                tasks.take(15).forEach { task ->
+                    Surface(
+                        onClick = { onPickTask(task) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.inputBg,
+                        border = BorderStroke(1.dp, palette.line),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (task.mode == DownloadMediaMode.AUDIO) StudioIcons.Music else StudioIcons.Film,
+                                contentDescription = task.mode.label,
+                                tint = if (task.mode == DownloadMediaMode.AUDIO) Color(0xFF2DD4BF) else palette.acc,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(task.title, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val dur = formatMediaDuration(task.durationSec)
+                                Text(
+                                    listOf(task.platformName, task.mode.label, dur).filter { it.isNotBlank() }.joinToString(" · "),
+                                    fontSize = 10.5.sp,
+                                    color = palette.mut,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text("Add", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF2DD4BF))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClipperExportModal(
+    project: VideoProject,
+    onToast: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedHeight by remember { mutableIntStateOf(1080) }
+    var selectedFps by remember { mutableIntStateOf(30) }
+    var highBitrate by remember { mutableStateOf(true) }
+    var isExporting by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<ExportProgress?>(null) }
+    var result by remember { mutableStateOf<ExportResult?>(null) }
+    var savedToMovies by remember { mutableStateOf(false) }
+    var exportJob by remember { mutableStateOf<Job?>(null) }
+
+    StudioModalShell(
+        title = "Export Clipper MP4",
+        onDismiss = {
+            if (!isExporting) onDismiss()
+        },
+    ) {
+        if (!isExporting && result == null) {
+            Text(
+                text = "Render your ${project.aspectRatio} AI Clipper cut to MP4 and auto-save to Movies/Video-Editor-AI.",
+                fontSize = 12.sp,
+                color = palette.mut,
+                lineHeight = 17.sp,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Resolution", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.mut)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(720 to "720p", 1080 to "1080p", 2160 to "4K").forEach { (h, label) ->
+                    val active = selectedHeight == h
+                    Surface(
+                        onClick = { selectedHeight = h },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) palette.acc.copy(alpha = 0.20f) else palette.inputBg,
+                        border = BorderStroke(1.dp, if (active) palette.acc else palette.line),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = if (active) palette.acc else palette.txt)
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(24, 30, 60).forEach { fps ->
+                    val active = selectedFps == fps
+                    Surface(
+                        onClick = { selectedFps = fps },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) palette.acc.copy(alpha = 0.20f) else palette.inputBg,
+                        border = BorderStroke(1.dp, if (active) palette.acc else palette.line),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("${fps}fps", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) palette.acc else palette.txt)
+                        }
+                    }
+                }
+                val activeQ = highBitrate
+                Surface(
+                    onClick = { highBitrate = !highBitrate },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (activeQ) palette.acc.copy(alpha = 0.20f) else palette.inputBg,
+                    border = BorderStroke(1.dp, if (activeQ) palette.acc else palette.line),
+                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(if (highBitrate) "High Mbps" else "Balanced", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (activeQ) palette.acc else palette.txt)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", fontWeight = FontWeight.Bold, color = palette.txt)
+                }
+                StudioPrimaryButton(
+                    label = "Export MP4",
+                    icon = StudioIcons.Download,
+                    onClick = {
+                        isExporting = true
+                        result = null
+                        savedToMovies = false
+                        progress = ExportProgress("Preparing H.264 encoder", 0.02f, 0, 1, "Initializing Clipper render")
+                        exportJob = scope.launch {
+                            try {
+                                val res = ExportEngine.exportProjectToMp4(
+                                    context = context,
+                                    project = project,
+                                    config = ExportConfig(heightPx = selectedHeight, fps = selectedFps, highBitrate = highBitrate),
+                                    onProgress = { progress = it },
+                                )
+                                result = res
+                                savedToMovies = res.savedToMoviesUri != null
+                                onToast(if (res.ok && savedToMovies) "Saved to Movies/Video-Editor-AI!" else if (res.ok) "Export complete!" else "Export failed")
+                            } catch (_: CancellationException) {
+                                progress = null
+                                onToast("Export cancelled")
+                            } finally {
+                                isExporting = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("clipper_export_start_btn"),
+                )
+            }
+        } else if (isExporting) {
+            val p = progress
+            val pct = ((p?.progress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(p?.stage ?: "Rendering MP4", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.txt)
+                        Text(p?.phaseDetail?.ifBlank { "Encoding clips" } ?: "Encoding clips", fontSize = 11.5.sp, color = palette.mut)
+                    }
+                    Text("$pct%", fontSize = 20.sp, fontWeight = FontWeight.Black, color = palette.acc)
+                }
+                Box(modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(999.dp)).background(palette.line)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth((p?.progress ?: 0.02f).coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(AccentGradient)),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = { exportJob?.cancel() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Cancel Export", fontWeight = FontWeight.Bold, color = Color(0xFFFB7185))
+                    }
+                }
+            }
+        } else {
+            val res = result!!
+            if (res.ok && res.file != null) {
+                val sizeMb = res.fileSizeBytes / (1024.0 * 1024.0)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("MP4 Ready · ${res.width}×${res.height} · ${String.format(Locale.US, "%.2f", sizeMb)} MB", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF34D399))
+                        Text(res.audioNote, fontSize = 11.5.sp, color = palette.txt.copy(alpha = 0.85f))
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { runCatching { ExportEngine.openVideo(context, res.file) }.onFailure { onToast("No video player found") } },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Icon(StudioIcons.Play, contentDescription = "Play exported video", tint = palette.txt, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play", fontWeight = FontWeight.Bold, color = palette.txt)
+                    }
+                    OutlinedButton(
+                        onClick = { runCatching { ExportEngine.shareVideo(context, res.file, project.title) }.onFailure { onToast("Share failed") } },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Icon(StudioIcons.Share, contentDescription = "Share exported video", tint = palette.txt, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share", fontWeight = FontWeight.Bold, color = palette.txt)
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudioPrimaryButton(
+                        label = if (savedToMovies) "Saved to Movies" else "Save to Movies",
+                        enabled = !savedToMovies,
+                        onClick = {
+                            scope.launch {
+                                val saved = ExportEngine.saveToGallery(context, res.file, project.title)
+                                if (saved.isSuccess) {
+                                    savedToMovies = true
+                                    onToast("Saved to Movies/Video-Editor-AI")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Done", fontWeight = FontWeight.Bold, color = palette.txt)
+                    }
+                }
+            } else {
+                Text(res.error.ifBlank { "Export failed on this device." }, fontSize = 12.5.sp, color = Color(0xFFFB7185))
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Close", fontWeight = FontWeight.Bold, color = palette.txt)
+                    }
+                    StudioPrimaryButton(label = "Try Again", onClick = { result = null })
+                }
+            }
+        }
     }
 }
 

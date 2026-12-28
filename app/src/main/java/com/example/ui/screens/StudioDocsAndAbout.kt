@@ -92,7 +92,7 @@ private val DOC_TABS = listOf(
     "clipper" to "AI Clipper",
     "timeline" to "Timeline Editor",
     "studios" to "Poster & Captions",
-    "media" to "YouTube, Web & Docs",
+    "media" to "Social Downloader & Folders",
     "models" to "Models & Shortcuts",
     "account" to "Storage & BYOK",
 )
@@ -210,38 +210,37 @@ private fun buildDocSections(): List<DocSectionSpec> = listOf(
     ),
     DocSectionSpec(
         key = "media",
-        title = "YouTube, Web Scraper, Search & Document Intelligence",
-        badge = "On-Device Tools",
+        title = "Social Downloader, Web Grounding & Organized Folders",
+        badge = "yt-dlp + Storage",
         icon = StudioIcons.Globe,
         cards = listOf(
             DocCardSpec(
-                title = "YouTube Analyzer (Metadata, Chapters, Transcript & Cover)",
+                title = "Social Video, Audio & Subtitle Downloader (1,000+ Platforms)",
                 bullets = listOf(
-                    "Paste any YouTube URL into Chat, Editor Web button, or AI Clipper to inspect public metadata, chapters, transcripts, and descriptions.",
-                    "Cover thumbnails are cached locally for offline preview/reference with a direct button to open the video on YouTube.",
-                    "YouTube video/audio stream ripping is intentionally unsupported to comply with YouTube Terms of Service and Google Play policy.",
+                    "Powered by yt-dlp + FFmpeg (Seal-style engine) supporting YouTube, TikTok, Instagram, X/Twitter, Facebook, Reddit, Twitch, Vimeo, SoundCloud, Bilibili, and 1,000+ extractors.",
+                    "Automatically checks for the latest yt-dlp update every time you open the app (Stable or Nightly channel in Social Downloader Settings).",
+                    "Download Video (360p to 4K MP4), extract Audio (M4A, MP3, OPUS) either directly or from completed videos, and fetch available .SRT subtitles across platforms.",
                 ),
             ),
             DocCardSpec(
-                title = "Direct Media Downloads & Website Scraping",
+                title = "Organized Project, Social Download & Export Folders",
                 bullets = listOf(
-                    "Direct public video, audio, and image URLs (MP4, WebM, MOV, MP3, WAV, M4A, PNG, JPG, WebP) download into app-private offline storage.",
-                    "Scrape public webpages to extract readable article text, OpenGraph meta, and embedded downloadable media.",
-                    "Toggle Web on in chat for live on-device DuckDuckGo / Wikipedia search grounding with clickable source citation chips.",
+                    "App Workspace Tree: Android/data/com.videoeditorai.pap/files/{Projects, Media, SocialDownloads, Exports, Captions, Models, Cache} keeps per-project JSON, scripts, media, and renders organized.",
+                    "Public Social Downloads: Downloaded social videos, extracted audio, and subtitles are saved to Download/V-E-AI Social Downloads/{Videos, Audio, Subtitles}.",
+                    "Exported Projects: Rendered MP4 videos from Timeline Editor and AI Clipper are automatically saved to Movies/Video-Editor-AI.",
                 ),
             ),
             DocCardSpec(
-                title = "Respect Creators & Copyright",
+                title = "Web Search, Scraping & Respecting Creators",
                 bullets = listOf(
-                    "Only download, remix, or republish media that you own, created, or have explicit license or permission to use (such as Creative Commons or licensed stock).",
-                    "Always credit original creators clearly when referencing their work, thumbnails, transcripts, or ideas.",
-                    "Use the Open on YouTube / Open Link buttons to watch and support creators directly on their source platform.",
+                    "Toggle Web on in chat for live DuckDuckGo / Wikipedia grounding or paste public links to extract readable notes into Scripts.",
+                    "Only download, remix, or republish media that you own, created, or have explicit license or permission to use, and credit original creators clearly.",
                 ),
             ),
             DocCardSpec(
                 title = "Scripts & Rich Project Notes",
                 bullets = listOf(
-                    "Save markdown scripts, caption drafts, voiceover cues, and scraped web notes inside each project.",
+                    "Save markdown scripts, caption drafts (.srt/.vtt), voiceover cues, and scraped web notes inside each project's Scripts folder.",
                     "Everything persists offline on your device without requiring any cloud backend.",
                 ),
             ),
@@ -630,23 +629,24 @@ fun DocsPage(
 
                             if (sec.isModelsAndShortcuts) {
                                 DocTableCard(
-                                    headers = listOf("Capability", "Default REST Model", "UI Options / Notes"),
+                                    headers = listOf("Model ID", "Tier / Family", "Capabilities & Quality"),
                                     rows = listOf(
-                                        listOf("AI Director & Clipper", "gemini-2.5-flash", "Gemini Helium, Neon, Hydrogen, Carbon, 3.5 Flash Lite, Flash Latest"),
-                                        listOf("Deep Reasoning Fallback", "gemini-2.5-pro", "Auto-switches on 404/429/503 if unavailable on key"),
-                                        listOf("Fast Low-Latency", "gemini-2.5-flash-lite", "Gemini 3.5 Flash Lite & Flash-Lite Latest"),
-                                        listOf("Image Generation", "BYOK configurable", "Selectable in AI Settings dropdown"),
-                                        listOf("Voice / TTS & Cloning", "On-Device / Offline (Free)", "Google & Android offline voice packs (284+ packs) + sherpa-onnx neural models (Pocket TTS zero-shot cloning, Kokoro-82M, Piper). Zero tokens or API keys."),
+                                        listOf("gemini-nano-banana-3", "Nano Banana 3", "Latest flagship generation model. High visual quality, studio-grade detail, and ultra-fast inference speed."),
+                                        listOf("gemini-nano-banana-2.1", "Nano Banana 2.1", "Enhanced mid-tier generation & editing model. Balanced quality and latency for multi-layer clips."),
+                                        listOf("gemini-3.1-flash-image", "Nano Banana 2", "Fast, cost-effective generation. Supports 4K resolution output and live Search grounding."),
+                                        listOf("gemini-3.1-flash-lite-image", "Nano Banana 2 Lite", "Lowest latency & lowest API cost model for rapid background draft generations."),
+                                        listOf("gemini-3-pro-image", "Nano Banana Pro", "Studio-grade reasoning, complex composition, and up to 4K resolution rendering."),
+                                        listOf("gemini-2.5-flash", "Default Chat & Director", "Fast multi-turn autonomous reasoning, tool dispatch, and streaming chat."),
                                     ),
                                 )
                                 DocTableCard(
                                     headers = listOf("Shortcut / Gesture", "Context", "Action"),
                                     rows = listOf(
-                                        listOf("Ctrl + Enter", "AI Chat Input", "Send message to AI Director"),
-                                        listOf("S / Split button", "Timeline Editor", "Split selected clip at playhead"),
-                                        listOf("Ctrl + Z / Y", "Timeline & Clipper", "Undo / Redo edit history"),
-                                        listOf("Delete / Backspace", "Timeline Editor", "Delete selected clip"),
-                                        listOf("Drag Yellow Handles", "AI Clipper", "Trim clip In / Out on filmstrip"),
+                                        listOf("Ctrl + Enter", "AI Chat Input", "Send message to Autonomous AI Director"),
+                                        listOf("S / Split", "Timeline Editor", "Split selected video/audio/caption clip at playhead"),
+                                        listOf("Ctrl + Z / Y", "Timeline & Clipper", "Undo / Redo project edit history"),
+                                        listOf("Delete", "Timeline Editor", "Delete selected timeline clip"),
+                                        listOf("Drag Handles", "AI Clipper", "Trim clip In / Out on filmstrip"),
                                     ),
                                 )
                             } else {

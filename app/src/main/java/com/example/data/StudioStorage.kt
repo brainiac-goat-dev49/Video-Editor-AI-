@@ -107,6 +107,12 @@ class StudioStorage(context: Context) {
                                             animMode = c.optString("animMode", "in"),
                                             animDuration = c.optDouble("animDuration", 0.55).toFloat(),
                                             maskShape = c.optString("maskShape", "none"),
+                                            maskFeather = c.optDouble("maskFeather", 0.0).toFloat().coerceIn(0f, 1f),
+                                            cutoutMode = c.optString("cutoutMode", "none").let { if (it in listOf("none", "chroma", "luma", "remove_black")) it else "none" },
+                                            cutoutColorHex = c.optString("cutoutColorHex", "#00ff00").ifBlank { "#00ff00" },
+                                            cutoutThreshold = c.optDouble("cutoutThreshold", 0.28).toFloat().coerceIn(0.02f, 0.95f),
+                                            cutoutSoftness = c.optDouble("cutoutSoftness", 0.14).toFloat().coerceIn(0.01f, 0.6f),
+                                            cutoutInvert = c.optBoolean("cutoutInvert", false),
                                             qualityPreset = c.optString("qualityPreset", "Full HD (1080p)"),
                                             reversed = c.optBoolean("reversed", false),
                                             frozen = c.optBoolean("frozen", false),
@@ -116,6 +122,12 @@ class StudioStorage(context: Context) {
                                             mediaKind = c.optString("mediaKind", ""),
                                             thumbUri = c.optString("thumbUri", "").ifBlank { null },
                                             textContent = c.optString("textContent", "").ifBlank { null },
+                                            fitMode = c.optString("fitMode", "fit").let { if (it == "fill") "fill" else "fit" },
+                                            blendMode = c.optString("blendMode", "normal").ifBlank { "normal" },
+                                            normLoudness = c.optBoolean("normLoudness", false),
+                                            denoiseAmount = c.optDouble("denoiseAmount", 0.0).toFloat().coerceIn(0f, 1f),
+                                            enhanceVoiceAmount = c.optDouble("enhanceVoiceAmount", 0.0).toFloat().coerceIn(0f, 1f),
+                                            audioFxPreset = c.optString("audioFxPreset", "none").ifBlank { "none" },
                                             keyframes = buildList {
                                                 val kfArr = c.optJSONArray("keyframes")
                                                 if (kfArr != null) {
@@ -208,6 +220,47 @@ class StudioStorage(context: Context) {
                                             }
                                         }
                                     }
+                                    val blocksArr = m.optJSONArray("blocks")
+                                    val blocks = buildList {
+                                        if (blocksArr != null) {
+                                            for (k in 0 until blocksArr.length()) {
+                                                val bo = blocksArr.optJSONObject(k) ?: continue
+                                                val kind = runCatching {
+                                                    ChatBlockKind.valueOf(bo.optString("kind", "TEXT"))
+                                                }.getOrDefault(ChatBlockKind.TEXT)
+                                                add(
+                                                    ChatTimelineBlock(
+                                                        id = bo.optString("id", "blk_$k"),
+                                                        kind = kind,
+                                                        title = bo.optString("title", ""),
+                                                        content = bo.optString("content", ""),
+                                                        detail = bo.optString("detail", ""),
+                                                        status = bo.optString("status", "done"),
+                                                        durationSec = bo.optDouble("durationSec", 0.0).toFloat(),
+                                                        toolName = bo.optString("toolName", ""),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val modArr = m.optJSONArray("modifiedLabels")
+                                    val modifiedLabels = buildList {
+                                        if (modArr != null) {
+                                            for (k in 0 until modArr.length()) {
+                                                val lbl = modArr.optString(k).trim()
+                                                if (lbl.isNotBlank()) add(lbl)
+                                            }
+                                        }
+                                    }
+                                    val continuation = m.optJSONObject("continuation")?.let { co ->
+                                        ChatContinuationState(
+                                            canResume = co.optBoolean("canResume", false),
+                                            reason = co.optString("reason", ""),
+                                            stepIndex = co.optInt("stepIndex", 0),
+                                            completedSummary = co.optString("completedSummary", ""),
+                                            originalPrompt = co.optString("originalPrompt", ""),
+                                        ).takeIf { it.canResume || it.stepIndex > 0 }
+                                    }
                                     add(
                                         ChatMessage(
                                             id = m.optString("id", "m_$j"),
@@ -217,6 +270,9 @@ class StudioStorage(context: Context) {
                                             seconds = m.optDouble("seconds", 0.0).toFloat(),
                                             error = m.optBoolean("error", false),
                                             thoughtText = m.optString("thoughtText", ""),
+                                            blocks = blocks,
+                                            modifiedLabels = modifiedLabels,
+                                            continuation = continuation,
                                             attachments = attachments,
                                             tools = tools,
                                             artifacts = artifacts,
@@ -331,10 +387,18 @@ class StudioStorage(context: Context) {
                         val aiOverride = if (aiOvObj != null) {
                             ProjectAiOverride(
                                 model = aiOvObj.optString("model", "").ifBlank { null },
-                                imageModel = aiOvObj.optString("imageModel", "").ifBlank { null },
+                                imageModel = aiOvObj.optString("imageModel", "").ifBlank { null }?.let { rawImg ->
+                                    when (rawImg) {
+                                        "gemini-2.5-flash-image", "gemini-2.5-flash-image-preview",
+                                        "imagen-4.0-generate-001", "imagen-4.0-fast-generate-001" -> "gemini-nano-banana-3"
+                                        "imagen-4.0-ultra-generate-001" -> "gemini-3-pro-image"
+                                        "imagen-3.0-generate-002" -> "gemini-3.1-flash-image"
+                                        else -> rawImg
+                                    }
+                                },
                                 ttsModel = aiOvObj.optString("ttsModel", "").ifBlank { null },
                                 voice = aiOvObj.optString("voice", "").ifBlank { null },
-                                maxTokens = if (aiOvObj.has("maxTokens")) aiOvObj.optInt("maxTokens").coerceIn(128, 8192) else null,
+                                maxTokens = if (aiOvObj.has("maxTokens")) aiOvObj.optInt("maxTokens").coerceIn(256, 32768) else null,
                                 temperature = if (aiOvObj.has("temperature")) aiOvObj.optDouble("temperature").toFloat().coerceIn(0f, 1.5f) else null,
                                 confirmManual = if (aiOvObj.has("confirmManual")) aiOvObj.optBoolean("confirmManual") else null,
                                 systemInstruction = aiOvObj.optString("systemInstruction", "").ifBlank { null },
@@ -400,6 +464,9 @@ class StudioStorage(context: Context) {
                                 folder = obj.optString("folder", "General").ifBlank { "General" },
                                 durationMs = obj.optLong("durationMs", 0L),
                                 aspectRatio = obj.optString("aspectRatio", "16:9"),
+                                canvasMode = obj.optString("canvasMode", "none").let { if (it in listOf("none", "checker", "blur", "color")) it else "none" },
+                                canvasColorHex = obj.optString("canvasColorHex", "#000000").ifBlank { "#000000" },
+                                canvasBlur = obj.optDouble("canvasBlur", 0.5).toFloat().coerceIn(0f, 1f),
                                 mediaCount = obj.optInt("mediaCount", clips.size),
                                 messageCount = messages.size.takeIf { it > 0 } ?: obj.optInt("messageCount", 0),
                                 trashed = obj.optBoolean("trashed", false),
@@ -426,7 +493,13 @@ class StudioStorage(context: Context) {
             val global = if (gObj != null) {
                 val rawModel = gObj.optString("model", "default")
                 val validModel = if (TEXT_MODELS.any { it.id == rawModel }) rawModel else "default"
-                val rawImageModel = gObj.optString("imageModel", "default")
+                val rawImageModel = when (val r = gObj.optString("imageModel", "default")) {
+                    "gemini-2.5-flash-image", "gemini-2.5-flash-image-preview",
+                    "imagen-4.0-generate-001", "imagen-4.0-fast-generate-001" -> "gemini-nano-banana-3"
+                    "imagen-4.0-ultra-generate-001" -> "gemini-3-pro-image"
+                    "imagen-3.0-generate-002" -> "gemini-3.1-flash-image"
+                    else -> r
+                }
                 val validImageModel = if (IMAGE_MODEL_OPTIONS.any { it.first == rawImageModel }) rawImageModel else "default"
                 val rawTtsModel = gObj.optString("ttsModel", "android_tts")
                 val validTtsModel = if (TTS_MODEL_OPTIONS.any { it.first == rawTtsModel }) rawTtsModel else "android_tts"
@@ -437,7 +510,7 @@ class StudioStorage(context: Context) {
                     imageModel = validImageModel,
                     ttsModel = validTtsModel,
                     voice = validVoice,
-                    maxTokens = gObj.optInt("maxTokens", 4096).coerceIn(128, 8192),
+                    maxTokens = gObj.optInt("maxTokens", 16384).coerceIn(256, 32768),
                     temperature = gObj.optDouble("temperature", 0.7).toFloat().coerceIn(0f, 1.5f),
                     confirmManual = gObj.optBoolean("confirmManual", false),
                     systemInstruction = gObj.optString("systemInstruction", DEFAULT_SYSTEM_INSTRUCTION),
@@ -524,6 +597,12 @@ class StudioStorage(context: Context) {
                                 put("animMode", c.animMode)
                                 put("animDuration", c.animDuration.toDouble())
                                 put("maskShape", c.maskShape)
+                                put("maskFeather", c.maskFeather.toDouble())
+                                put("cutoutMode", c.cutoutMode)
+                                put("cutoutColorHex", c.cutoutColorHex)
+                                put("cutoutThreshold", c.cutoutThreshold.toDouble())
+                                put("cutoutSoftness", c.cutoutSoftness.toDouble())
+                                put("cutoutInvert", c.cutoutInvert)
                                 put("qualityPreset", c.qualityPreset)
                                 put("reversed", c.reversed)
                                 put("frozen", c.frozen)
@@ -533,6 +612,12 @@ class StudioStorage(context: Context) {
                                 if (c.mediaKind.isNotBlank()) put("mediaKind", c.mediaKind)
                                 c.thumbUri?.let { put("thumbUri", it) }
                                 c.textContent?.let { put("textContent", it) }
+                                put("fitMode", c.fitMode)
+                                put("blendMode", c.blendMode)
+                                put("normLoudness", c.normLoudness)
+                                put("denoiseAmount", c.denoiseAmount.toDouble())
+                                put("enhanceVoiceAmount", c.enhanceVoiceAmount.toDouble())
+                                put("audioFxPreset", c.audioFxPreset)
                                 if (c.keyframes.isNotEmpty()) {
                                     put(
                                         "keyframes",
@@ -593,6 +678,22 @@ class StudioStorage(context: Context) {
                                 )
                             }
                         }
+                        val blocksArr = JSONArray().apply {
+                            m.blocks.forEach { b ->
+                                put(
+                                    JSONObject().apply {
+                                        put("id", b.id)
+                                        put("kind", b.kind.name)
+                                        if (b.title.isNotBlank()) put("title", b.title)
+                                        if (b.content.isNotBlank()) put("content", b.content)
+                                        if (b.detail.isNotBlank()) put("detail", b.detail)
+                                        put("status", b.status)
+                                        if (b.durationSec > 0f) put("durationSec", b.durationSec.toDouble())
+                                        if (b.toolName.isNotBlank()) put("toolName", b.toolName)
+                                    },
+                                )
+                            }
+                        }
                         put(
                             JSONObject().apply {
                                 put("id", m.id)
@@ -602,6 +703,21 @@ class StudioStorage(context: Context) {
                                 put("seconds", m.seconds.toDouble())
                                 put("error", m.error)
                                 if (m.thoughtText.isNotBlank()) put("thoughtText", m.thoughtText)
+                                if (blocksArr.length() > 0) put("blocks", blocksArr)
+                                if (m.modifiedLabels.isNotEmpty()) {
+                                    put("modifiedLabels", JSONArray().apply { m.modifiedLabels.forEach { put(it) } })
+                                }
+                                m.continuation?.let { co ->
+                                    put(
+                                        "continuation",
+                                        JSONObject()
+                                            .put("canResume", co.canResume)
+                                            .put("reason", co.reason)
+                                            .put("stepIndex", co.stepIndex)
+                                            .put("completedSummary", co.completedSummary)
+                                            .put("originalPrompt", co.originalPrompt),
+                                    )
+                                }
                                 if (attArr.length() > 0) put("attachments", attArr)
                                 if (toolsArr.length() > 0) put("tools", toolsArr)
                                 if (artArr.length() > 0) put("artifacts", artArr)
@@ -688,6 +804,9 @@ class StudioStorage(context: Context) {
                         put("folder", p.folder)
                         put("durationMs", p.durationMs)
                         put("aspectRatio", p.aspectRatio)
+                        put("canvasMode", p.canvasMode)
+                        put("canvasColorHex", p.canvasColorHex)
+                        put("canvasBlur", p.canvasBlur.toDouble())
                         put("mediaCount", p.mediaCount)
                         put("messageCount", p.messages.size)
                         put("trashed", p.trashed)

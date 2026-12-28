@@ -105,113 +105,34 @@ fun StudioTickRuler(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalStudioPalette.current
-    val density = LocalDensity.current
-    val span = (max - min).coerceAtLeast(0.0001f)
-    val frac = ((value - min) / span).coerceIn(0f, 1f)
-    val hasZeroCenter = min < 0f && max > 0f
-    var trackWidthPx by remember { mutableIntStateOf(1) }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = label,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.mut,
-                maxLines = 1,
-            )
-            Text(
-                text = valueText,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (abs(value - defaultValue) > span * 0.01f) TEAL_ACCENT else palette.txt,
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF131722))
-                .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(min, max, defaultValue) {
-                    detectTapGestures(
-                        onDoubleTap = { onValueChange(defaultValue) },
-                        onTap = { pos ->
-                            val f = (pos.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                            onValueChange(min + f * span)
-                        },
-                    )
-                }
-                .pointerInput(min, max) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val f = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                        onValueChange(min + f * span)
-                    }
-                }
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val ticks = 40
-                val padX = 2.dp.toPx()
-                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
-                val centerY = size.height / 2f
-                val zeroIdx = if (hasZeroCenter) (((0f - min) / span) * ticks).roundToInt() else -1
-
-                for (i in 0..ticks) {
-                    val x = padX + (i / ticks.toFloat()) * usableW
-                    val isMaj = i % 5 == 0
-                    val isZero = hasZeroCenter && abs(i - zeroIdx) == 0
-                    val h = when {
-                        isZero -> 18.dp.toPx()
-                        isMaj -> 14.dp.toPx()
-                        else -> 8.dp.toPx()
-                    }
-                    val tickCol = when {
-                        isZero -> TEAL_ACCENT
-                        isMaj -> if (palette.isLight) Color(0xFF475569) else Color(0xFF94A3B8)
-                        else -> if (palette.isLight) Color(0xFF94A3B8) else Color(0xFF475569)
-                    }
-                    drawLine(
-                        color = tickCol,
-                        start = Offset(x, centerY - h / 2f),
-                        end = Offset(x, centerY + h / 2f),
-                        strokeWidth = if (isZero) 2.2.dp.toPx() else if (isMaj) 1.5.dp.toPx() else 1.dp.toPx(),
-                    )
-                }
-
-                // Active vertical white pill thumb (.edRulerThumb)
-                val thumbX = padX + frac * usableW
-                val thumbW = 6.dp.toPx()
-                val thumbH = 22.dp.toPx()
-                drawRoundRect(
-                    color = Color.White,
-                    topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
-                    size = Size(thumbW, thumbH),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = TEAL_ACCENT,
-                    topLeft = Offset(thumbX - thumbW / 2f + 1.5f, centerY - thumbH / 2f + 3f),
-                    size = Size((thumbW - 3f).coerceAtLeast(1.5f), (thumbH - 6f).coerceAtLeast(4f)),
-                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-                )
-            }
-        }
+    val span = (max - min).coerceAtLeast(0.01f)
+    val unit = when {
+        valueText.endsWith("%") -> "%"
+        valueText.endsWith("°") -> "°"
+        valueText.endsWith("s") -> "s"
+        valueText.endsWith("x") -> "x"
+        valueText.endsWith("px") -> "px"
+        valueText.endsWith("dB") -> "dB"
+        else -> ""
     }
+    val step = when {
+        span <= 3.5f -> 0.05f
+        span <= 10f -> 0.1f
+        else -> 1f
+    }
+    StudioParamRow(
+        label = label,
+        value = value.coerceIn(min, max),
+        min = min,
+        max = max,
+        step = step,
+        defaultValue = defaultValue.coerceIn(min, max),
+        unit = unit,
+        readoutText = if (unit.isEmpty()) valueText else null,
+        showRail = true,
+        onValueChange = onValueChange,
+        modifier = modifier,
+    )
 }
 
 /**

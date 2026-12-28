@@ -89,6 +89,8 @@ fun WorkspaceTimelinePane(
     val uploadTargetTrack by viewModel.uploadTargetTrack.collectAsStateWithLifecycle()
     val zoomPercent by viewModel.zoomPercent.collectAsStateWithLifecycle()
     val safeArea by viewModel.safeAreaEnabled.collectAsStateWithLifecycle()
+    val previewQuality by viewModel.previewQuality.collectAsStateWithLifecycle()
+    val previewSource by viewModel.previewSource.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val isGeneratingCaptions by viewModel.isGeneratingCaptions.collectAsStateWithLifecycle()
@@ -151,6 +153,7 @@ fun WorkspaceTimelinePane(
             "timing", "transform", "speed", "fade", "volume", "opacity", "text_edit",
             "text_style", "fx_presets", "filter_presets", "adjust_all", "animation",
             "crop", "replace", "quality", "freeze", "reverse", "mask", "keyframes", "link_clip",
+            "audio_fx", "transitions", "more_actions",
         )
         if (needsSel) viewModel.ensureSelectedClip()
     }
@@ -172,12 +175,16 @@ fun WorkspaceTimelinePane(
         project.clips.firstOrNull { it.id == selectedClipId }
     }
 
+    val snapEnabled by viewModel.snapEnabled.collectAsStateWithLifecycle()
+
+    // Concat-style multi-layer ordering: overlay & extra video layers stack upward above V1 main track,
+    // audio below V1, then text, effects, and adjustment filter layers.
     val laneList = remember(project.extraVideoTracks, project.laneMeta, project.clips) {
-        val out = mutableListOf(
-            TimelineLaneSpec("V1", viewModel.laneDisplayName(project, "V1"), StudioIcons.Film, isVideo = true),
-            TimelineLaneSpec("OV", viewModel.laneDisplayName(project, "OV"), StudioIcons.Layers, isOverlay = true),
-        )
-        viewModel.videoTrackIds(project).forEach { tid ->
+        val out = mutableListOf<TimelineLaneSpec>()
+        // Upper overlays first (top of compositing stack)
+        out.add(TimelineLaneSpec("OV", viewModel.laneDisplayName(project, "OV"), StudioIcons.Layers, isOverlay = true))
+        // Extra video layers displayed top-down above V1
+        viewModel.videoTrackIds(project).asReversed().forEach { tid ->
             if (tid != "V1") {
                 out.add(
                     TimelineLaneSpec(
@@ -190,6 +197,8 @@ fun WorkspaceTimelinePane(
                 )
             }
         }
+        // Main video track anchored below overlays and above audio
+        out.add(TimelineLaneSpec("V1", viewModel.laneDisplayName(project, "V1"), StudioIcons.Film, isVideo = true))
         out.add(TimelineLaneSpec("A1", viewModel.laneDisplayName(project, "A1"), StudioIcons.Music, isAudio = true))
         out.add(TimelineLaneSpec("T1", viewModel.laneDisplayName(project, "T1"), StudioIcons.Type))
         out.add(TimelineLaneSpec("FX", viewModel.laneDisplayName(project, "FX"), StudioIcons.Spark))
@@ -207,68 +216,123 @@ fun WorkspaceTimelinePane(
     val headerBg = if (palette.isLight) Color.White else Color(0xFF0C1226)
     val barBg = if (palette.isLight) Color.White else Color(0xFF070A11)
 
-    // Active audio clip synced with timeline playhead, volume & mute
-    val activeAudioClip = remember(project.clips, project.laneMeta, playheadMs) {
-        project.clips.lastOrNull {
+    // Multi-track real A1 audio playback synced with timeline playhead, fade ramps, speed, volume & mute
+    val ctx = LocalContext.current
+    val activeAudioClips = remember(project.clips, project.laneMeta, playheadMs) {
+        project.clips.filter {
             it.visible && project.laneMeta[it.trackId]?.muted != true &&
                 it.trackType == TrackType.AUDIO &&
+                it.isAudioMedia() && !it.mediaUri.isNullOrBlank() &&
                 playheadMs >= it.startTimeMs && playheadMs <= it.startTimeMs + it.durationMs
-        }
+        }.take(4)
     }
 
-    // Real A1 audio clip playback synced with timeline playhead, volume & mute
-    val ctx = LocalContext.current
-    val audioPlayer = remember { MediaPlayer() }
-    var loadedAudioUri by remember { mutableStateOf<String?>(null) }
-    var audioPrepared by remember { mutableStateOf(false) }
+    val audioPool = remember { mutableMapOf<String, MediaPlayer>() }
+    val audioPoolPrepared = remember { mutableSetOf<String>() }
+    val audioPoolUri = remember { mutableMapOf<String, String>() }
+    val audioPoolSpeed = remember { mutableMapOf<String, Float>() }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                audioPlayer.stop()
-                audioPlayer.release()
+            audioPool.values.forEach { mp ->
+                runCatching {
+                    mp.stop()
+                    mp.release()
+                }
             }
+            audioPool.clear()
+            audioPoolPrepared.clear()
+            audioPoolUri.clear()
+            audioPoolSpeed.clear()
         }
     }
 
-    LaunchedEffect(activeAudioClip?.mediaUri, activeAudioClip?.id, isPlaying, playheadMs / 120L) {
-        val clip = activeAudioClip
-        val uriStr = clip?.mediaUri?.takeIf { clip.isAudioMedia() && it.isNotBlank() }
-        if (uriStr == null || !isPlaying) {
-            if (audioPrepared && runCatching { audioPlayer.isPlaying }.getOrDefault(false)) {
-                runCatching { audioPlayer.pause() }
+    LaunchedEffect(activeAudioClips.map { it.id + "|" + it.mediaUri }, isPlaying, playheadMs / 80L) {
+        val activeIds = activeAudioClips.map { it.id }.toSet()
+        // Pause & clean up players for clips no longer under the playhead
+        val staleIds = audioPool.keys.filter { it !in activeIds }
+        staleIds.forEach { sid ->
+            val mp = audioPool.remove(sid)
+            audioPoolPrepared.remove(sid)
+            audioPoolUri.remove(sid)
+            audioPoolSpeed.remove(sid)
+            runCatching {
+                mp?.stop()
+                mp?.release()
+            }
+        }
+        if (!isPlaying) {
+            audioPool.forEach { (id, mp) ->
+                if (id in audioPoolPrepared && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                    runCatching { mp.pause() }
+                }
             }
             return@LaunchedEffect
         }
-        val relMs = (playheadMs - clip.startTimeMs).coerceAtLeast(0L).toInt()
-        val vol = interpolateClipKeyframes(clip, playheadMs).volume.coerceIn(0f, 1f)
-        if (loadedAudioUri != uriStr) {
-            loadedAudioUri = uriStr
-            audioPrepared = false
-            runCatching {
-                audioPlayer.reset()
-                audioPlayer.setDataSource(ctx, Uri.parse(uriStr))
-                audioPlayer.setOnPreparedListener { mp ->
-                    audioPrepared = true
-                    runCatching {
-                        mp.setVolume(vol, vol)
-                        mp.seekTo(relMs.coerceAtMost(mp.duration.coerceAtLeast(0)))
-                        mp.start()
+
+        for (clip in activeAudioClips) {
+            val uriStr = clip.mediaUri ?: continue
+            val spd = clip.speed.coerceIn(0.25f, 4.0f)
+            val rawRelMs = ((playheadMs - clip.startTimeMs).coerceAtLeast(0L) * spd).toInt().coerceAtLeast(0)
+            val fadeMult = com.example.data.ClipEffectsEngine.computeFadeMultiplier(clip, playheadMs)
+            val treatmentBoost = (if (clip.normLoudness) 1.18f else 1f) * (1f + clip.enhanceVoiceAmount.coerceIn(0f, 1f) * 0.2f)
+            val vol = (interpolateClipKeyframes(clip, playheadMs).volume * fadeMult * treatmentBoost).coerceIn(0f, 1f)
+
+            val existing = audioPool[clip.id]
+            if (existing == null || audioPoolUri[clip.id] != uriStr) {
+                runCatching {
+                    existing?.stop()
+                    existing?.release()
+                }
+                val mp = MediaPlayer()
+                audioPool[clip.id] = mp
+                audioPoolUri[clip.id] = uriStr
+                audioPoolPrepared.remove(clip.id)
+                audioPoolSpeed.remove(clip.id)
+                runCatching {
+                    val uri = Uri.parse(uriStr)
+                    if (uri.scheme == "file" && uri.path != null) {
+                        mp.setDataSource(uri.path)
+                    } else {
+                        mp.setDataSource(ctx, uri)
                     }
+                    mp.setOnPreparedListener { preparedMp ->
+                        audioPoolPrepared.add(clip.id)
+                        runCatching {
+                            preparedMp.setVolume(vol, vol)
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && abs(spd - 1f) > 0.04f) {
+                                val params = preparedMp.playbackParams ?: android.media.PlaybackParams()
+                                params.speed = spd
+                                preparedMp.playbackParams = params
+                                audioPoolSpeed[clip.id] = spd
+                            }
+                            preparedMp.seekTo(rawRelMs.coerceAtMost(preparedMp.duration.coerceAtLeast(0)))
+                            if (isPlaying) preparedMp.start()
+                        }
+                    }
+                    mp.setOnErrorListener { _, _, _ ->
+                        audioPoolPrepared.remove(clip.id)
+                        true
+                    }
+                    mp.prepareAsync()
                 }
-                audioPlayer.setOnErrorListener { _, _, _ ->
-                    audioPrepared = false
-                    true
+            } else if (clip.id in audioPoolPrepared) {
+                runCatching {
+                    existing.setVolume(vol, vol)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                        val prevSpd = audioPoolSpeed[clip.id] ?: 1f
+                        if (abs(prevSpd - spd) > 0.05f) {
+                            val params = existing.playbackParams ?: android.media.PlaybackParams()
+                            params.speed = spd
+                            existing.playbackParams = params
+                            audioPoolSpeed[clip.id] = spd
+                        }
+                    }
+                    if (abs(existing.currentPosition - rawRelMs) > 360) {
+                        existing.seekTo(rawRelMs.coerceAtMost(existing.duration.coerceAtLeast(0)))
+                    }
+                    if (!existing.isPlaying) existing.start()
                 }
-                audioPlayer.prepareAsync()
-            }
-        } else if (audioPrepared) {
-            runCatching {
-                audioPlayer.setVolume(vol, vol)
-                if (abs(audioPlayer.currentPosition - relMs) > 380) {
-                    audioPlayer.seekTo(relMs.coerceAtMost(audioPlayer.duration.coerceAtLeast(0)))
-                }
-                if (!audioPlayer.isPlaying) audioPlayer.start()
             }
         }
     }
@@ -386,19 +450,31 @@ fun WorkspaceTimelinePane(
                     isPlaying = isPlaying,
                     selectedClipId = selectedClipId,
                     activeSubId = activeSubId,
-                    activeAudioClip = activeAudioClip,
+                    activeAudioClip = activeAudioClips.firstOrNull(),
                     safeArea = safeArea,
                     holdOriginal = holdOriginal,
+                    previewQuality = previewQuality,
+                    previewSource = previewSource,
+                    onCloseSourcePreview = { viewModel.closeSourcePreview() },
+                    onCycleQuality = { viewModel.cyclePreviewQuality() },
+                    onSelectAspect = { viewModel.setAspectRatio(it) },
+                    onCanvasBackdropChange = { mode, hex, blur ->
+                        viewModel.setCanvasBackdrop(mode, hex, blur)
+                    },
+                    onSaveFrame = { viewModel.saveCurrentFrameSnapshot(ctx) },
                     onHoldOriginalChange = { holdOriginal = it },
                     onToggleSafeArea = { viewModel.toggleSafeArea() },
                     onSelectClip = { viewModel.selectClip(it) },
                     onDragStartUndo = { viewModel.commitUndoSnapshot() },
                     onMoveClip = { clipId, nx, ny ->
-                        viewModel.updateClipById(clipId) { it.copy(x = nx, y = ny) }
+                        viewModel.updateClipTransformAtPlayhead(clipId, x = nx, y = ny)
+                    },
+                    onTransformClip = { clipId, ns, nr ->
+                        viewModel.updateClipTransformAtPlayhead(clipId, scale = ns, rotation = nr)
                     },
                     onCropClip = { clipId, l, t, r, b ->
                         viewModel.updateClipById(clipId) {
-                            it.copy(cropL = l, cropT = t, cropR = r, cropB = b, cropAspect = "custom")
+                            it.copy(cropL = l, cropT = t, cropR = r, cropB = b)
                         }
                     },
                     onEmptyAddClick = {
@@ -474,35 +550,59 @@ fun WorkspaceTimelinePane(
         ) {
             Text(
                 text = "${formatTimecode(playheadMs)} / ${formatTimecode(totalMs)}",
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.txt,
                 maxLines = 1,
-                modifier = Modifier.padding(end = 2.dp),
+                modifier = Modifier.padding(end = 1.dp),
             )
-            IconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.testTag("ws_play_btn")) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (palette.isLight) Color(0xFF0F172A) else Color.White),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) StudioIcons.Pause else StudioIcons.Play,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = if (palette.isLight) Color.White else Color(0xFF090C14),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-            }
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
+                IconButton(
+                    onClick = { viewModel.seekToStart() },
+                    modifier = Modifier.testTag("ws_seek_start_btn"),
+                ) {
+                    Icon(StudioIcons.SkipBack, contentDescription = "Go to start", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.stepFrames(-1) },
+                    modifier = Modifier.testTag("ws_step_back_btn"),
+                ) {
+                    Icon(StudioIcons.StepBack, contentDescription = "Previous frame", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+                IconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.testTag("ws_play_btn")) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (palette.isLight) Color(0xFF0F172A) else Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) StudioIcons.Pause else StudioIcons.Play,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = if (palette.isLight) Color.White else Color(0xFF090C14),
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { viewModel.stepFrames(1) },
+                    modifier = Modifier.testTag("ws_step_forward_btn"),
+                ) {
+                    Icon(StudioIcons.StepForward, contentDescription = "Next frame", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.seekToEnd() },
+                    modifier = Modifier.testTag("ws_seek_end_btn"),
+                ) {
+                    Icon(StudioIcons.SkipForward, contentDescription = "Go to end", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
                 IconButton(onClick = { viewModel.duplicateSelectedClip() }) {
                     Icon(StudioIcons.Duplicate, contentDescription = "Duplicate clip", tint = palette.txt, modifier = Modifier.size(15.dp))
                 }
@@ -528,6 +628,29 @@ fun WorkspaceTimelinePane(
                 }
                 IconButton(onClick = { viewModel.splitAtPlayhead() }) {
                     Icon(StudioIcons.Split, contentDescription = "Split clip", tint = palette.txt, modifier = Modifier.size(15.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.deleteSideAtPlayhead(keepRight = true) },
+                    modifier = Modifier.testTag("ws_delete_left_btn"),
+                ) {
+                    Icon(StudioIcons.ChevLeft, contentDescription = "Delete left of playhead", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.deleteSideAtPlayhead(keepRight = false) },
+                    modifier = Modifier.testTag("ws_delete_right_btn"),
+                ) {
+                    Icon(StudioIcons.ChevRight, contentDescription = "Delete right of playhead", tint = palette.txt, modifier = Modifier.size(14.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.toggleSnap() },
+                    modifier = Modifier.testTag("ws_snap_toggle_btn"),
+                ) {
+                    Icon(
+                        StudioIcons.Link,
+                        contentDescription = if (snapEnabled) "Snap enabled" else "Snap disabled",
+                        tint = if (snapEnabled) Color(0xFF2DD4BF) else palette.mut,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
                 IconButton(onClick = { viewModel.undo() }, enabled = canUndo) {
                     Icon(StudioIcons.Undo, contentDescription = "Undo", tint = if (canUndo) palette.txt else palette.mut.copy(alpha = 0.4f), modifier = Modifier.size(15.dp))
@@ -654,7 +777,9 @@ fun WorkspaceTimelinePane(
             }
         }
 
-        // Exact 2-level #edBottomBar (ED_TOOLS <-> back arrow + active tool's subs)
+        // Concat-matched dual context bottom bar:
+        // - Nothing selected -> Media, Audio, Text, Effects, Filters, Adjust, Transitions, Captions, Voiceover, Canvas, Project
+        // - Clip selected -> Back, Split, Delete, Edit, Canvas, Crop, Blend, ... filtered by clip kind
         HorizontalDivider(thickness = 1.dp, color = palette.line)
         Row(
             modifier = Modifier
@@ -664,25 +789,7 @@ fun WorkspaceTimelinePane(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val activeTool = findEditorTool(activeToolId)
-            if (activeTool != null) {
-                IconButton(
-                    onClick = {
-                        activeSubId = null
-                        activeToolId = null
-                    },
-                    modifier = Modifier.testTag("ed_bar_back_btn"),
-                ) {
-                    Icon(StudioIcons.ChevLeft, contentDescription = "Back to tools", tint = palette.txt, modifier = Modifier.size(18.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(30.dp)
-                        .background(palette.line),
-                )
-            }
-
+            val activeClipBar = remember(selectedClip) { selectedClip?.let { concatClipBarFor(it) } }
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -691,80 +798,105 @@ fun WorkspaceTimelinePane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (activeTool == null) {
-                    ED_TOOLS.forEach { tool ->
-                        BottomBarToolItem(
-                            label = tool.label,
-                            icon = tool.icon,
-                            active = false,
-                            danger = false,
-                            onClick = {
-                                activeToolId = tool.id
-                                val laneMap = mapOf(
-                                    "overlay" to "OV",
-                                    "audio" to "A1",
-                                    "text" to "T1",
-                                    "captions" to "T1",
-                                    "effects" to "FX",
-                                    "filters" to "ADJ",
-                                )
-                                val mappedLane = laneMap[tool.id]
-                                if (mappedLane != null) {
-                                    viewModel.selectLaneById(mappedLane)
-                                } else if (tool.id == "edit") {
-                                    val vLane = if (activeLaneId.matches(Regex("^V\\d+$"))) activeLaneId else "V1"
-                                    viewModel.selectLaneById(vLane)
-                                }
-                            },
-                        )
+                val items = activeClipBar ?: CONCAT_EMPTY_BAR
+                items.forEach { item ->
+                    val isSubActive = when (item.id) {
+                        "media" -> activeSubId == "media"
+                        "audio" -> activeSubId == "volume" || (activeClipBar == null && activeSubId == "voiceover")
+                        "audio_fx" -> activeSubId == "audio_fx"
+                        "text" -> activeSubId == "text_edit" || activeSubId == "text_style"
+                        "effects" -> activeSubId == "fx_presets"
+                        "filters" -> activeSubId == "filter_presets"
+                        "adjust" -> activeSubId == "adjust_all"
+                        "transitions" -> activeSubId == "transitions"
+                        "animation" -> activeSubId == "animation"
+                        "captions" -> activeSubId == "ai_captions" || activeSubId == "transcript"
+                        "voiceover" -> activeSubId == "voiceover"
+                        "canvas" -> activeSubId == "aspect"
+                        "project" -> activeSubId == "project"
+                        "edit" -> activeSubId == "transform"
+                        "crop" -> activeSubId == "crop"
+                        "blend" -> activeSubId == "opacity"
+                        "speed" -> activeSubId == "speed"
+                        "mask" -> activeSubId == "mask"
+                        "quality" -> activeSubId == "quality"
+                        "freeze" -> activeSubId == "freeze"
+                        "reverse" -> activeSubId == "reverse"
+                        "more_actions" -> activeSubId == "more_actions"
+                        else -> false
                     }
-                } else {
-                    activeTool.subs.forEach { sub ->
-                        val isSubOpen = activeSubId == sub.id
-                        BottomBarToolItem(
-                            label = sub.label,
-                            icon = sub.icon,
-                            active = isSubOpen,
-                            danger = sub.danger,
-                            onClick = {
-                                when (sub.id) {
-                                    "split" -> viewModel.splitAtPlayhead()
-                                    "duplicate" -> viewModel.duplicateSelectedClip()
-                                    "extract_audio" -> viewModel.extractAudioFromSelectedClip()
-                                    "mute_clip" -> viewModel.toggleMuteSelectedClip()
-                                    "add_vid_track" -> {
-                                        val newId = viewModel.addVideoTrack()
-                                        viewModel.selectLaneById(newId)
-                                    }
-                                    "delete" -> { viewModel.deleteSelectedClip(); if (activeSubId != null) activeSubId = null }
-                                    "overlay_go" -> openToolSub("overlay", "media")
-                                    "upload_aud" -> audioPicker.launch("audio/*")
-                                    "add_text", "add_cap" -> { viewModel.quickAddText(); openToolSub("text", "text_edit") }
-                                    "add_fx_clip" -> { viewModel.addFxClip(false, "glow", "Glow FX"); openToolSub("effects", "fx_presets") }
-                                    "upload_ov" -> {
-                                        viewModel.setUploadTargetTrack("OV")
-                                        replaceMode = false
-                                        visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                                    }
-                                    "add_filter_clip" -> { viewModel.addFxClip(true, "warm", "Warm Filter"); openToolSub("filters", "filter_presets") }
-                                    "reset_adj" -> { viewModel.ensureSelectedClip(); viewModel.resetSelectedAdjustments(includeFx = true) }
-                                    "safe" -> viewModel.toggleSafeArea()
-                                    "export" -> onExportClick()
-                                    else -> {
-                                        if (sub.id == "media") {
-                                            if (activeTool.id == "overlay") viewModel.setUploadTargetTrack("OV")
-                                            else if (uploadTargetTrack == "OV") viewModel.setUploadTargetTrack("V1")
-                                        }
-                                        if (activeSubId == sub.id) {
-                                            activeSubId = null
-                                        } else {
-                                            openToolSub(activeTool.id, sub.id)
-                                        }
+                    BottomBarToolItem(
+                        label = item.label,
+                        icon = item.icon,
+                        active = isSubActive,
+                        danger = item.danger,
+                        onClick = {
+                            when (item.id) {
+                                "back" -> {
+                                    activeSubId = null
+                                    activeToolId = null
+                                    viewModel.selectClip(null)
+                                }
+                                "split" -> viewModel.splitAtPlayhead()
+                                "delete" -> {
+                                    viewModel.deleteSelectedClip()
+                                    activeSubId = null
+                                }
+                                "duplicate" -> viewModel.duplicateSelectedClip()
+                                "mirror" -> selectedClip?.let {
+                                    viewModel.updateSelectedClip(pushUndo = true) { c -> c.copy(flipH = !c.flipH) }
+                                    viewModel.showToast("Mirrored horizontally")
+                                }
+                                "rotate" -> viewModel.rotateSelectedClip90()
+                                "media" -> {
+                                    viewModel.setUploadTargetTrack(activeLaneId.ifBlank { "V1" })
+                                    openToolSub("edit", "media")
+                                }
+                                "audio" -> {
+                                    if (selectedClip != null) openToolSub("audio", "volume")
+                                    else openToolSub("audio", "voiceover")
+                                }
+                                "audio_fx" -> openToolSub("audio", "audio_fx")
+                                "text" -> {
+                                    if (selectedClip?.trackType == TrackType.TEXT) openToolSub("text", "text_edit")
+                                    else {
+                                        viewModel.quickAddText()
+                                        openToolSub("text", "text_edit")
                                     }
                                 }
-                            },
-                        )
-                    }
+                                "effects" -> {
+                                    if (selectedClip == null) viewModel.ensureSelectedClip()
+                                    openToolSub("effects", "fx_presets")
+                                }
+                                "filters" -> {
+                                    if (selectedClip == null) viewModel.ensureSelectedClip()
+                                    openToolSub("filters", "filter_presets")
+                                }
+                                "adjust" -> {
+                                    if (selectedClip == null) viewModel.ensureSelectedClip()
+                                    openToolSub("adjust", "adjust_all")
+                                }
+                                "transitions" -> {
+                                    if (selectedClip == null) viewModel.ensureSelectedClip()
+                                    openToolSub("edit", "transitions")
+                                }
+                                "animation" -> openToolSub("edit", "animation")
+                                "captions" -> openToolSub("captions", "ai_captions")
+                                "voiceover" -> openToolSub("audio", "voiceover")
+                                "canvas" -> openToolSub("canvas", "aspect")
+                                "project" -> openToolSub("canvas", "project")
+                                "edit" -> openToolSub("edit", "transform")
+                                "crop" -> openToolSub("edit", "crop")
+                                "blend" -> openToolSub("edit", "opacity")
+                                "speed" -> openToolSub("edit", "speed")
+                                "mask" -> openToolSub("edit", "mask")
+                                "quality" -> openToolSub("edit", "quality")
+                                "freeze" -> openToolSub("edit", "freeze")
+                                "reverse" -> openToolSub("edit", "reverse")
+                                "more_actions" -> openToolSub("edit", "more_actions")
+                            }
+                        },
+                    )
                 }
             }
         }

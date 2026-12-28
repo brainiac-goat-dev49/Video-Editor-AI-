@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.TimelineClip
 import com.example.data.TrackType
@@ -142,7 +143,7 @@ fun EditorToolOverlayPanel(
             .background(panelBg),
     ) {
         // Header row matching #edToolOverlay header (standalone redesigned overlays provide their own footer/check bar)
-        if (subId !in listOf("fx_presets", "filter_presets", "adjust_all", "speed", "transform", "animation", "crop", "volume", "opacity", "mask", "freeze", "reverse", "quality", "fade")) {
+        if (subId !in listOf("fx_presets", "filter_presets", "adjust_all", "speed", "transform", "animation", "crop", "volume", "opacity", "mask", "freeze", "reverse", "quality", "fade", "audio_fx", "transitions", "project", "more_actions")) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,6 +257,7 @@ fun EditorToolOverlayPanel(
                 onSelectTarget = { viewModel.setUploadTargetTrack(it) },
                 onAddVideoTrack = { viewModel.addVideoTrack() },
                 onAddFromLibrary = { viewModel.addClipFromLibraryItem(it) },
+                onPreviewMedia = { viewModel.openSourcePreview(it) },
                 onDeleteMedia = { viewModel.deleteMediaItem(it.id) },
             )
             "library" -> Row(
@@ -484,24 +486,74 @@ fun EditorToolOverlayPanel(
                 },
                 onDone = onClose,
             )
-            "volume" -> VolumeOverlayPanel(
+            "volume" -> ConcatAudioOverlayPanel(
                 clip = selectedClip,
                 onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
                 onExtractAudio = { viewModel.extractAudioFromSelectedClip() },
+                onOpenAudioFx = { onOpenSub("audio", "audio_fx") },
                 onReset = {
-                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(volume = 1f, fadeIn = 0f, fadeOut = 0f) }
-                    viewModel.showToast("Volume & fades reset")
+                    viewModel.updateSelectedClip(pushUndo = true) {
+                        it.copy(volume = 1f, fadeIn = 0f, fadeOut = 0f, pitch = false, normLoudness = false, denoiseAmount = 0f, enhanceVoiceAmount = 0f)
+                    }
+                    viewModel.showToast("Audio settings reset")
                 },
                 onDone = onClose,
             )
-            "opacity" -> OpacityOverlayPanel(
+            "opacity" -> ConcatBlendOverlayPanel(
                 clip = selectedClip,
                 onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
                 onReset = {
-                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(opacity = 1f) }
+                    viewModel.updateSelectedClip(pushUndo = true) { it.copy(opacity = 1f, blendMode = "normal", flipH = false, flipV = false) }
                 },
                 onDone = onClose,
             )
+            "audio_fx" -> ConcatAudioFxPanel(
+                clip = selectedClip,
+                onUpdate = { fn -> viewModel.updateSelectedClip(pushUndo = true, transform = fn) },
+                onDone = onClose,
+            )
+            "transitions" -> ConcatTransitionsPanel(
+                clip = selectedClip,
+                onUpdate = { fn -> viewModel.updateSelectedClip(transform = fn) },
+                onDone = onClose,
+            )
+            "project" -> {
+                val snapOn by viewModel.snapEnabled.collectAsStateWithLifecycle()
+                val magOn by viewModel.magneticEnabled.collectAsStateWithLifecycle()
+                val linkOn by viewModel.linkageEnabled.collectAsStateWithLifecycle()
+                ConcatProjectPanel(
+                    project = project,
+                    snapEnabled = snapOn,
+                    magneticEnabled = magOn,
+                    linkageEnabled = linkOn,
+                    onToggleSnap = { viewModel.toggleSnap() },
+                    onToggleMagnetic = { viewModel.toggleMagnetic() },
+                    onToggleLinkage = { viewModel.toggleLinkage() },
+                    onSelectAspect = { viewModel.setAspectRatio(it) },
+                    onAddLayerTop = { viewModel.addVideoTrack(atTop = true) },
+                    onAddLayerBottom = { viewModel.addVideoTrack(atTop = false) },
+                    onDone = onClose,
+                )
+            }
+            "more_actions" -> {
+                val clipboard by viewModel.clipboardClip.collectAsStateWithLifecycle()
+                ConcatMoreClipActionsPanel(
+                    clip = selectedClip,
+                    hasClipboard = clipboard != null,
+                    onCopy = { viewModel.copySelectedClip() },
+                    onPaste = { viewModel.pasteClipAtPlayhead() },
+                    onDeleteLeft = { viewModel.deleteSideAtPlayhead(keepRight = true) },
+                    onDeleteRight = { viewModel.deleteSideAtPlayhead(keepRight = false) },
+                    onExtractAudio = { viewModel.extractAudioFromSelectedClip() },
+                    onToggleLink = { viewModel.toggleLinkSelectedClip() },
+                    onMoveLayerUp = { selectedClip?.let { viewModel.moveClipLayerOrder(it.id, moveUp = true) } },
+                    onMoveLayerDown = { selectedClip?.let { viewModel.moveClipLayerOrder(it.id, moveUp = false) } },
+                    onAddLayerTop = { viewModel.addVideoTrack(atTop = true) },
+                    onAddLayerBottom = { viewModel.addVideoTrack(atTop = false) },
+                    onOpenKeyframes = { onOpenSub("edit", "keyframes") },
+                    onDone = onClose,
+                )
+            }
             "text_edit" -> {
                 if (selectedClip?.trackType != TrackType.TEXT) {
                     EmptyOverlayNote("Selected layer is not a text clip. Select a Text clip on T1 or tap Add Text.")
@@ -685,7 +737,20 @@ fun EditorToolOverlayPanel(
             "mask" -> MaskOverlayPanel(
                 clip = selectedClip,
                 onSelectMask = { m -> viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = m) } },
-                onReset = { viewModel.updateSelectedClip(pushUndo = true) { it.copy(maskShape = "none") } },
+                onUpdate = { fn -> viewModel.updateSelectedClip(pushUndo = true, fn) },
+                onReset = {
+                    viewModel.updateSelectedClip(pushUndo = true) {
+                        it.copy(
+                            maskShape = "none",
+                            maskFeather = 0f,
+                            cutoutMode = "none",
+                            cutoutColorHex = "#00ff00",
+                            cutoutThreshold = 0.28f,
+                            cutoutSoftness = 0.14f,
+                            cutoutInvert = false,
+                        )
+                    }
+                },
                 onDone = onClose,
             )
             "keyframes" -> KeyframesOverlayPanel(
@@ -721,6 +786,7 @@ private fun MediaLibraryOverlay(
     onSelectTarget: (String) -> Unit,
     onAddVideoTrack: () -> Unit,
     onAddFromLibrary: (com.example.data.ProjectMediaItem) -> Unit,
+    onPreviewMedia: (com.example.data.ProjectMediaItem) -> Unit,
     onDeleteMedia: (com.example.data.ProjectMediaItem) -> Unit,
 ) {
     val palette = LocalStudioPalette.current
@@ -798,6 +864,27 @@ private fun MediaLibraryOverlay(
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
+                            }
+                            // 48dp accessible source-preview touch target
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onPreviewMedia(m) }
+                                    .padding(4.dp)
+                                    .testTag("media_preview_${m.id}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xBB000000))
+                                        .border(1.dp, Color(0x8822D3EE), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(StudioIcons.Eye, contentDescription = "Preview ${m.name}", tint = Color(0xFF67E8F9), modifier = Modifier.size(11.dp))
+                                }
                             }
                             // 48dp accessible delete touch target for imported media
                             Box(
@@ -887,75 +974,22 @@ private fun SpeedOverlayPanel(
             }
         }
 
-        // Custom CapCut / HTML Tick Ruler with Teal Circle Knob
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(38.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (palette.isLight) Color(0xFFE2E8F0) else Color(0xFF0E1016))
-                .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(speedable, srcDurMs) {
-                    if (!speedable) return@pointerInput
-                    detectTapGestures(
-                        onDoubleTap = {
-                            pos = spdPos(1f)
-                            onApplySpeedWithRipple(1f, srcDurMs)
-                        },
-                        onTap = { tap ->
-                            val nextP = (tap.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                            pos = nextP
-                            onApplySpeedWithRipple(spdFromPos(nextP), srcDurMs)
-                        },
-                    )
-                }
-                .pointerInput(speedable, srcDurMs) {
-                    if (!speedable) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onDragEnd = { onApplySpeedWithRipple(spdFromPos(pos), srcDurMs) },
-                    ) { change, _ ->
-                        change.consume()
-                        pos = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                    }
-                }
-                .padding(horizontal = 12.dp),
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val ticks = 50
-                val padX = 4.dp.toPx()
-                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
-                val cy = size.height / 2f
-                val activeX = padX + pos.coerceIn(0f, 1f) * usableW
-
-                for (i in 0..ticks) {
-                    val x = padX + (i / ticks.toFloat()) * usableW
-                    val isMaj = i % 10 == 0
-                    val th = if (isMaj) 15.dp.toPx() else 7.dp.toPx()
-                    drawLine(
-                        color = if (isMaj) Color(0xFF94A3B8) else Color(0xFF475569),
-                        start = Offset(x, cy - th / 2f),
-                        end = Offset(x, cy + th / 2f),
-                        strokeWidth = if (isMaj) 1.6.dp.toPx() else 1.dp.toPx(),
-                    )
-                }
-                drawLine(
-                    color = TEAL,
-                    start = Offset(padX, cy),
-                    end = Offset(activeX, cy),
-                    strokeWidth = 2.5.dp.toPx(),
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = 9.dp.toPx(),
-                    center = Offset(activeX, cy),
-                )
-                drawCircle(
-                    color = TEAL,
-                    radius = 5.5.dp.toPx(),
-                    center = Offset(activeX, cy),
-                )
-            }
-        }
+        // Concat-style Rail + scrub NumberField for speed rate
+        StudioParamRow(
+            label = "Rate",
+            value = curSpd,
+            min = 0.1f,
+            max = 10f,
+            step = 0.05f,
+            defaultValue = 1f,
+            unit = "x",
+            showRail = true,
+            enabled = speedable,
+            onValueChange = { nextSpd ->
+                pos = spdPos(nextSpd)
+                onApplySpeedWithRipple(nextSpd, srcDurMs)
+            },
+        )
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             SPD_MAJ.forEachIndexed { idx, v ->
@@ -1072,20 +1106,35 @@ private fun TransformBasicOverlay(
                     defaultValue = 0f,
                     onValueChange = { v -> onUpdate { it.copy(y = 50f + v.roundToInt()) } },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OverlayPillChip("Flip horizontal", clip.flipH) { onUpdate { it.copy(flipH = !it.flipH) } }
                     OverlayPillChip("Flip vertical", clip.flipV) { onUpdate { it.copy(flipV = !it.flipV) } }
+                    if (clip.trackType != TrackType.TEXT) {
+                        OverlayPillChip("Fit", clip.fitMode != "fill") { onUpdate { it.copy(fitMode = "fit") } }
+                        OverlayPillChip("Fill", clip.fitMode == "fill") { onUpdate { it.copy(fitMode = "fill") } }
+                    }
                 }
             }
-            1 -> StudioTickRuler(
-                label = "Zoom",
-                valueText = "${clip.scale.roundToInt()}%",
-                value = clip.scale,
-                min = 10f,
-                max = 300f,
-                defaultValue = 100f,
-                onValueChange = { v -> onUpdate { it.copy(scale = v.roundToInt().toFloat()) } },
-            )
+            1 -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioTickRuler(
+                    label = "Zoom",
+                    valueText = "${clip.scale.roundToInt()}%",
+                    value = clip.scale,
+                    min = 10f,
+                    max = 300f,
+                    defaultValue = 100f,
+                    onValueChange = { v -> onUpdate { it.copy(scale = v.roundToInt().toFloat()) } },
+                )
+                if (clip.trackType != TrackType.TEXT) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OverlayPillChip("Fit frame", clip.fitMode != "fill") { onUpdate { it.copy(fitMode = "fit") } }
+                        OverlayPillChip("Fill frame", clip.fitMode == "fill") { onUpdate { it.copy(fitMode = "fill") } }
+                    }
+                }
+            }
             2 -> {
                 StudioTickRuler(
                     label = "Rotate",
@@ -1158,13 +1207,30 @@ private fun CropOverlayPanel(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Header strip: Crop | clip duration | Done
+        // Header strip: Crop | live frame % readout | Reset | Done
+        val remW = (100f - clip.cropL - clip.cropR).coerceIn(10f, 100f).roundToInt()
+        val remH = (100f - clip.cropT - clip.cropB).coerceIn(10f, 100f).roundToInt()
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Crop", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.txt)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Crop", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.txt)
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = TEAL.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, TEAL.copy(alpha = 0.45f)),
+                ) {
+                    Text(
+                        text = "$remW% × $remH%${if (clip.cropAspect != "custom") " · ${clip.cropAspect}" else ""}",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TEAL,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1946,15 +2012,113 @@ private fun OpacityOverlayPanel(
 private fun MaskOverlayPanel(
     clip: TimelineClip?,
     onSelectMask: (String) -> Unit,
+    onUpdate: ((TimelineClip) -> TimelineClip) -> Unit,
     onReset: () -> Unit,
     onDone: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
     if (clip == null) {
-        EmptyOverlayNote("Select a video or overlay clip to apply a mask.")
+        EmptyOverlayNote("Select a video or overlay clip to apply a mask or cutout.")
         return
     }
-    StudioSheetPanel(title = "Mask", onReset = onReset, onDone = onDone) {
+    StudioSheetPanel(title = "Mask & Cutout", onReset = onReset, onDone = onDone) {
+        // 1) Concat-inspired Offline Cutouts & Keying (Chroma Key, Luma Key, Remove Black)
+        Text("Cutout & Keying (Free Offline)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "none" to "Off",
+                "chroma" to "Chroma Key",
+                "luma" to "Luma Key",
+                "remove_black" to "Remove Black",
+            ).forEach { (key, label) ->
+                OverlayPillChip(label, clip.cutoutMode == key) {
+                    onUpdate { it.copy(cutoutMode = key) }
+                }
+            }
+        }
+        if (clip.cutoutMode != "none") {
+            if (clip.cutoutMode == "chroma") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Key color", fontSize = 10.5.sp, color = palette.mut)
+                    listOf(
+                        "#00ff00" to "Green",
+                        "#0000ff" to "Blue",
+                        "#00ffff" to "Cyan",
+                        "#ff00ff" to "Magenta",
+                        "#111111" to "Dark",
+                    ).forEach { (hex, label) ->
+                        val active = clip.cutoutColorHex.equals(hex, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(parseCssColor(hex, Color.Green))
+                                .border(
+                                    width = if (active) 2.5.dp else 1.dp,
+                                    color = if (active) Color.White else palette.line,
+                                    shape = CircleShape,
+                                )
+                                .clickable { onUpdate { it.copy(cutoutColorHex = hex) } },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (active) {
+                                Icon(StudioIcons.Check, contentDescription = label, tint = Color.Black, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    StudioTickRuler(
+                        label = "Threshold",
+                        valueText = "${(clip.cutoutThreshold * 100f).roundToInt()}%",
+                        value = clip.cutoutThreshold * 100f,
+                        min = 4f,
+                        max = 90f,
+                        defaultValue = 28f,
+                        onValueChange = { v -> onUpdate { it.copy(cutoutThreshold = (v / 100f).coerceIn(0.04f, 0.9f)) } },
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    StudioTickRuler(
+                        label = "Softness",
+                        valueText = "${(clip.cutoutSoftness * 100f).roundToInt()}%",
+                        value = clip.cutoutSoftness * 100f,
+                        min = 2f,
+                        max = 55f,
+                        defaultValue = 14f,
+                        onValueChange = { v -> onUpdate { it.copy(cutoutSoftness = (v / 100f).coerceIn(0.02f, 0.55f)) } },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OverlayPillChip(
+                    if (clip.cutoutInvert) "Invert: On" else "Invert Key",
+                    clip.cutoutInvert,
+                ) {
+                    onUpdate { it.copy(cutoutInvert = !it.cutoutInvert) }
+                }
+                Text(
+                    "Synced live in Preview & MP4 Export",
+                    fontSize = 9.5.sp,
+                    color = TEAL,
+                )
+            }
+        }
+
+        HorizontalDivider(color = palette.line.copy(alpha = 0.6f))
+        Text("Shape Mask", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2055,6 +2219,17 @@ private fun MaskOverlayPanel(
                     )
                 }
             }
+        }
+        if (clip.maskShape != "none" && clip.maskShape != "vignette") {
+            StudioTickRuler(
+                label = "Mask feather",
+                valueText = "${(clip.maskFeather * 100f).roundToInt()}%",
+                value = clip.maskFeather * 100f,
+                min = 0f,
+                max = 100f,
+                defaultValue = 0f,
+                onValueChange = { v -> onUpdate { it.copy(maskFeather = (v / 100f).coerceIn(0f, 1f)) } },
+            )
         }
     }
 }

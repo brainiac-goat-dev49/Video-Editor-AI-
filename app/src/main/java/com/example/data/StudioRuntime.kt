@@ -92,6 +92,9 @@ object StudioRuntime {
     private val _openExportProjectEvent = MutableStateFlow<String?>(null)
     val openExportProjectEvent: StateFlow<String?> = _openExportProjectEvent.asStateFlow()
 
+    private val _openSocialDownloaderEvent = MutableStateFlow<Triple<String, String, String>?>(null)
+    val openSocialDownloaderEvent: StateFlow<Triple<String, String, String>?> = _openSocialDownloaderEvent.asStateFlow()
+
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private var startedActivityCount = 0
 
@@ -99,24 +102,46 @@ object StudioRuntime {
     fun ensureInitialized(context: Context) {
         if (initialized) return
         appContext = context.applicationContext
+        StudioDirectories.ensureAllDirectories(appContext)
         storage = StudioStorage(appContext)
         networkMonitor = NetworkMonitor(appContext)
 
         val initial = storage.load()
-        // Finalize any leftover streaming placeholder from a killed prior process cleanly
+        // Finalize any leftover streaming placeholder from a killed prior process with resume support
         val cleanedProjects = initial.projects.map { proj ->
             val hasStale = proj.messages.any { it.isStreaming }
             if (!hasStale) {
                 proj
             } else {
+                val lastPrompt = proj.messages.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
                 val fixed = proj.messages.map { m ->
                     if (!m.isStreaming) {
                         m
                     } else {
+                        val cleanedBlocks = m.blocks.map { blk ->
+                            if (blk.status == "run") blk.copy(status = "err", detail = blk.detail.ifBlank { "Interrupted when app closed" })
+                            else blk
+                        }
+                        val actionCount = cleanedBlocks.count { it.kind == ChatBlockKind.ACTION }
+                        val hasPartial = cleanedBlocks.isNotEmpty() || m.text.isNotBlank() || m.tools.isNotEmpty()
                         m.copy(
                             isStreaming = false,
                             statusLabel = "",
-                            text = m.text.ifBlank { "Interrupted when app closed — tap Regenerate to retry." },
+                            blocks = cleanedBlocks,
+                            text = m.text.ifBlank { "Paused when app closed — tap Continue to resume from step ${actionCount + 1}." },
+                            continuation = if (hasPartial || lastPrompt.isNotBlank()) {
+                                ChatContinuationState(
+                                    canResume = true,
+                                    reason = "App closed mid-run",
+                                    stepIndex = actionCount,
+                                    completedSummary = m.modifiedLabels.joinToString(", ").ifBlank {
+                                        if (actionCount > 0) "Completed $actionCount action(s)" else "Paused before completion"
+                                    },
+                                    originalPrompt = lastPrompt,
+                                )
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
@@ -129,6 +154,9 @@ object StudioRuntime {
         _sortMode.value = initial.sortMode
         _isLightTheme.value = initial.isLightTheme
         _globalAiConfig.value = initial.globalAiConfig
+        scope.launch(Dispatchers.IO) {
+            StudioDirectories.syncProjectsToExternalFolders(appContext, cleanedProjects)
+        }
 
         (appContext as? Application)?.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
@@ -152,9 +180,10 @@ object StudioRuntime {
 
     fun persist() {
         if (!initialized) return
+        val snapshotProjects = _projects.value
         storage.save(
             PersistedStudioState(
-                projects = _projects.value,
+                projects = snapshotProjects,
                 folders = _folders.value,
                 filterFolder = _filterFolder.value,
                 sortMode = _sortMode.value,
@@ -162,6 +191,9 @@ object StudioRuntime {
                 globalAiConfig = _globalAiConfig.value,
             ),
         )
+        scope.launch(Dispatchers.IO) {
+            StudioDirectories.syncProjectsToExternalFolders(appContext, snapshotProjects)
+        }
     }
 
     fun getProject(projectId: String): VideoProject? = _projects.value.firstOrNull { it.id == projectId }
@@ -185,6 +217,26 @@ object StudioRuntime {
             }
         }
         persist()
+        return result
+    }
+
+    /**
+     * Lightweight in-memory project update used for rapid SSE streaming text/thought ticks
+     * without rewriting disk JSON 10+ times per second; call [persist] at milestones.
+     */
+    private fun updateProjectInMemory(projectId: String, transform: (VideoProject) -> VideoProject): VideoProject? {
+        var result: VideoProject? = null
+        _projects.update { list ->
+            list.map { p ->
+                if (p.id == projectId) {
+                    val u = transform(p)
+                    result = u
+                    u
+                } else {
+                    p
+                }
+            }
+        }
         return result
     }
 
@@ -256,6 +308,14 @@ object StudioRuntime {
 
     fun clearExportProjectEvent() {
         _openExportProjectEvent.value = null
+    }
+
+    fun requestOpenSocialDownloader(projectId: String, url: String = "", mode: String = "video") {
+        _openSocialDownloaderEvent.value = Triple(projectId, url.trim(), mode.lowercase())
+    }
+
+    fun clearOpenSocialDownloaderEvent() {
+        _openSocialDownloaderEvent.value = null
     }
 
     fun dismissAiNotice(noticeId: String) {
@@ -754,15 +814,37 @@ object StudioRuntime {
         kind: String,
         body: String,
         existingId: String? = null,
+        append: Boolean = false,
     ): String {
         val proj = getProject(projectId) ?: return ""
         val cleanTitle = title.trim().ifEmpty { "Untitled note" }.take(120)
-        val cleanBody = if (body.length > 60_000) body.take(60_000) + "\n\n…(truncated)" else body
+        val cleanBody = body
         val now = System.currentTimeMillis()
-        val resolvedId = if (existingId != null && proj.scripts.any { it.id == existingId }) existingId else "sc_$now"
+        val matched = when {
+            existingId != null -> proj.scripts.firstOrNull { it.id == existingId }
+            append -> proj.scripts.firstOrNull { it.title.equals(cleanTitle, ignoreCase = true) }
+            else -> null
+        }
+        val resolvedId = matched?.id ?: "sc_$now"
         updateProjectById(projectId) { p ->
-            val updated = if (existingId != null && p.scripts.any { it.id == existingId }) {
-                p.scripts.map { if (it.id == existingId) it.copy(title = cleanTitle, kind = kind, body = cleanBody, updatedAt = now) else it }
+            val currentMatched = when {
+                existingId != null -> p.scripts.firstOrNull { it.id == existingId }
+                append -> p.scripts.firstOrNull { it.title.equals(cleanTitle, ignoreCase = true) }
+                else -> null
+            }
+            val updated = if (currentMatched != null) {
+                val mergedBody = if (append && currentMatched.body.isNotBlank()) {
+                    currentMatched.body.trimEnd() + "\n\n" + cleanBody.trimStart()
+                } else {
+                    cleanBody
+                }
+                p.scripts.map {
+                    if (it.id == currentMatched.id) {
+                        it.copy(title = cleanTitle, kind = kind, body = mergedBody, updatedAt = now)
+                    } else {
+                        it
+                    }
+                }
             } else {
                 listOf(ScriptNote(resolvedId, cleanTitle, kind, cleanBody, now)) + p.scripts
             }
@@ -804,49 +886,7 @@ object StudioRuntime {
     }
 
     fun importCaptionsFromScriptBodyInProject(projectId: String, body: String): Int {
-        val tsRegex = Regex("\\[(\\d+\\.?\\d*)s\\s*[→>\\-]+\\s*(\\d+\\.?\\d*)s\\]")
-        val numPrefixRegex = Regex("^\\d+\\.\\s*")
-        val bracketRegex = Regex("\\[.*?\\]\\s*")
-        var cursorSec = 0.0
-        val clips = mutableListOf<TimelineClip>()
-        var idx = 0
-        for (rawLine in body.lines()) {
-            val ln = rawLine.trim()
-            if (ln.isEmpty()) continue
-            val m = tsRegex.find(ln)
-            var durSec = 2.5
-            var txt: String
-            if (m != null) {
-                val a = m.groupValues[1].toDoubleOrNull() ?: cursorSec
-                val b = m.groupValues[2].toDoubleOrNull() ?: (a + 2.5)
-                if (b > a) {
-                    cursorSec = maxOf(cursorSec, a)
-                    durSec = maxOf(0.8, b - a)
-                }
-                txt = ln.replaceFirst(numPrefixRegex, "").replaceFirst(bracketRegex, "").trim().ifEmpty { ln }
-            } else {
-                txt = ln.replaceFirst(numPrefixRegex, "").trim()
-            }
-            if (txt.isEmpty()) continue
-            val startMs = (cursorSec * 1000.0).toLong().coerceAtLeast(0L)
-            val durMs = (durSec * 1000.0).toLong().coerceAtLeast(800L)
-            clips.add(
-                TimelineClip(
-                    id = "clip_sc_cap_${System.currentTimeMillis()}_$idx",
-                    trackType = TrackType.TEXT,
-                    trackId = "T1",
-                    name = "caption",
-                    startTimeMs = startMs,
-                    durationMs = durMs,
-                    colorHex = "#9333ea",
-                    textContent = txt.take(120),
-                    fontSize = 26,
-                    y = 82f,
-                ),
-            )
-            cursorSec = (startMs + durMs) / 1000.0
-            idx++
-        }
+        val clips = CaptionTimecodeParser.parseToTimelineClips(body, fps = 30, maxClips = 25_000)
         if (clips.isEmpty()) return 0
         updateProjectById(projectId) { p ->
             val all = p.clips + clips
@@ -860,16 +900,26 @@ object StudioRuntime {
     // Multi-Project Concurrent Background AI Conversation Runner
     // =========================================================================
 
+    private fun formatHms(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    }
+
     private fun buildProjectSnapshotText(p: VideoProject): String {
         val isOpen = activeEditorProjectId.value == p.id
         val playhead = if (isOpen) playheadMsHint.value else 0L
         val sel = if (isOpen) selectedClipIdHint.value else null
+        val computedDur = maxOf(p.durationMs, p.clips.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L)
         return buildString {
             appendLine("LIVE PROJECT SNAPSHOT:")
-            appendLine("- Title: ${p.title} | Aspect: ${p.aspectRatio} | Duration: ${p.durationMs}ms | Playhead: ${playhead}ms")
+            appendLine("- Title: ${p.title} | Aspect: ${p.aspectRatio} | Duration: ${computedDur}ms (${formatHms(computedDur)}) | Playhead: ${playhead}ms (${formatHms(playhead)})")
             appendLine("- Web Search Toggle: ${if (p.webSearch) "ON" else "OFF"} | Selected clip: ${sel ?: "none"}")
-            appendLine("- Clips (${p.clips.size}):")
-            p.clips.take(30).forEach { c ->
+            val laneSummary = p.clips.groupBy { it.trackId }.entries.joinToString(", ") { (k, v) -> "$k=${v.size}" }
+            appendLine("- Clips (${p.clips.size}${if (laneSummary.isNotBlank()) ": $laneSummary" else ""}):")
+            p.clips.take(100).forEach { c ->
                 append("  * [${c.id}] lane=${c.trackId} type=${c.trackType.name} name=\"${c.name}\" ${c.startTimeMs}..${c.startTimeMs + c.durationMs}ms")
                 if (c.fx != "none") append(" fx=${c.fx}")
                 if (c.animation != "none") append(" anim=${c.animation}")
@@ -882,28 +932,49 @@ object StudioRuntime {
                 if (!c.textContent.isNullOrBlank()) append(" text=\"${c.textContent.take(60)}\"")
                 appendLine()
             }
+            if (p.clips.size > 100) {
+                appendLine("  ... (+${p.clips.size - 100} more clips; use get_timeline_state or run_evals for full audit)")
+            }
             if (p.mediaLibrary.isNotEmpty()) {
                 appendLine("- Media Library (${p.mediaLibrary.size}):")
-                p.mediaLibrary.take(15).forEach { m ->
-                    appendLine("  * [${m.id}] kind=${m.kind} name=\"${m.name}\"")
+                p.mediaLibrary.take(40).forEach { m ->
+                    appendLine("  * [${m.id}] kind=${m.kind} name=\"${m.name}\" dur=${m.durationMs}ms")
                 }
             }
             if (p.scripts.isNotEmpty()) {
                 appendLine("- Saved scripts/notes (${p.scripts.size}):")
-                p.scripts.take(12).forEach { s ->
+                p.scripts.take(40).forEach { s ->
+                    val words = s.body.split(Regex("\\s+")).count { it.isNotBlank() }
                     val preview = s.body.replace(Regex("\\s+"), " ").trim().take(90)
-                    appendLine("  * [${s.id}] kind=${s.kind} title=\"${s.title}\" chars=${s.body.length} preview=\"$preview\"")
+                    appendLine("  * [${s.id}] kind=${s.kind} title=\"${s.title}\" chars=${s.body.length} words=$words preview=\"$preview\"")
                 }
             }
         }
     }
 
-    private fun shouldAutoSearchWeb(prompt: String): Boolean {
-        val p = prompt.lowercase()
-        if (p.length < 12) return false
-        return Regex(
-            "\\b(search|look up|research|latest|news|2025|2026|current|trending|price|pricing|release|specs|vs\\.?|compare|best .+ for|who is|what happened|statistics|fact check|sources?)\\b",
+    private fun shouldRunAutomaticWebSearch(prompt: String, webToggleOn: Boolean): Boolean {
+        val p = prompt.lowercase().trim()
+        if (p.length < 6) return false
+        // Direct URLs should go straight to scrape/download tools, never web search
+        if (p.contains("http://") || p.contains("https://")) return false
+
+        val asksForLiveInfo = Regex(
+            "\\b(search|look up|research|latest|news|2025|2026|current|trending|price|pricing|" +
+                "release date|specs|vs\\.?|compare|who is|what happened|statistics|fact check|sources?|real[- ]world)\\b",
         ).containsMatchIn(p)
+        if (asksForLiveInfo) return true
+
+        // Editor, timeline, script, caption, audio, download, or export commands execute directly
+        val isEditorCommand = Regex(
+            "\\b(clip|timeline|track|lane|script|caption|subtitles?|0\\d:\\d\\d:\\d\\d|==" +
+                "|split|trim|cut|delete|duplicate|move|rotate|flip|crop|mask|cutout|chroma|" +
+                "green screen|animation|fade|filter|fx|color|brightness|contrast|saturation|" +
+                "speed|reverse|freeze|keyframe|voiceover|tts|audio|volume|mute|denoise|" +
+                "backdrop|canvas|blend|export|render|download|screenshot|poll|choice|plan|continue|resume)\\b",
+        ).containsMatchIn(p)
+        if (isEditorCommand) return false
+
+        return webToggleOn
     }
 
     /**
@@ -936,6 +1007,49 @@ object StudioRuntime {
         return arr
     }
 
+    private fun formatToolActionTitle(tc: GeminiToolCall): String {
+        val a = tc.args
+        return when (tc.name) {
+            "get_timeline_state" -> "Inspecting project timeline"
+            "read_script" -> "Reading script"
+            "write_script" -> {
+                val t = a.optString("title", "script").take(26)
+                if (a.optBoolean("append", false)) "Appending to \"$t\"" else "Writing \"$t\""
+            }
+            "import_script_captions" -> "Importing timed captions to T1"
+            "web_search" -> "Searching for \"${a.optString("query").take(28)}\""
+            "inspect_youtube_or_web" -> "Scraping ${a.optString("url").take(34)}"
+            "download_web_media" -> "Downloading web media"
+            "capture_webpage_screenshot" -> "Screenshotting webpage"
+            "analyze_image" -> if (a.optBoolean("autoApplyCrop", false)) "Analyzing & auto-cropping image" else "Analyzing image with Vision"
+            "social_download_media" -> if (a.optString("action").equals("inspect", true)) "Inspecting social media post" else "Downloading social media"
+            "generate_tts_voiceover" -> "Synthesizing voiceover"
+            "generate_auto_captions" -> "Generating synchronized captions"
+            "generate_ai_image" -> "Generating AI image"
+            "wait_for_jobs" -> "Waiting for background tasks"
+            "set_cutout" -> "Applying cutout (${a.optString("cutoutMode", "chroma")})"
+            "set_canvas_and_blend" -> "Updating canvas & blend"
+            "set_audio_polish" -> "Polishing audio track"
+            "open_export" -> "Opening MP4 Export"
+            "ask_user_input" -> "Preparing planning choices"
+            else -> tc.name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    private fun buildToolActionDetail(name: String, args: JSONObject, resp: JSONObject): String {
+        val err = resp.optString("error").trim()
+        if (!resp.optBoolean("ok", true) && err.isNotBlank()) return err
+        return when (name) {
+            "write_script" -> "scriptId=${resp.optString("scriptId")} · chars=${resp.optInt("totalChars")} · imported=${resp.optInt("importedCaptions")}"
+            "import_script_captions" -> "Imported ${resp.optInt("importedCount")} cues onto T1"
+            "social_download_media" -> resp.optString("detail").ifBlank { resp.optString("title") }
+            "generate_tts_voiceover", "generate_ai_image" -> resp.optString("detail").ifBlank { "jobId=${resp.optString("jobId")}" }
+            "generate_auto_captions" -> "scriptId=${resp.optString("scriptId")} · ${resp.optInt("lineCount")} cues (${resp.optInt("importedCount")} on T1)"
+            "inspect_youtube_or_web" -> "${resp.optString("title").take(50)} · ${resp.optInt("mediaCount")} media items"
+            else -> resp.optString("detail").ifBlank { args.toString().take(160) }
+        }
+    }
+
     fun startAiConversation(projectId: String) {
         if (!initialized) return
         val proj = getProject(projectId) ?: return
@@ -957,15 +1071,14 @@ object StudioRuntime {
             return
         }
 
-        // Cancel only any prior running job on THIS specific project (leave other projects running!)
         activeJobs.remove(projectId)?.cancel()
 
-        val webOn = proj.webSearch
         val historySnapshot = proj.messages.filterNot { it.isStreaming }
+        val lastUserText = historySnapshot.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
         val liveMsgId = "a_live_${System.currentTimeMillis()}"
-        val initialStatus = if (webOn) "Searching web & preparing…" else "Connecting to ${modelDisplayName(eff.model)}…"
+        val willPreSearch = shouldRunAutomaticWebSearch(lastUserText, proj.webSearch)
+        val initialStatus = if (willPreSearch) "Searching live web…" else "Connecting to ${modelDisplayName(eff.model)}…"
 
-        // Immediately insert the live streaming AI message card so UI renders it at t = 0
         val placeholderMsg = ChatMessage(
             id = liveMsgId,
             role = ChatRole.AI,
@@ -980,6 +1093,72 @@ object StudioRuntime {
             p.copy(messages = msgs, messageCount = msgs.size)
         }
 
+        runAutonomousLoop(
+            projectId = projectId,
+            eff = eff,
+            projSnapshot = proj,
+            historySnapshot = historySnapshot,
+            liveMsgId = liveMsgId,
+            resumeFromMessage = null,
+            initialStatus = initialStatus,
+        )
+    }
+
+    fun continueAiConversation(projectId: String, messageId: String) {
+        if (!initialized) return
+        val proj = getProject(projectId) ?: return
+        val eff = effectiveAiConfigForProject(proj)
+        if (!networkMonitor.checkCurrentlyOnline()) {
+            return
+        }
+        val targetMsg = proj.messages.firstOrNull { it.id == messageId } ?: return
+        val cont = targetMsg.continuation ?: return
+
+        activeJobs.remove(projectId)?.cancel()
+
+        // History strictly up to BEFORE targetMsg so Gemini doesn't see duplicate partial errors
+        val idx = proj.messages.indexOfFirst { it.id == messageId }
+        val priorHistory = if (idx > 0) proj.messages.subList(0, idx).filterNot { it.isStreaming } else emptyList()
+        val resumeStatus = "Continuing from step ${cont.stepIndex + 1}…"
+
+        val cleanedExistingBlocks = targetMsg.blocks.filterNot { it.status == "err" && it.content.isBlank() }
+        updateProjectById(projectId) { p ->
+            val updated = p.messages.map { m ->
+                if (m.id == messageId) {
+                    m.copy(
+                        isStreaming = true,
+                        error = false,
+                        statusLabel = resumeStatus,
+                        blocks = cleanedExistingBlocks,
+                        continuation = null,
+                    )
+                } else {
+                    m
+                }
+            }
+            p.copy(messages = updated, messageCount = updated.size)
+        }
+
+        runAutonomousLoop(
+            projectId = projectId,
+            eff = eff,
+            projSnapshot = proj,
+            historySnapshot = priorHistory,
+            liveMsgId = messageId,
+            resumeFromMessage = targetMsg.copy(blocks = cleanedExistingBlocks),
+            initialStatus = resumeStatus,
+        )
+    }
+
+    private fun runAutonomousLoop(
+        projectId: String,
+        eff: GlobalAiConfig,
+        projSnapshot: VideoProject,
+        historySnapshot: List<ChatMessage>,
+        liveMsgId: String,
+        resumeFromMessage: ChatMessage?,
+        initialStatus: String,
+    ) {
         _generatingProjectIds.update { it + projectId }
         _projectAiStatus.update { it + (projectId to initialStatus) }
         syncForegroundService()
@@ -987,16 +1166,40 @@ object StudioRuntime {
         lateinit var launchedJob: Job
         launchedJob = scope.launch {
             val startedAt = System.currentTimeMillis()
-            val allChips = mutableListOf<ChatToolChip>()
-            val thoughts = mutableListOf<String>()
-            val replyParts = mutableListOf<String>()
-            var pendingPoll: ChatPollState? = null
+            val blocks = (resumeFromMessage?.blocks ?: emptyList()).toMutableList()
+            val allChips = (resumeFromMessage?.tools ?: emptyList()).toMutableList()
+            val modifiedSet = linkedSetOf<String>().apply {
+                resumeFromMessage?.modifiedLabels?.forEach { add(it) }
+            }
+            val thoughts = mutableListOf<String>().apply {
+                resumeFromMessage?.thoughtText?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            var pendingPoll: ChatPollState? = resumeFromMessage?.poll
             var lastModelUsed = eff.model
-            var succeeded = false
+            var anyTurnSucceeded = resumeFromMessage != null && (blocks.isNotEmpty() || resumeFromMessage.tools.isNotEmpty())
             var fallbackErrorText = ""
-            var liveSources: List<GroundingSource> = emptyList()
+            var liveSources: List<GroundingSource> = resumeFromMessage?.sources.orEmpty()
+            val lastUserText = historySnapshot.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
+            var continuationState: ChatContinuationState? = null
+            var actionCounter = blocks.count { it.kind == ChatBlockKind.ACTION }
 
-            fun updateLiveCard(
+            fun upsertBlock(blk: ChatTimelineBlock) {
+                val i = blocks.indexOfFirst { it.id == blk.id }
+                if (i >= 0) blocks[i] = blk else blocks.add(blk)
+            }
+
+            fun removeBlock(id: String) {
+                blocks.removeAll { it.id == id }
+            }
+
+            fun aggregatedReplyText(): String {
+                val fromBlocks = blocks.filter { it.kind == ChatBlockKind.TEXT }
+                    .map { it.content.trim() }
+                    .filter { it.isNotEmpty() }
+                return fromBlocks.joinToString("\n\n").trim()
+            }
+
+            fun publishLiveCard(
                 statusLabel: String = "",
                 isStreaming: Boolean = true,
                 textOverride: String? = null,
@@ -1004,19 +1207,29 @@ object StudioRuntime {
                 finalSeconds: Float? = null,
                 poll: ChatPollState? = null,
                 sources: List<GroundingSource> = liveSources,
+                continuation: ChatContinuationState? = continuationState,
+                persistNow: Boolean = false,
             ) {
                 if (statusLabel.isNotBlank() && isStreaming) {
                     _projectAiStatus.update { it + (projectId to statusLabel) }
                 }
                 val elapsed = finalSeconds ?: (((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f)
-                val body = textOverride ?: replyParts.joinToString("\n\n").trim()
-                val thought = thoughts.joinToString("\n\n").trim()
-                updateProjectById(projectId) { p ->
+                val body = textOverride ?: aggregatedReplyText()
+                val thought = blocks.filter { it.kind == ChatBlockKind.THINKING }
+                    .map { it.content.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+                    .ifBlank { thoughts.joinToString("\n\n").trim() }
+
+                val updater: (VideoProject) -> VideoProject = { p ->
                     val updatedMsgs = p.messages.map { m ->
                         if (m.id == liveMsgId) {
                             m.copy(
                                 text = body,
                                 thoughtText = thought,
+                                blocks = blocks.toList(),
+                                modifiedLabels = modifiedSet.toList(),
+                                continuation = continuation,
                                 seconds = if (isStreaming) 0f else elapsed,
                                 error = error,
                                 isStreaming = isStreaming,
@@ -1031,19 +1244,44 @@ object StudioRuntime {
                     }
                     p.copy(messages = updatedMsgs, messageCount = updatedMsgs.size)
                 }
+                if (persistNow || !isStreaming) {
+                    updateProjectById(projectId, updater)
+                } else {
+                    updateProjectInMemory(projectId, updater)
+                }
             }
 
             try {
-                val lastUserText = historySnapshot.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
-                val doWebSearch = webOn || shouldAutoSearchWeb(lastUserText)
-                val liveSearchResults = if (doWebSearch) {
+                var liveSearchResults: List<WebSearchResult> = emptyList()
+                if (resumeFromMessage == null && shouldRunAutomaticWebSearch(lastUserText, projSnapshot.webSearch)) {
+                    val searchId = "blk_search_${System.currentTimeMillis()}"
+                    val qPreview = lastUserText.take(60)
+                    val sStart = System.currentTimeMillis()
+                    upsertBlock(
+                        ChatTimelineBlock(
+                            id = searchId,
+                            kind = ChatBlockKind.ACTION,
+                            title = "Searching web for \"$qPreview\"",
+                            status = "run",
+                            toolName = "web_search",
+                        ),
+                    )
+                    publishLiveCard(statusLabel = "Searching web…")
                     val lastQuery = lastUserText.take(160)
-                    if (lastQuery.isNotBlank()) WebAndMediaTools.searchWeb(lastQuery, maxResults = 5) else emptyList()
-                } else {
-                    emptyList()
-                }
-                liveSources = liveSearchResults.map { GroundingSource(title = it.title, url = it.url) }
-                if (doWebSearch) {
+                    liveSearchResults = if (lastQuery.isNotBlank()) WebAndMediaTools.searchWeb(lastQuery, maxResults = 5) else emptyList()
+                    liveSources = liveSearchResults.map { GroundingSource(title = it.title, url = it.url) }
+                    val sDur = ((System.currentTimeMillis() - sStart).coerceAtLeast(100L)) / 1000f
+                    upsertBlock(
+                        ChatTimelineBlock(
+                            id = searchId,
+                            kind = ChatBlockKind.ACTION,
+                            title = if (liveSources.isNotEmpty()) "Searched web (${liveSources.size} sources)" else "Web grounding checked",
+                            detail = liveSearchResults.joinToString("\n") { "• ${it.title}: ${it.url}" },
+                            status = "done",
+                            durationSec = sDur,
+                            toolName = "web_search",
+                        ),
+                    )
                     allChips.add(
                         ChatToolChip(
                             name = "web_search",
@@ -1051,18 +1289,18 @@ object StudioRuntime {
                             status = "done",
                         ),
                     )
-                    updateLiveCard(statusLabel = "Thinking with ${modelDisplayName(eff.model)}…")
+                    publishLiveCard(statusLabel = "Thinking with ${modelDisplayName(eff.model)}…", persistNow = true)
                 }
 
-                val latestProj = getProject(projectId) ?: proj
+                val latestProj = getProject(projectId) ?: projSnapshot
                 val effectiveSystem = buildString {
                     append(eff.systemInstruction.trim())
                     append("\n\n")
                     append(buildProjectSnapshotText(latestProj))
                     if (eff.confirmManual) {
-                        append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input (1 to 10 clear questions as needed).")
+                        append("\nCONFIRM MODE: ON. Before making large multi-clip edits, ask the user via ask_user_input (1 to 10 option-based questions).")
                     } else {
-                        append("\nAUTONOMOUS MODE: ON. For actual editing commands, act directly with tools and use ask_user_input (1 to 10 questions when planning a rich video/script, or 1 question for quick choices) only when genuine creative choices should be confirmed. For casual chat or questions, reply directly without modifying the timeline.")
+                        append("\nAUTONOMOUS MODE: ON. Execute editor/scripting commands directly with tools, stream brief natural status updates between tool steps, and only pause for ask_user_input when genuine creative choices help. Remember: write `MM:SS:FF == Text` (e.g., `01:00:00 == ...` = 1m00s) for timed scripts/captions, use write_script(..., append=true) to write long scripts in complete sections without stopping early, and use checkbox/radio options—never rating scales—in polls.")
                     }
                     if (liveSearchResults.isNotEmpty()) {
                         append("\n\nLIVE WEB SEARCH CONTEXT (cite relevant links naturally):\n")
@@ -1074,42 +1312,184 @@ object StudioRuntime {
                 }
 
                 val contents = buildAutonomousContents(historySnapshot)
+                if (resumeFromMessage != null) {
+                    val prevCont = resumeFromMessage.continuation
+                    val prevActions = blocks.filter { it.kind == ChatBlockKind.ACTION }.joinToString("; ") {
+                        "${it.title} (${it.status})"
+                    }.take(1500)
+                    val prevReply = aggregatedReplyText().takeLast(2000)
+                    val resumePrompt = buildString {
+                        appendLine("RESUMING INTERRUPTED WORK FROM STEP ${(prevCont?.stepIndex ?: actionCounter) + 1}:")
+                        if (!prevCont?.completedSummary.isNullOrBlank()) {
+                            appendLine("- Completed so far: ${prevCont?.completedSummary}")
+                        }
+                        if (prevActions.isNotBlank()) {
+                            appendLine("- Prior tool steps: $prevActions")
+                        }
+                        if (prevReply.isNotBlank()) {
+                            appendLine("- Last streamed text excerpt (do NOT repeat it):")
+                            appendLine(prevReply)
+                        }
+                        appendLine("Continue smoothly from where work paused. Do not redo already completed tool edits unless needed; if continuing a script, use read_script or write_script(..., append=true).")
+                    }
+                    contents.put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", resumePrompt))),
+                    )
+                }
 
-                for (turn in 0 until 10) {
-                    updateLiveCard(
-                        statusLabel = if (turn == 0) {
+                var loopFinishedCleanly = false
+                var consecutiveMaxTokens = 0
+                val maxTurns = 48
+
+                for (turn in 0 until maxTurns) {
+                    val turnStart = System.currentTimeMillis()
+                    val thinkBlockId = "blk_th_${turn}_$turnStart"
+                    val textBlockId = "blk_tx_${turn}_$turnStart"
+                    val streamThoughtBuf = StringBuilder()
+                    val streamTextBuf = StringBuilder()
+                    var lastUiEmitMs = 0L
+
+                    publishLiveCard(
+                        statusLabel = if (turn == 0 && resumeFromMessage == null) {
                             "Thinking with ${modelDisplayName(eff.model)}…"
                         } else {
-                            "Step ${turn + 1}: planning next action…"
+                            "Step ${actionCounter + 1}: planning…"
                         },
                     )
 
-                    val turnRes = GeminiByokClient.generateAutonomousTurn(
+                    val turnRes = GeminiByokClient.streamAutonomousTurn(
                         apiKey = eff.apiKey,
                         selectedModelId = eff.model,
                         systemInstruction = effectiveSystem,
                         contents = contents,
                         maxTokens = eff.maxTokens,
                         temperature = eff.temperature,
+                        onStreamDelta = { thoughtDelta, textDelta ->
+                            if (thoughtDelta.isNotEmpty()) streamThoughtBuf.append(thoughtDelta)
+                            if (textDelta.isNotEmpty()) streamTextBuf.append(textDelta)
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiEmitMs >= 90L) {
+                                lastUiEmitMs = now
+                                val tElapsed = ((now - turnStart).coerceAtLeast(100L)) / 1000f
+                                if (streamThoughtBuf.isNotEmpty()) {
+                                    upsertBlock(
+                                        ChatTimelineBlock(
+                                            id = thinkBlockId,
+                                            kind = ChatBlockKind.THINKING,
+                                            title = "AI THINKING PROCESS",
+                                            content = streamThoughtBuf.toString().trim(),
+                                            status = "run",
+                                            durationSec = tElapsed,
+                                        ),
+                                    )
+                                }
+                                if (streamTextBuf.isNotEmpty()) {
+                                    val cleanPreview = streamTextBuf.toString()
+                                        .replace(Regex("</?(?:think|thought|reasoning)>", RegexOption.IGNORE_CASE), "")
+                                        .trim()
+                                    if (cleanPreview.isNotEmpty()) {
+                                        upsertBlock(
+                                            ChatTimelineBlock(
+                                                id = textBlockId,
+                                                kind = ChatBlockKind.TEXT,
+                                                content = cleanPreview,
+                                                status = "run",
+                                            ),
+                                        )
+                                    }
+                                }
+                                publishLiveCard(
+                                    statusLabel = if (streamTextBuf.isNotEmpty()) "Writing response…" else "Reasoning…",
+                                )
+                            }
+                        },
                     )
+
                     if (!turnRes.ok) {
+                        removeBlock(thinkBlockId)
+                        if (streamTextBuf.isEmpty()) removeBlock(textBlockId)
                         fallbackErrorText = turnRes.text
+                        if (anyTurnSucceeded || blocks.isNotEmpty()) {
+                            continuationState = ChatContinuationState(
+                                canResume = true,
+                                reason = turnRes.text.take(120),
+                                stepIndex = actionCounter,
+                                completedSummary = modifiedSet.joinToString(", ").ifBlank {
+                                    if (actionCounter > 0) "Completed $actionCounter step(s)" else "Partial output saved"
+                                },
+                                originalPrompt = lastUserText,
+                            )
+                        }
                         break
                     }
-                    succeeded = true
+
+                    anyTurnSucceeded = true
                     if (turnRes.modelUsed.isNotBlank()) lastModelUsed = turnRes.modelUsed
-                    if (turnRes.thoughtText.isNotBlank()) thoughts.add(turnRes.thoughtText)
-                    if (turnRes.toolCalls.isEmpty()) {
-                        if (turnRes.text.isNotBlank()) replyParts.add(turnRes.text)
-                        break
-                    } else if (turnRes.text.isNotBlank()) {
-                        // Route intermediate tool-turn planning narration into collapsible Thoughts,
-                        // keeping the final user-facing bubble clean and free of leaked monologue.
-                        thoughts.add(turnRes.text)
+                    val turnElapsedSec = ((System.currentTimeMillis() - turnStart).coerceAtLeast(100L)) / 1000f
+
+                    val finalTurnThought = turnRes.thoughtText.ifBlank { streamThoughtBuf.toString().trim() }
+                    if (finalTurnThought.isNotBlank()) {
+                        thoughts.add(finalTurnThought)
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = thinkBlockId,
+                                kind = ChatBlockKind.THINKING,
+                                title = "AI THINKING PROCESS",
+                                content = finalTurnThought,
+                                status = "done",
+                                durationSec = turnElapsedSec,
+                            ),
+                        )
+                    } else {
+                        removeBlock(thinkBlockId)
                     }
 
-                    updateLiveCard(statusLabel = "Running ${turnRes.toolCalls.first().name.replace('_', ' ')}…")
+                    val finalTurnText = turnRes.text.trim()
+                    if (finalTurnText.isNotBlank()) {
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = textBlockId,
+                                kind = ChatBlockKind.TEXT,
+                                content = finalTurnText,
+                                status = "done",
+                            ),
+                        )
+                    } else {
+                        removeBlock(textBlockId)
+                    }
 
+                    if (turnRes.toolCalls.isEmpty()) {
+                        if (turnRes.wasTruncated && consecutiveMaxTokens < 12) {
+                            consecutiveMaxTokens++
+                            val partialModelText = finalTurnText.ifBlank { "…" }
+                            contents.put(
+                                JSONObject()
+                                    .put("role", "model")
+                                    .put("parts", JSONArray().put(JSONObject().put("text", partialModelText))),
+                            )
+                            contents.put(
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put(
+                                        "parts",
+                                        JSONArray().put(
+                                            JSONObject().put(
+                                                "text",
+                                                "Your response hit the output length limit. Continue seamlessly from the exact point you stopped without repeating previous text. If writing a long script or caption sheet, call write_script(..., append=true) to save the rest.",
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            publishLiveCard(statusLabel = "Auto-continuing long output…", persistNow = true)
+                            continue
+                        }
+                        loopFinishedCleanly = true
+                        break
+                    }
+
+                    consecutiveMaxTokens = 0
                     val modelParts = turnRes.rawModelParts ?: JSONArray().apply {
                         turnRes.toolCalls.forEach { tc ->
                             put(JSONObject().put("functionCall", JSONObject().put("name", tc.name).put("args", tc.args)))
@@ -1120,11 +1500,40 @@ object StudioRuntime {
                     val fnRespParts = JSONArray()
                     var shouldPause = false
                     for (tc in turnRes.toolCalls) {
-                        updateLiveCard(statusLabel = "Running ${tc.name.replace('_', ' ')}…")
+                        actionCounter++
+                        val actionBlockId = "blk_act_${turn}_${actionCounter}_${System.currentTimeMillis()}"
+                        val actStart = System.currentTimeMillis()
+                        val runTitle = formatToolActionTitle(tc)
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = actionBlockId,
+                                kind = ChatBlockKind.ACTION,
+                                title = runTitle,
+                                status = "run",
+                                toolName = tc.name,
+                            ),
+                        )
+                        publishLiveCard(statusLabel = "$runTitle…")
+
                         val exec = AiToolExecutor.executeForProject(appContext, projectId, tc)
+                        val actDur = ((System.currentTimeMillis() - actStart).coerceAtLeast(100L)) / 1000f
                         allChips.add(exec.chip)
+                        exec.modifiedLabel?.takeIf { it.isNotBlank() }?.let { modifiedSet.add(it) }
                         if (exec.poll != null) pendingPoll = exec.poll
                         if (exec.pauseLoop) shouldPause = true
+
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = actionBlockId,
+                                kind = ChatBlockKind.ACTION,
+                                title = exec.chip.label.ifBlank { runTitle },
+                                detail = buildToolActionDetail(tc.name, tc.args, exec.responseJson),
+                                status = exec.chip.status,
+                                durationSec = actDur,
+                                toolName = tc.name,
+                            ),
+                        )
+
                         fnRespParts.put(
                             JSONObject().put(
                                 "functionResponse",
@@ -1133,15 +1542,28 @@ object StudioRuntime {
                                     .put("response", exec.responseJson),
                             ),
                         )
-                        updateLiveCard(statusLabel = "Completed ${tc.name.replace('_', ' ')}…")
+                        publishLiveCard(statusLabel = "Completed ${exec.chip.label}", persistNow = true)
                     }
                     contents.put(JSONObject().put("role", "user").put("parts", fnRespParts))
 
-                    if (shouldPause) break
+                    if (shouldPause) {
+                        loopFinishedCleanly = true
+                        break
+                    }
                 }
 
-                if (!succeeded) {
-                    updateLiveCard(statusLabel = "Retrying standard Gemini reply…")
+                if (!loopFinishedCleanly && continuationState == null && anyTurnSucceeded) {
+                    continuationState = ChatContinuationState(
+                        canResume = true,
+                        reason = "Reached $maxTurns autonomous turns",
+                        stepIndex = actionCounter,
+                        completedSummary = modifiedSet.joinToString(", ").ifBlank { "Completed $actionCounter actions" },
+                        originalPrompt = lastUserText,
+                    )
+                }
+
+                if (!anyTurnSucceeded) {
+                    publishLiveCard(statusLabel = "Retrying standard Gemini reply…")
                     val fallback = GeminiByokClient.generateChatReply(
                         apiKey = eff.apiKey,
                         selectedModelId = eff.model,
@@ -1160,12 +1582,24 @@ object StudioRuntime {
                     )
                     val finalText = if (fallback.ok) fallback.text else fallbackErrorText.ifBlank { fallback.text }
                     val mergedSrc = liveSources + fallback.sources
-                    updateLiveCard(
+                    if (fallback.ok && finalText.isNotBlank()) {
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = "blk_tx_fb_${System.currentTimeMillis()}",
+                                kind = ChatBlockKind.TEXT,
+                                content = finalText,
+                                status = "done",
+                            ),
+                        )
+                    }
+                    publishLiveCard(
                         isStreaming = false,
                         textOverride = finalText,
                         error = !fallback.ok,
                         finalSeconds = fallback.elapsedSeconds,
                         sources = mergedSrc,
+                        continuation = null,
+                        persistNow = true,
                     )
                     maybeNotifyBackgroundResult(
                         projectId = projectId,
@@ -1176,17 +1610,32 @@ object StudioRuntime {
                 } else {
                     val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
                     allChips.add(ChatToolChip(name = "gemini", label = lastModelUsed, status = "done"))
+                    val bodyText = aggregatedReplyText()
                     val finalText = when {
-                        replyParts.isNotEmpty() -> replyParts.joinToString("\n\n").trim()
+                        bodyText.isNotBlank() && continuationState == null -> bodyText
+                        bodyText.isNotBlank() && continuationState != null -> bodyText
                         pendingPoll != null -> pendingPoll!!.question
-                        else -> "Done — updated your project timeline."
+                        continuationState != null -> "Paused after ${continuationState!!.stepIndex} step(s): ${continuationState!!.reason}. Tap Continue below to pick up right where I stopped."
+                        else -> "Done — updated your project."
                     }
-                    updateLiveCard(
+                    if (bodyText.isBlank() && pendingPoll == null && finalText.isNotBlank()) {
+                        upsertBlock(
+                            ChatTimelineBlock(
+                                id = "blk_tx_end_${System.currentTimeMillis()}",
+                                kind = ChatBlockKind.TEXT,
+                                content = finalText,
+                                status = if (continuationState != null) "err" else "done",
+                            ),
+                        )
+                    }
+                    publishLiveCard(
                         isStreaming = false,
                         textOverride = finalText,
                         error = false,
                         finalSeconds = elapsed,
                         poll = pendingPoll,
+                        continuation = continuationState,
+                        persistNow = true,
                     )
                     maybeNotifyBackgroundResult(
                         projectId = projectId,
@@ -1197,34 +1646,62 @@ object StudioRuntime {
                 }
             } catch (ce: CancellationException) {
                 val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
-                val partial = replyParts.joinToString("\n\n").trim()
-                val stoppedText = if (partial.isNotBlank()) {
-                    "$partial\n\n*(Stopped)*"
-                } else {
-                    "Stopped before response completed."
+                // Finalize any still-running blocks as interrupted
+                blocks.replaceAll { blk ->
+                    if (blk.status == "run") blk.copy(status = "done") else blk
                 }
-                updateLiveCard(
+                val partial = aggregatedReplyText()
+                val stoppedText = partial.ifBlank { "Paused before response completed." }
+                val stopCont = ChatContinuationState(
+                    canResume = true,
+                    reason = "Stopped mid-run",
+                    stepIndex = actionCounter,
+                    completedSummary = modifiedSet.joinToString(", ").ifBlank {
+                        if (actionCounter > 0) "Completed $actionCounter action(s)" else "Partial progress saved"
+                    },
+                    originalPrompt = lastUserText,
+                )
+                publishLiveCard(
                     isStreaming = false,
                     textOverride = stoppedText,
                     error = false,
                     finalSeconds = elapsed,
                     poll = pendingPoll,
+                    continuation = stopCont,
+                    persistNow = true,
                 )
             } catch (t: Throwable) {
                 val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
                 val msg = t.message?.takeIf { it.isNotBlank() } ?: "Unexpected error contacting Gemini."
+                blocks.replaceAll { blk ->
+                    if (blk.status == "run") blk.copy(status = "err", detail = msg) else blk
+                }
                 allChips.add(ChatToolChip(name = "gemini", label = "Failed", status = "err"))
-                updateLiveCard(
+                val hasProgress = anyTurnSucceeded || blocks.any { it.kind == ChatBlockKind.ACTION || it.kind == ChatBlockKind.TEXT }
+                val errCont = if (hasProgress) {
+                    ChatContinuationState(
+                        canResume = true,
+                        reason = msg.take(120),
+                        stepIndex = actionCounter,
+                        completedSummary = modifiedSet.joinToString(", ").ifBlank { "Completed $actionCounter step(s)" },
+                        originalPrompt = lastUserText,
+                    )
+                } else {
+                    null
+                }
+                publishLiveCard(
                     isStreaming = false,
-                    textOverride = msg,
-                    error = true,
+                    textOverride = if (hasProgress) aggregatedReplyText().ifBlank { msg } else msg,
+                    error = !hasProgress,
                     finalSeconds = elapsed,
+                    continuation = errCont,
+                    persistNow = true,
                 )
                 maybeNotifyBackgroundResult(
                     projectId = projectId,
                     summary = msg,
                     needsAction = false,
-                    isError = true,
+                    isError = !hasProgress,
                 )
             } finally {
                 if (activeJobs[projectId] === launchedJob) {

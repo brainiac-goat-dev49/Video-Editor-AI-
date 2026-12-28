@@ -120,6 +120,7 @@ fun EditorVoiceOverlayPanel(
 
     val modelStatuses = remember { mutableStateMapOf<String, OfflineModelStatus>() }
     val downloadProgress = remember { mutableStateMapOf<String, Int>() }
+    val downloadStages = remember { mutableStateMapOf<String, String>() }
     val downloadJobs = remember { mutableStateMapOf<String, Job>() }
 
     var bookmarkedIds by remember { mutableStateOf(engine.loadBookmarkedVoiceIds()) }
@@ -140,12 +141,16 @@ fun EditorVoiceOverlayPanel(
     fun startDownload(spec: OfflineVoiceModelSpec) {
         if (downloadJobs[spec.id]?.isActive == true) return
         downloadProgress[spec.id] = 0
+        downloadStages[spec.id] = "Starting…"
         downloadJobs[spec.id] = scope.launch {
-            val res = engine.downloadOfflineModel(spec) { pct, _, _ ->
-                downloadProgress[spec.id] = pct
-            }
+            val res = engine.downloadOfflineModel(
+                spec = spec,
+                onStage = { stage -> downloadStages[spec.id] = stage },
+                onProgress = { pct, _, _ -> downloadProgress[spec.id] = pct },
+            )
             downloadJobs.remove(spec.id)
             downloadProgress.remove(spec.id)
+            downloadStages.remove(spec.id)
             res.onSuccess {
                 refreshVoicesAndModels()
                 viewModel.showToast("${spec.name} ready offline!")
@@ -213,11 +218,15 @@ fun EditorVoiceOverlayPanel(
     var isRecordingSample by remember { mutableStateOf(false) }
     var recordingElapsedMs by remember { mutableIntStateOf(0) }
     var pendingSampleUri by remember { mutableStateOf("") }
+    var pendingRawSourceUri by remember { mutableStateOf("") }
+    var pendingSourceTotalSec by remember { mutableFloatStateOf(0f) }
+    var pendingWindowOffsetSec by remember { mutableFloatStateOf(0f) }
     var pendingSampleLabel by remember { mutableStateOf("") }
     var pendingSampleKind by remember { mutableStateOf("") }
     var sampleAnalysis by remember { mutableStateOf<SampleAnalysisResult?>(null) }
     var playingSampleUri by remember { mutableStateOf<String?>(null) }
     var cloneName by remember { mutableStateOf("") }
+    var cloneDesc by remember { mutableStateOf("") }
     var showCloneDropdown by remember { mutableStateOf(false) }
 
     val avMedia = remember(project.mediaLibrary, project.clips) {
@@ -245,22 +254,32 @@ fun EditorVoiceOverlayPanel(
     }
 
     var isBusy by remember { mutableStateOf(false) }
+    var isPreviewBusy by remember { mutableStateOf(false) }
     var isDictating by remember { mutableStateOf(false) }
     var showMicRationale by remember { mutableStateOf(false) }
     var micPurposeIsClone by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("") }
 
     fun attachSampleUri(uriStr: String, label: String, kind: String) {
+        pendingRawSourceUri = uriStr
         pendingSampleUri = uriStr
         pendingSampleLabel = label
         pendingSampleKind = kind
-        statusMsg = "Listening & analyzing sample…"
+        statusMsg = "Finding cleanest 12s speech window & converting to 24 kHz WAV…"
         scope.launch {
             val analysis = engine.analyzeSampleForClone(uriStr)
             sampleAnalysis = analysis
+            if (analysis.trimmedWavUri.isNotBlank()) {
+                pendingSampleUri = analysis.trimmedWavUri
+            }
+            pendingWindowOffsetSec = analysis.trimmedOffsetSec
+            pendingSourceTotalSec = maxOf(
+                analysis.trimmedDurationSec + analysis.trimmedOffsetSec,
+                analysis.durationMs / 1000f,
+            )
             editRate = analysis.suggestedRate
             editPitch = analysis.suggestedPitch
-            statusMsg = "Sample ready: ${analysis.summary}"
+            statusMsg = "Clean sample ready: ${analysis.summary}"
         }
     }
 
@@ -287,8 +306,8 @@ fun EditorVoiceOverlayPanel(
         val selectedSttOpt = sttOptions.firstOrNull { it.id == selectedSttModelId } ?: sttOptions.first()
         val sttNote = when {
             selectedSttOpt.isBuiltIn -> "Listening offline ($editLang · Android Speech)..."
-            modelStatuses[selectedSttOpt.id]?.installed == true -> "Listening ($editLang · Android Speech; ${selectedSttOpt.name} weights saved)..."
-            else -> "Listening ($editLang · Android Speech)..."
+            modelStatuses[selectedSttOpt.id]?.installed == true -> "Live mic uses Android Speech; open Auto Captions → Transcribe for offline ${selectedSttOpt.name}."
+            else -> "Live mic uses Android Speech — download ${selectedSttOpt.name} for offline file transcription."
         }
         statusMsg = sttNote
         engine.startDictation(
@@ -368,6 +387,41 @@ fun EditorVoiceOverlayPanel(
         }
     }
 
+    fun runRealPreview(text: String, profile: VoiceCloneProfile, modelId: String = selectedTtsModelId) {
+        if (playingSampleUri != null && playingSampleUri?.contains("voice_previews") == true) {
+            engine.stopSamplePlayback()
+            playingSampleUri = null
+            statusMsg = "Preview stopped"
+            return
+        }
+        if (isPreviewBusy) return
+        val cleanText = text.trim().ifBlank { "Hello, this is a real generated preview of ${profile.name}." }
+        isPreviewBusy = true
+        statusMsg = "Generating real preview WAV (${profile.name})…"
+        scope.launch {
+            val res = engine.generatePreviewWav(
+                text = cleanText,
+                profile = profile,
+                selectedTtsModelId = modelId,
+                onChunkProgress = { done, total ->
+                    if (total > 1) statusMsg = "Generating preview ($done/$total)…"
+                },
+            )
+            isPreviewBusy = false
+            if (res.ok && res.localUri.isNotBlank()) {
+                playingSampleUri = res.localUri
+                statusMsg = "Playing preview · ${res.engineUsed} (${fmtSec(res.estimatedDurationMs)})"
+                engine.playSampleUri(res.localUri) { ok, msg ->
+                    playingSampleUri = null
+                    statusMsg = if (ok) "Preview ready · ${res.engineUsed}" else msg
+                }
+            } else {
+                statusMsg = res.error.ifBlank { "Could not generate preview." }
+                viewModel.showToast(statusMsg.take(64))
+            }
+        }
+    }
+
     fun buildActiveVoiceProfile(): VoiceCloneProfile {
         return activeSavedProfile?.copy(
             pitch = editPitch,
@@ -383,6 +437,7 @@ fun EditorVoiceOverlayPanel(
             styleHint = styleHint.trim().ifEmpty { activeCatalogVoice?.genderOrStyle ?: "Default" },
             deviceVoiceName = activeCatalogVoice?.deviceVoiceName,
             engineId = selectedTtsModelId,
+            sampleUri = if (selectedTtsModelId == "pocket-tts-clone") pendingSampleUri else "",
         )
     }
 
@@ -498,8 +553,8 @@ fun EditorVoiceOverlayPanel(
                                         selectedCatalogVoiceId = nextVoices.firstOrNull()?.id.orEmpty()
                                         statusMsg = when {
                                             opt.isBuiltIn -> "Switched to $ttsEngineLabel ($offlineVoiceCount offline voices loaded)."
-                                            st?.installed == true -> "${opt.name}: showing ${nextVoices.size} model voices (renders via $ttsEngineLabel until ONNX runtime is bundled)."
-                                            else -> "${opt.name}: showing ${nextVoices.size} model voices — tap Get to download offline weights."
+                                            st?.installed == true -> "${opt.name}: ready offline (${nextVoices.size} voices). Previews & clips use real sherpa-onnx synthesis."
+                                            else -> "${opt.name}: tap Get to download free offline weights (never silently swaps to Android TTS)."
                                         }
                                     },
                                 )
@@ -553,9 +608,9 @@ fun EditorVoiceOverlayPanel(
                                         engine.setSelectedSttModelId(opt.id)
                                         showSttDropdown = false
                                         statusMsg = when {
-                                            opt.isBuiltIn -> "Using Android Offline Speech Recognition."
-                                            st?.installed == true -> "${opt.name} weights ready (dictation runs via Android offline speech until ONNX runtime is bundled)."
-                                            else -> "${opt.name} selected — tap Get to save weights offline."
+                                            opt.isBuiltIn -> "Using Android Offline Speech Recognition for live mic."
+                                            st?.installed == true -> "${opt.name} ready — use Auto Captions → Transcribe (Whisper) for real offline video/audio captions."
+                                            else -> "${opt.name} selected — tap Get to download free offline Whisper weights."
                                         }
                                     },
                                 )
@@ -772,7 +827,16 @@ fun EditorVoiceOverlayPanel(
                                 var lastEngine = ""
                                 var firstErr = ""
                                 lines.forEachIndexed { idx, line ->
-                                    val res = engine.synthesizeToTimelineWav(line, chosen, selectedTtsModelId)
+                                    val res = engine.synthesizeToTimelineWav(
+                                        text = line,
+                                        profile = chosen,
+                                        selectedTtsModelId = selectedTtsModelId,
+                                        onChunkProgress = { done, total ->
+                                            if (total > 1) {
+                                                statusMsg = "Synthesizing line ${idx + 1}/${lines.size} · chunk $done/$total…"
+                                            }
+                                        },
+                                    )
                                     if (res.ok) {
                                         created++
                                         lastEngine = res.engineUsed
@@ -806,15 +870,19 @@ fun EditorVoiceOverlayPanel(
                             }
                         },
                     )
+                    val isPreviewPlaying = playingSampleUri?.contains("voice_previews") == true
                     StudioGhostButton(
-                        label = "Preview",
-                        icon = StudioIcons.Play,
+                        label = when {
+                            isPreviewBusy -> "Generating…"
+                            isPreviewPlaying -> "Stop Preview"
+                            else -> "Preview"
+                        },
+                        icon = if (isPreviewPlaying) StudioIcons.Pause else StudioIcons.Play,
                         compact = true,
+                        modifier = Modifier.testTag("vo_preview_btn"),
                         onClick = {
                             val chosen = buildActiveVoiceProfile()
-                            engine.previewSpeech(scriptText.ifBlank { "Hello, this is a preview of ${chosen.name}." }, chosen) { _, msg ->
-                                statusMsg = msg
-                            }
+                            runRealPreview(scriptText, chosen, selectedTtsModelId)
                         },
                     )
                     StudioGhostButton(
@@ -833,7 +901,7 @@ fun EditorVoiceOverlayPanel(
 
                 if (statusMsg.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (isBusy || isDictating) {
+                        if (isBusy || isPreviewBusy || isDictating) {
                             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, color = VOICE_TEAL)
                         }
                         Text(statusMsg, fontSize = 11.sp, color = palette.mut, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -936,23 +1004,90 @@ fun EditorVoiceOverlayPanel(
                         }
 
                         if (pendingSampleUri.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                StudioGhostButton(
-                                    label = if (playingSampleUri == pendingSampleUri) "Stop" else "Play Sample",
-                                    icon = if (playingSampleUri == pendingSampleUri) StudioIcons.Pause else StudioIcons.Play,
-                                    compact = true,
-                                    onClick = { toggleSamplePlay(pendingSampleUri) },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    StudioGhostButton(
+                                        label = if (playingSampleUri == pendingSampleUri) "Stop" else "Play Sample",
+                                        icon = if (playingSampleUri == pendingSampleUri) StudioIcons.Pause else StudioIcons.Play,
+                                        compact = true,
+                                        onClick = { toggleSamplePlay(pendingSampleUri) },
+                                    )
+                                    StudioGhostButton(
+                                        label = if (isPreviewBusy) "Generating…" else "Test Clone Voice",
+                                        icon = StudioIcons.Mic,
+                                        compact = true,
+                                        modifier = Modifier.testTag("vo_test_clone_btn"),
+                                        onClick = {
+                                            val testProf = buildActiveVoiceProfile().copy(
+                                                name = cloneName.trim().ifBlank { pendingSampleLabel.substringBeforeLast(".").ifBlank { "Clone Preview" } },
+                                                sampleUri = pendingSampleUri,
+                                            )
+                                            runRealPreview(
+                                                text = scriptText.ifBlank { "This is a real generated preview of my cloned voice." },
+                                                profile = testProf,
+                                                modelId = "pocket-tts-clone",
+                                            )
+                                        },
+                                    )
+                                }
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(pendingSampleLabel.ifBlank { "Sample" }, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.txt, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(sampleAnalysis?.summary ?: "Ready ($pendingSampleKind)", fontSize = 10.sp, color = VOICE_TEAL, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val isShort = (sampleAnalysis?.trimmedDurationSec ?: 0f) in 0.1f..4.99f
+                                    Text(
+                                        sampleAnalysis?.summary ?: "Ready ($pendingSampleKind)",
+                                        fontSize = 10.sp,
+                                        color = if (isShort) VOICE_AMBER else VOICE_TEAL,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (pendingSourceTotalSec > 13f && pendingRawSourceUri.isNotBlank()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        val maxStart = (pendingSourceTotalSec - 12f).coerceAtLeast(1f)
+                                        Text(
+                                            "Auto-picked cleanest 12s window · Start at ${String.format(Locale.US, "%.1fs", pendingWindowOffsetSec)}",
+                                            fontSize = 9.5.sp,
+                                            color = palette.mut,
+                                        )
+                                        Slider(
+                                            value = pendingWindowOffsetSec.coerceIn(0f, maxStart),
+                                            onValueChange = { pendingWindowOffsetSec = it },
+                                            onValueChangeFinished = {
+                                                scope.launch {
+                                                    statusMsg = "Re-trimming 12s WAV window…"
+                                                    val updated = engine.retrimSampleAtOffset(pendingRawSourceUri, pendingWindowOffsetSec)
+                                                    if (updated != null) {
+                                                        sampleAnalysis = sampleAnalysis?.copy(
+                                                            durationMs = updated.durationMs,
+                                                            summary = updated.summary,
+                                                            trimmedWavUri = updated.trimmedWavUri,
+                                                            trimmedOffsetSec = updated.trimmedOffsetSec,
+                                                            trimmedDurationSec = updated.trimmedDurationSec,
+                                                            speechCoveragePct = updated.speechCoveragePct,
+                                                        ) ?: updated
+                                                        pendingSampleUri = updated.trimmedWavUri
+                                                        statusMsg = "Updated sample: ${updated.summary}"
+                                                    }
+                                                }
+                                            },
+                                            valueRange = 0f..maxStart,
+                                            colors = SliderDefaults.colors(thumbColor = VOICE_TEAL, activeTrackColor = VOICE_TEAL),
+                                        )
+                                    }
                                 }
                             }
                         }
+
+                        StudioInputField(
+                            value = cloneDesc,
+                            onValueChange = { cloneDesc = it },
+                            placeholder = "Optional notes (e.g. calm documentary narrator)",
+                            singleLine = true,
+                        )
 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StudioInputField(
@@ -975,7 +1110,7 @@ fun EditorVoiceOverlayPanel(
                                         languageTag = editLang,
                                         pitch = editPitch,
                                         rate = editRate,
-                                        styleHint = sampleAnalysis?.summary ?: "Custom voice profile",
+                                        styleHint = cloneDesc.trim().ifBlank { sampleAnalysis?.summary ?: "Custom voice profile" },
                                         deviceVoiceName = activeCatalogVoice?.deviceVoiceName,
                                         engineId = selectedTtsModelId,
                                         sampleUri = pendingSampleUri,
@@ -988,6 +1123,7 @@ fun EditorVoiceOverlayPanel(
                                     selectedProfileId = created.id
                                     engine.saveProfiles(updated)
                                     cloneName = ""
+                                    cloneDesc = ""
                                     viewModel.showToast("Saved cloned profile \"$nm\"")
                                 },
                             )
@@ -1157,10 +1293,13 @@ fun EditorVoiceOverlayPanel(
                                             rate = v.rate,
                                             deviceVoiceName = v.deviceVoiceName,
                                             engineId = v.engineModelId,
+                                            sampleUri = if (v.engineModelId == "pocket-tts-clone") pendingSampleUri else "",
                                         )
-                                        engine.previewSpeech(scriptText.ifBlank { "Sample voice preview." }, testProfile) { _, msg ->
-                                            statusMsg = msg
-                                        }
+                                        runRealPreview(
+                                            text = scriptText.ifBlank { "Hello, this is a preview of ${v.name}." },
+                                            profile = testProfile,
+                                            modelId = v.engineModelId,
+                                        )
                                     },
                                 ) {
                                     Icon(StudioIcons.Play, contentDescription = "Preview ${v.name}", tint = VOICE_TEAL, modifier = Modifier.size(16.dp))
@@ -1368,9 +1507,15 @@ fun EditorVoiceOverlayPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                val stageLabel = downloadStages[spec.id].orEmpty()
                                 if (isDownloading) {
                                     Text(
-                                        if (prog != null && prog >= 0) "Downloading $prog%..." else "Downloading...",
+                                        when {
+                                            stageLabel.startsWith("Extracting", ignoreCase = true) -> stageLabel
+                                            prog != null && prog >= 0 -> "Downloading $prog%..."
+                                            stageLabel.isNotBlank() -> stageLabel
+                                            else -> "Downloading..."
+                                        },
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = VOICE_TEAL,
@@ -1383,6 +1528,7 @@ fun EditorVoiceOverlayPanel(
                                             downloadJobs[spec.id]?.cancel()
                                             downloadJobs.remove(spec.id)
                                             downloadProgress.remove(spec.id)
+                                            downloadStages.remove(spec.id)
                                             viewModel.showToast("Download cancelled")
                                         },
                                     )

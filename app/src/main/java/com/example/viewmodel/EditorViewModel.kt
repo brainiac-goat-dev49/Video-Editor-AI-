@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -110,6 +111,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _safeAreaEnabled = MutableStateFlow(false)
     val safeAreaEnabled: StateFlow<Boolean> = _safeAreaEnabled.asStateFlow()
 
+    private val _snapEnabled = MutableStateFlow(true)
+    val snapEnabled: StateFlow<Boolean> = _snapEnabled.asStateFlow()
+
+    private val _magneticEnabled = MutableStateFlow(false)
+    val magneticEnabled: StateFlow<Boolean> = _magneticEnabled.asStateFlow()
+
+    private val _linkageEnabled = MutableStateFlow(true)
+    val linkageEnabled: StateFlow<Boolean> = _linkageEnabled.asStateFlow()
+
+    private val _clipboardClip = MutableStateFlow<TimelineClip?>(null)
+    val clipboardClip: StateFlow<TimelineClip?> = _clipboardClip.asStateFlow()
+
+    // Preview quality: 0 = Full, 1 = Half, 2 = Quarter (Concat-inspired monitor tier)
+    private val _previewQuality = MutableStateFlow(0)
+    val previewQuality: StateFlow<Int> = _previewQuality.asStateFlow()
+
+    // Source preview mode: shows a media library item directly on the monitor before adding
+    private val _previewSource = MutableStateFlow<ProjectMediaItem?>(null)
+    val previewSource: StateFlow<ProjectMediaItem?> = _previewSource.asStateFlow()
+
     private val _isChatGenerating = MutableStateFlow(false)
     val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
 
@@ -151,6 +172,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         StudioRuntime.activeEditorProjectId.value = _currentProject.value.id
+
+        viewModelScope.launch {
+            AppUpdateManager.installEvents.collect { evt ->
+                when (evt) {
+                    is com.example.data.AppInstallEvent.PendingUserAction -> {
+                        _updateState.update {
+                            it.copy(
+                                installPhase = AppUpdateInstallPhase.INSTALLING,
+                                installStatusMessage = evt.statusMessage,
+                                installError = null,
+                            )
+                        }
+                    }
+                    is com.example.data.AppInstallEvent.Success -> {
+                        _updateState.update {
+                            it.copy(
+                                installPhase = AppUpdateInstallPhase.INSTALLED,
+                                installStatusMessage = evt.statusMessage,
+                                hasUpdate = false,
+                                installError = null,
+                            )
+                        }
+                        showToast("Update installed!")
+                    }
+                    is com.example.data.AppInstallEvent.Failure -> {
+                        _updateState.update {
+                            it.copy(
+                                installPhase = AppUpdateInstallPhase.FAILED,
+                                signatureMismatch = it.signatureMismatch || evt.isSignatureConflict,
+                                installError = evt.message,
+                                installStatusMessage = "",
+                            )
+                        }
+                        showToast(if (evt.isSignatureConflict) "Signature mismatch — uninstall old copy once" else evt.message)
+                    }
+                }
+            }
+        }
 
         viewModelScope.launch {
             StudioRuntime.projects.collect { list ->
@@ -286,7 +345,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!ok) showToast("Unable to open browser")
     }
 
-    fun startInAppUpdateInstall() {
+    fun startInAppUpdateInstall(showModal: Boolean = true) {
         val release = _updateState.value.latestRelease
         if (release == null) {
             showToast("Check for an update first")
@@ -296,7 +355,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (apkUrl == null) {
             _updateState.update {
                 it.copy(
-                    showInstallModal = true,
+                    showInstallModal = showModal,
                     installPhase = AppUpdateInstallPhase.FAILED,
                     installError = "No APK asset is attached to ${release.versionTag}.",
                     downloadProgress = 0f,
@@ -307,7 +366,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!StudioRuntime.networkMonitor.checkCurrentlyOnline()) {
             _updateState.update {
                 it.copy(
-                    showInstallModal = true,
+                    showInstallModal = showModal,
                     installPhase = AppUpdateInstallPhase.FAILED,
                     installError = "Offline — connect to the internet to download ${release.versionTag}.",
                     downloadProgress = 0f,
@@ -320,35 +379,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val existingPath = _updateState.value.downloadedApkPath
         val existingFile = existingPath?.let(::File)?.takeIf { it.exists() && it.length() > 64_000L }
         if (existingFile != null && existingFile.name.contains(release.versionTag.replace(Regex("[^a-zA-Z0-9._-]+"), "_"))) {
-            val size = existingFile.length()
-            val canInstall = AppUpdateManager.canRequestPackageInstalls(getApplication())
-            _updateState.update {
-                it.copy(
-                    showInstallModal = true,
-                    downloadProgress = 1f,
-                    downloadedBytes = size,
-                    totalBytes = size,
-                    downloadedApkPath = existingFile.absolutePath,
-                    installError = null,
-                    autoPromptedUnknownSources = false,
-                    installPhase = if (canInstall) AppUpdateInstallPhase.READY_TO_INSTALL else AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION,
-                )
-            }
-            if (canInstall) {
-                launchDownloadedApkInstaller()
-            }
+            verifyAndProceedWithApk(existingFile, showModal = showModal)
             return
         }
 
         apkDownloadJob?.cancel()
         _updateState.update {
             it.copy(
-                showInstallModal = true,
+                showInstallModal = showModal,
                 installPhase = AppUpdateInstallPhase.DOWNLOADING,
                 downloadProgress = 0f,
                 downloadedBytes = 0L,
                 totalBytes = release.apkSizeBytes.coerceAtLeast(0L),
                 downloadedApkPath = null,
+                downloadedCertSha256 = "",
+                downloadedVersionName = "",
+                downloadedVersionCode = 0,
+                installStatusMessage = "Downloading ${release.versionTag} directly in-app…",
                 installError = null,
                 autoPromptedUnknownSources = false,
             )
@@ -370,32 +417,89 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             dlResult.onSuccess { file ->
-                val canInstall = AppUpdateManager.canRequestPackageInstalls(getApplication())
-                val len = file.length()
-                _updateState.update { cur ->
-                    cur.copy(
-                        downloadProgress = 1f,
-                        downloadedBytes = len,
-                        totalBytes = len,
-                        downloadedApkPath = file.absolutePath,
-                        installError = null,
-                        installPhase = if (canInstall) {
-                            AppUpdateInstallPhase.READY_TO_INSTALL
-                        } else {
-                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION
-                        },
-                    )
-                }
-                if (canInstall) {
-                    launchDownloadedApkInstaller()
-                }
+                verifyAndProceedWithApk(file, showModal = showModal)
             }.onFailure { err ->
                 _updateState.update { cur ->
                     cur.copy(
                         installPhase = AppUpdateInstallPhase.FAILED,
                         installError = err.message ?: "Failed to download APK",
+                        installStatusMessage = "",
                     )
                 }
+            }
+        }
+    }
+
+    private fun verifyAndProceedWithApk(file: File, showModal: Boolean) {
+        _updateState.update { cur ->
+            cur.copy(
+                showInstallModal = showModal || cur.showInstallModal,
+                installPhase = AppUpdateInstallPhase.VERIFYING,
+                downloadProgress = 1f,
+                downloadedBytes = file.length(),
+                totalBytes = file.length(),
+                downloadedApkPath = file.absolutePath,
+                installStatusMessage = "Verifying package & signing certificate…",
+                installError = null,
+            )
+        }
+        viewModelScope.launch {
+            val apkInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                AppUpdateManager.inspectDownloadedApk(getApplication(), file)
+            }
+            val installedCert = _updateState.value.installedCertSha256
+            val sigMismatch = apkInfo != null && AppUpdateManager.isSignatureMismatch(installedCert, apkInfo.certSha256)
+            val pkgMismatch = apkInfo != null && apkInfo.packageName.isNotBlank() &&
+                apkInfo.packageName != getApplication<Application>().packageName
+            val canInstall = AppUpdateManager.canRequestPackageInstalls(getApplication())
+
+            if (pkgMismatch) {
+                _updateState.update { cur ->
+                    cur.copy(
+                        installPhase = AppUpdateInstallPhase.FAILED,
+                        downloadedCertSha256 = apkInfo?.certSha256.orEmpty(),
+                        installError = "Package ID mismatch (${apkInfo?.packageName}). Refusing unsafe install.",
+                        installStatusMessage = "",
+                    )
+                }
+                return@launch
+            }
+
+            if (sigMismatch) {
+                _updateState.update { cur ->
+                    cur.copy(
+                        installPhase = AppUpdateInstallPhase.FAILED,
+                        signatureMismatch = true,
+                        downloadedCertSha256 = apkInfo?.certSha256.orEmpty(),
+                        downloadedVersionName = apkInfo?.versionName.orEmpty(),
+                        downloadedVersionCode = apkInfo?.versionCode ?: 0,
+                        installError = "Signing key mismatch: installed ${AppUpdateManager.shortFingerprint(installedCert)} vs update ${AppUpdateManager.shortFingerprint(apkInfo?.certSha256)}. Android requires uninstalling the old copy once before installing this key.",
+                        installStatusMessage = "",
+                    )
+                }
+                return@launch
+            }
+
+            _updateState.update { cur ->
+                cur.copy(
+                    signatureMismatch = false,
+                    downloadedCertSha256 = apkInfo?.certSha256.orEmpty(),
+                    downloadedVersionName = apkInfo?.versionName.orEmpty(),
+                    downloadedVersionCode = apkInfo?.versionCode ?: 0,
+                    installPhase = if (canInstall) {
+                        AppUpdateInstallPhase.READY_TO_INSTALL
+                    } else {
+                        AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION
+                    },
+                    installStatusMessage = if (canInstall) {
+                        "Verified signature match (${AppUpdateManager.shortFingerprint(apkInfo?.certSha256 ?: installedCert)}) — starting installer…"
+                    } else {
+                        "Allow installs from this source to finish updating in-app."
+                    },
+                )
+            }
+            if (canInstall) {
+                launchDownloadedApkInstaller()
             }
         }
     }
@@ -406,7 +510,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onReturnFromUnknownSourcesSettings() {
         val state = _updateState.value
-        if (!state.showInstallModal) return
         if (state.installPhase != AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION) return
         if (AppUpdateManager.canRequestPackageInstalls(getApplication())) {
             _updateState.update { it.copy(installPhase = AppUpdateInstallPhase.READY_TO_INSTALL) }
@@ -433,12 +536,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        AppUpdateManager.launchPackageInstaller(getApplication(), file).onFailure { err ->
-            _updateState.update {
-                it.copy(
-                    installPhase = AppUpdateInstallPhase.FAILED,
-                    installError = err.message ?: "Unable to launch package installer",
-                )
+        _updateState.update {
+            it.copy(
+                installPhase = AppUpdateInstallPhase.INSTALLING,
+                installStatusMessage = "Staging package in Android installer…",
+                installError = null,
+            )
+        }
+        viewModelScope.launch {
+            val sessionRes = AppUpdateManager.installApkWithSession(getApplication(), file)
+            sessionRes.onFailure {
+                // Fallback to standard FileProvider ACTION_VIEW installer if Session API fails
+                AppUpdateManager.launchPackageInstaller(getApplication(), file).onFailure { err ->
+                    _updateState.update { cur ->
+                        cur.copy(
+                            installPhase = AppUpdateInstallPhase.FAILED,
+                            installError = err.message ?: "Unable to launch package installer",
+                            installStatusMessage = "",
+                        )
+                    }
+                }
             }
         }
     }
@@ -456,6 +573,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 downloadProgress = 0f,
                 downloadedBytes = 0L,
                 totalBytes = 0L,
+                installStatusMessage = "",
                 installError = null,
                 autoPromptedUnknownSources = false,
             )
@@ -692,7 +810,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return newProj
     }
 
-    fun saveClipperSequenceToTimeline(
+    fun buildClipperVideoProject(
         prompt: String,
         stylePreset: String,
         aspectRatio: String,
@@ -700,6 +818,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         sources: List<com.example.data.ClipperSource>,
         clips: List<com.example.data.ClipperClip>,
         music: com.example.data.ClipperMusicTrack?,
+        includeCaptions: Boolean = false,
     ): VideoProject {
         val pTitle = if (prompt.isNotBlank()) {
             "AI Clip: ${prompt.trim().take(32)}"
@@ -712,6 +831,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         clips.forEachIndexed { idx, cc ->
             val src = sourceMap[cc.sourceId] ?: sources.firstOrNull()
             val durMs = (cc.effectiveDurationSec * 1000f).toLong().coerceAtLeast(400L)
+            val normAnim = when (cc.transition) {
+                "zoomIn" -> "zoom_in"
+                "slideLeft" -> "slide_left"
+                "fade" -> "fade_in"
+                "glitch" -> "glitch_in"
+                "blur" -> "blur_in"
+                else -> cc.transition
+            }
             timelineClips.add(
                 TimelineClip(
                     id = "cl_${System.currentTimeMillis()}_$idx",
@@ -723,14 +850,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     colorHex = if (src?.kind == "video") "#2563eb" else "#4f46e5",
                     speed = cc.speed,
                     scale = cc.scale.toFloat(),
+                    opacity = cc.opacity.coerceIn(0.05f, 1f),
+                    blendMode = cc.blendMode,
                     fx = cc.fx,
                     maskShape = cc.mask,
-                    animation = cc.transition,
+                    animation = normAnim,
                     mediaUri = src?.uri ?: src?.thumbUri,
                     mediaKind = src?.kind.orEmpty(),
                     thumbUri = src?.thumbUri?.takeIf { it.isNotBlank() },
                 ),
             )
+            if (includeCaptions) {
+                val capTxt = cc.reason.ifBlank { cc.title }.take(46)
+                if (capTxt.isNotBlank()) {
+                    timelineClips.add(
+                        TimelineClip(
+                            id = "cl_cap_${System.currentTimeMillis()}_$idx",
+                            trackType = TrackType.TEXT,
+                            trackId = "T1",
+                            name = capTxt.take(18),
+                            startTimeMs = cursorMs,
+                            durationMs = durMs,
+                            colorHex = "#9333ea",
+                            textContent = capTxt,
+                            textColor = "#ffffff",
+                            textBg = "rgba(2,6,23,.78)",
+                            fontSize = 24,
+                            y = 82f,
+                        ),
+                    )
+                }
+            }
             cursorMs += durMs
         }
         if (music != null) {
@@ -745,31 +895,63 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     colorHex = "#0f766e",
                     volume = 0.85f,
                     mediaUri = music.uri,
+                    mediaKind = "audio",
                 ),
             )
         }
         val totalDur = cursorMs.coerceAtLeast(5000L)
+        return VideoProject(
+            id = "clipper_preview_${System.currentTimeMillis()}",
+            title = pTitle,
+            folder = filterFolder.value.ifBlank { "General" },
+            aspectRatio = aspectRatio,
+            durationMs = totalDur,
+            clips = timelineClips,
+            mediaCount = timelineClips.size,
+        )
+    }
+
+    fun saveClipperSequenceToTimeline(
+        prompt: String,
+        stylePreset: String,
+        aspectRatio: String,
+        directorNote: String,
+        sources: List<com.example.data.ClipperSource>,
+        clips: List<com.example.data.ClipperClip>,
+        music: com.example.data.ClipperMusicTrack?,
+        includeCaptions: Boolean = false,
+    ): VideoProject {
+        val draft = buildClipperVideoProject(
+            prompt = prompt,
+            stylePreset = stylePreset,
+            aspectRatio = aspectRatio,
+            directorNote = directorNote,
+            sources = sources,
+            clips = clips,
+            music = music,
+            includeCaptions = includeCaptions,
+        )
         val noteMsg = if (directorNote.isNotBlank()) {
             ChatMessage(
                 id = "ai_clip_${System.currentTimeMillis()}",
                 role = ChatRole.AI,
-                text = "AI Clipper Sequence Imported\n\n$directorNote\n\n• Clips: ${clips.size}\n• Total Duration: ${com.example.data.formatClipperMmSs(totalDur / 1000f)}\n• Aspect Ratio: $aspectRatio",
+                text = "AI Clipper Sequence Imported\n\n$directorNote\n\n• Clips: ${clips.size}\n• Total Duration: ${com.example.data.formatClipperMmSs(draft.durationMs / 1000f)}\n• Aspect Ratio: $aspectRatio",
             )
         } else {
             null
         }
         val proj = createNewProject(
-            title = pTitle,
-            folder = filterFolder.value.ifBlank { "General" },
-            aspectRatio = aspectRatio,
-            initialDurationMs = totalDur,
-            seedClips = timelineClips,
+            title = draft.title,
+            folder = draft.folder,
+            aspectRatio = draft.aspectRatio,
+            initialDurationMs = draft.durationMs,
+            seedClips = draft.clips,
             initialMessages = if (noteMsg != null) 1 else 0,
         )
         if (noteMsg != null) {
             updateCurrentProjectAndList { p -> p.copy(messages = listOf(noteMsg), messageCount = 1) }
         }
-        timelineClips.firstOrNull()?.let { _selectedClipId.value = it.id }
+        draft.clips.firstOrNull()?.let { _selectedClipId.value = it.id }
         showToast("Saved ${clips.size} clips to Workspace Timeline!")
         return proj
     }
@@ -952,6 +1134,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         StudioRuntime.startAiConversation(projId)
     }
 
+    fun continueAiMessage(messageId: String) {
+        val projId = _currentProject.value.id
+        if (StudioRuntime.isProjectGenerating(projId)) return
+        if (!isOnline.value) {
+            showToast("Reconnect to continue AI task")
+            return
+        }
+        StudioRuntime.continueAiConversation(projId, messageId)
+    }
+
     fun addScrapedContextToChat(title: String, url: String, content: String) {
         val projId = _currentProject.value.id
         val excerpt = content.trim().take(6000)
@@ -1091,11 +1283,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addOrUpdateScript(title: String, kind: String, body: String, existingId: String? = null): String {
         val cleanTitle = title.trim().ifEmpty { "Untitled note" }.take(120)
-        val cleanBody = if (body.length > 60_000) {
-            body.take(60_000) + "\n\n…(truncated for storage)"
-        } else {
-            body
-        }
+        val cleanBody = body
         val now = System.currentTimeMillis()
         val resolvedId = if (existingId != null && _currentProject.value.scripts.any { it.id == existingId }) {
             existingId
@@ -1132,52 +1320,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importCaptionsFromScriptBody(body: String): Int {
-        val tsRegex = Regex("\\[(\\d+\\.?\\d*)s\\s*[→>\\-]+\\s*(\\d+\\.?\\d*)s\\]")
-        val numPrefixRegex = Regex("^\\d+\\.\\s*")
-        val bracketRegex = Regex("\\[.*?\\]\\s*")
-        var cursorSec = 0.0
-        val clips = mutableListOf<TimelineClip>()
-        var idx = 0
-        for (rawLine in body.lines()) {
-            val ln = rawLine.trim()
-            if (ln.isEmpty()) continue
-            val m = tsRegex.find(ln)
-            var durSec = 2.5
-            var txt = ln
-            if (m != null) {
-                val a = m.groupValues[1].toDoubleOrNull() ?: cursorSec
-                val b = m.groupValues[2].toDoubleOrNull() ?: (a + 2.5)
-                if (b > a) {
-                    cursorSec = maxOf(cursorSec, a)
-                    durSec = maxOf(0.8, b - a)
-                }
-                txt = ln.replaceFirst(numPrefixRegex, "").replaceFirst(bracketRegex, "").trim().ifEmpty { ln }
-            } else {
-                txt = ln.replaceFirst(numPrefixRegex, "").trim()
-            }
-            if (txt.isEmpty()) continue
-            val startMs = (cursorSec * 1000.0).toLong().coerceAtLeast(0L)
-            val durMs = (durSec * 1000.0).toLong().coerceAtLeast(800L)
-            clips.add(
-                TimelineClip(
-                    id = "clip_sc_cap_${System.currentTimeMillis()}_$idx",
-                    trackType = TrackType.TEXT,
-                    trackId = "T1",
-                    name = "caption",
-                    startTimeMs = startMs,
-                    durationMs = durMs,
-                    colorHex = "#9333ea",
-                    textContent = txt.take(300),
-                    fontSize = 28,
-                    textColor = "#ffffff",
-                    textBg = "rgba(2,6,23,.72)",
-                    y = 82f,
-                ),
-            )
-            cursorSec += durSec + 0.2
-            idx++
-            if (clips.size >= 80) break
-        }
+        val clips = com.example.data.CaptionTimecodeParser.parseToTimelineClips(body, fps = 30, maxClips = 25_000)
         if (clips.isEmpty()) {
             showToast("No caption lines found")
             return 0
@@ -1221,7 +1364,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val next = anchorPlayheadMs + elapsed
                     val dur = effectiveTimelineDurationMs()
                     if (next >= dur) {
-                        _playheadPositionMs.value = 0L
+                        _playheadPositionMs.value = dur
                         _isPlaying.value = false
                         break
                     } else {
@@ -1241,6 +1384,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun seekTo(positionMs: Long) {
         val max = effectiveTimelineDurationMs()
         _playheadPositionMs.value = positionMs.coerceIn(0L, max)
+    }
+
+    fun stepFrames(deltaFrames: Int, fps: Int = 30) {
+        stopPlayback()
+        val frameMs = (1000.0 / fps.coerceIn(12, 60)).toLong().coerceAtLeast(16L)
+        seekTo(_playheadPositionMs.value + deltaFrames * frameMs)
+    }
+
+    fun seekToStart() {
+        stopPlayback()
+        seekTo(0L)
+    }
+
+    fun seekToEnd() {
+        stopPlayback()
+        seekTo(effectiveTimelineDurationMs())
     }
 
     fun selectClip(clipId: String?) {
@@ -1319,20 +1478,91 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (next) "Layer locked" else "Layer unlocked")
     }
 
-    fun addVideoTrack(): String {
+    fun addVideoTrack(atTop: Boolean = false): String {
         val existing = videoTrackIds()
         var n = 2
         while ("V$n" in existing) n++
         val nid = "V$n"
         pushUndoSnapshot()
         updateCurrentProjectAndList { p ->
-            p.copy(extraVideoTracks = p.extraVideoTracks + nid)
+            val nextExtras = if (atTop) listOf(nid) + p.extraVideoTracks else p.extraVideoTracks + nid
+            p.copy(extraVideoTracks = nextExtras)
         }
         _activeLaneId.value = nid
         _activeLane.value = TrackType.VIDEO
         _uploadTargetTrack.value = nid
-        showToast("Created Video $n layer")
+        showToast(if (atTop) "Added Video $n layer on top" else "Created Video $n layer")
         return nid
+    }
+
+    fun toggleSnap() {
+        _snapEnabled.value = !_snapEnabled.value
+        showToast(if (_snapEnabled.value) "Snap on" else "Snap off")
+    }
+
+    fun toggleMagnetic() {
+        _magneticEnabled.value = !_magneticEnabled.value
+        showToast(if (_magneticEnabled.value) "Magnetic ripple on" else "Magnetic ripple off")
+    }
+
+    fun toggleLinkage() {
+        _linkageEnabled.value = !_linkageEnabled.value
+        showToast(if (_linkageEnabled.value) "Linkage on" else "Linkage off")
+    }
+
+    fun copySelectedClip() {
+        val clip = ensureSelectedClip() ?: run {
+            showToast("Select a clip to copy")
+            return
+        }
+        _clipboardClip.value = clip.copy()
+        showToast("Copied \"${clip.name}\"")
+    }
+
+    fun pasteClipAtPlayhead() {
+        val src = _clipboardClip.value ?: run {
+            showToast("Clipboard is empty — copy a clip first")
+            return
+        }
+        val proj = _currentProject.value
+        val targetLane = if (isLaneLocked(src.trackId)) "V1" else src.trackId
+        if (isLaneLocked(targetLane)) {
+            showToast("Target layer is locked")
+            return
+        }
+        pushUndoSnapshot()
+        val safeStart = freeSpotOnLane(proj.clips, targetLane, _playheadPositionMs.value, src.durationMs)
+        val pasted = src.copy(
+            id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+            trackId = targetLane,
+            name = "${src.name} copy",
+            startTimeMs = safeStart,
+        )
+        val all = proj.clips + pasted
+        val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
+        updateCurrentProjectAndList { it.copy(clips = all, durationMs = maxDur, mediaCount = all.size) }
+        _selectedClipId.value = pasted.id
+        _activeLane.value = pasted.trackType
+        _activeLaneId.value = pasted.trackId
+        showToast("Pasted \"${src.name}\"")
+    }
+
+    fun moveClipLayerOrder(clipId: String, moveUp: Boolean) {
+        val p = _currentProject.value
+        val clip = p.clips.firstOrNull { it.id == clipId } ?: return
+        val isVisual = clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.OVERLAY
+        if (!isVisual) {
+            reorderClip(clipId, moveUp)
+            return
+        }
+        val stack = (listOf("V1") + p.extraVideoTracks + listOf("OV")).distinct()
+        val curIdx = stack.indexOf(clip.trackId).coerceAtLeast(0)
+        val targetIdx = if (moveUp) curIdx + 1 else curIdx - 1
+        if (targetIdx !in stack.indices) {
+            reorderClip(clipId, moveUp)
+            return
+        }
+        moveClipToLane(clipId, stack[targetIdx], desiredStartMs = clip.startTimeMs, pushUndo = true)
     }
 
     fun duplicateLane(laneId: String) {
@@ -1432,6 +1662,105 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setAspectRatio(aspect: String) {
         updateCurrentProjectAndList { p -> p.copy(aspectRatio = aspect) }
         showToast("Canvas $aspect")
+    }
+
+    fun cyclePreviewQuality() {
+        val next = (_previewQuality.value + 1) % 3
+        _previewQuality.value = next
+        val label = when (next) {
+            1 -> "Half"
+            2 -> "Quarter"
+            else -> "Full"
+        }
+        showToast("Preview quality: $label")
+    }
+
+    fun openSourcePreview(item: ProjectMediaItem) {
+        stopPlayback()
+        _previewSource.value = item
+    }
+
+    fun closeSourcePreview() {
+        _previewSource.value = null
+    }
+
+    fun setCanvasBackdrop(mode: String, colorHex: String, blur: Float) {
+        val safeMode = if (mode in listOf("none", "checker", "blur", "color")) mode else "none"
+        val safeBlur = blur.coerceIn(0f, 1f)
+        updateCurrentProjectAndList { p ->
+            p.copy(canvasMode = safeMode, canvasColorHex = colorHex.ifBlank { "#000000" }, canvasBlur = safeBlur)
+        }
+    }
+
+    fun setClipFitMode(clipId: String, fitMode: String) {
+        val mode = if (fitMode == "fill") "fill" else "fit"
+        updateClipById(clipId, pushUndo = true) { it.copy(fitMode = mode) }
+    }
+
+    /**
+     * Keyframe-aware transform edit (fixes Concat #228 snap-back bug):
+     * When a clip has keyframes, writes x/y/scale/rotation directly into the keyframe at the
+     * playhead (updating an existing keyframe within 120ms or inserting a new one). Otherwise
+     * updates the clip's static fields directly.
+     */
+    fun updateClipTransformAtPlayhead(
+        clipId: String,
+        x: Float? = null,
+        y: Float? = null,
+        scale: Float? = null,
+        rotation: Float? = null,
+    ) {
+        val clip = _currentProject.value.clips.firstOrNull { it.id == clipId } ?: return
+        if (isLaneLocked(clip.trackId)) return
+        val ph = _playheadPositionMs.value
+        if (clip.keyframes.isEmpty()) {
+            updateClipById(clipId, pushUndo = false) { c ->
+                c.copy(
+                    x = x ?: c.x,
+                    y = y ?: c.y,
+                    scale = scale ?: c.scale,
+                    rotation = rotation ?: c.rotation,
+                )
+            }
+        } else {
+            val rel = (ph - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+            val pose = interpolateClipKeyframes(clip, ph)
+            val nx = x ?: pose.x
+            val ny = y ?: pose.y
+            val ns = scale ?: pose.scale
+            val nr = rotation ?: pose.rotation
+            updateClipById(clipId, pushUndo = false) { c ->
+                val nearIdx = c.keyframes.indexOfFirst { abs(it.timeOffsetMs - rel) <= 120L }
+                val updatedKfs = if (nearIdx >= 0) {
+                    c.keyframes.mapIndexed { idx, kf ->
+                        if (idx == nearIdx) kf.copy(x = nx, y = ny, scale = ns, rotation = nr) else kf
+                    }
+                } else {
+                    (c.keyframes + ClipKeyframe(
+                        id = "kf_${System.currentTimeMillis()}_${c.keyframes.size}",
+                        timeOffsetMs = rel,
+                        x = nx,
+                        y = ny,
+                        scale = ns,
+                        rotation = nr,
+                        opacity = pose.opacity,
+                        volume = pose.volume,
+                    )).sortedBy { it.timeOffsetMs }
+                }
+                c.copy(keyframes = updatedKfs)
+            }
+        }
+    }
+
+    fun saveCurrentFrameSnapshot(context: Context) {
+        stopPlayback()
+        val project = _currentProject.value
+        val ph = _playheadPositionMs.value
+        viewModelScope.launch {
+            showToast("Saving frame snapshot…")
+            val result = com.example.data.FrameSnapshotHelper.saveFrameSnapshotToGallery(context, project, ph)
+            showToast(result.message)
+        }
     }
 
     private fun freeSpotOnLane(
@@ -1707,13 +2036,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _selectedClipId.value = null
         }
         val appCtx = getApplication<Application>()
+        val extRootPath = runCatching { com.example.data.StudioDirectories.appExtRoot(appCtx).canonicalPath }.getOrNull()
         if (!targetUri.isNullOrBlank()) {
             runCatching {
                 val parsed = Uri.parse(targetUri)
                 val path = parsed.path
                 if (parsed.scheme == "file" && !path.isNullOrBlank()) {
                     val file = File(path)
-                    if (file.canonicalPath.startsWith(appCtx.filesDir.canonicalPath) && file.exists()) {
+                    val cp = file.canonicalPath
+                    val owned = cp.startsWith(appCtx.filesDir.canonicalPath) || (extRootPath != null && cp.startsWith(extRootPath))
+                    if (owned && file.exists()) {
                         file.delete()
                     }
                 }
@@ -1725,7 +2057,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val path = parsed.path
                 if (parsed.scheme == "file" && !path.isNullOrBlank()) {
                     val file = File(path)
-                    if (file.canonicalPath.startsWith(appCtx.filesDir.canonicalPath) && file.exists()) {
+                    val cp = file.canonicalPath
+                    val owned = cp.startsWith(appCtx.filesDir.canonicalPath) || (extRootPath != null && cp.startsWith(extRootPath))
+                    if (owned && file.exists()) {
                         file.delete()
                     }
                 }
@@ -1844,19 +2178,30 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         pushUndoSnapshot()
         val desiredStart = clip.startTimeMs + clip.durationMs
-        val safeStart = freeSpotOnLane(proj.clips, clip.trackId, desiredStart, clip.durationMs)
+        val magnetic = _magneticEnabled.value
         val copy = clip.copy(
             id = "clip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
             name = "${clip.name} copy",
-            startTimeMs = safeStart,
+            startTimeMs = if (magnetic) desiredStart else freeSpotOnLane(proj.clips, clip.trackId, desiredStart, clip.durationMs),
         )
-        val all = proj.clips + copy
+        val all = if (magnetic) {
+            proj.clips.flatMap { c ->
+                when {
+                    c.id == clip.id -> listOf(c, copy)
+                    c.trackId == clip.trackId && c.startTimeMs >= desiredStart - 20L ->
+                        listOf(c.copy(startTimeMs = c.startTimeMs + clip.durationMs))
+                    else -> listOf(c)
+                }
+            }
+        } else {
+            proj.clips + copy
+        }
         val maxDur = all.maxOf { it.startTimeMs + it.durationMs }.coerceAtLeast(5000L)
         updateCurrentProjectAndList { it.copy(clips = all, durationMs = maxDur, mediaCount = all.size) }
         _selectedClipId.value = copy.id
         _activeLane.value = copy.trackType
         _activeLaneId.value = copy.trackId
-        showToast("Duplicated")
+        showToast("Duplicated right after source")
     }
 
     fun deleteSelectedClip() {
@@ -2047,15 +2392,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         pushUndoSnapshot()
+        val magnetic = _magneticEnabled.value
+        val oldStart = clip.startTimeMs
+        val oldEnd = clip.startTimeMs + clip.durationMs
+        val cutDur = if (keepRight) ph - oldStart else oldEnd - ph
         val trimmed = if (keepRight) {
-            val newDur = (clip.startTimeMs + clip.durationMs) - ph
-            clip.copy(startTimeMs = ph, durationMs = newDur)
+            val newDur = oldEnd - ph
+            clip.copy(startTimeMs = if (magnetic) oldStart else ph, durationMs = newDur)
         } else {
-            clip.copy(durationMs = ph - clip.startTimeMs)
+            clip.copy(durationMs = ph - oldStart)
         }
-        val updated = proj.clips.map { if (it.id == clip.id) trimmed else it }
+        val updated = proj.clips.map { c ->
+            when {
+                c.id == clip.id -> trimmed
+                magnetic && c.trackId == clip.trackId && c.startTimeMs >= oldEnd - 20L ->
+                    c.copy(startTimeMs = (c.startTimeMs - cutDur).coerceAtLeast(0L))
+                else -> c
+            }
+        }
         updateCurrentProjectAndList { it.copy(clips = updated) }
-        showToast(if (keepRight) "Left side removed" else "Right side removed")
+        showToast(if (keepRight) "Deleted left of playhead" else "Deleted right of playhead")
     }
 
     fun applyFxOrFilterToAll(fxKey: String, fxRange: Float, fxSpeed: Float) {
@@ -2501,16 +2857,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val clips = mutableListOf<TimelineClip>()
         val totalMs = ((lines.maxOfOrNull { it.endSec } ?: 10f) * 1000f).toLong().coerceAtLeast(5000L)
         if (!mediaUri.isNullOrBlank()) {
+            val lowUri = mediaUri.lowercase()
+            val isAudioOnly = lowUri.endsWith(".mp3") || lowUri.endsWith(".m4a") || lowUri.endsWith(".wav") || lowUri.endsWith(".ogg") || lowUri.endsWith(".opus")
+            val isImageOnly = lowUri.endsWith(".jpg") || lowUri.endsWith(".jpeg") || lowUri.endsWith(".png") || lowUri.endsWith(".webp")
+            val kind = when {
+                isAudioOnly -> "audio"
+                isImageOnly -> "image"
+                else -> "video"
+            }
             clips.add(
                 TimelineClip(
                     id = "cap_bg_${System.currentTimeMillis()}",
-                    trackType = TrackType.VIDEO,
-                    trackId = "V1",
-                    name = "Video / Cover",
+                    trackType = if (isAudioOnly) TrackType.AUDIO else TrackType.VIDEO,
+                    trackId = if (isAudioOnly) "A1" else "V1",
+                    name = if (isAudioOnly) "Caption Audio" else "Video / Cover",
                     startTimeMs = 0L,
                     durationMs = totalMs,
-                    colorHex = "#334155",
+                    colorHex = if (isAudioOnly) "#0891b2" else "#334155",
                     mediaUri = mediaUri,
+                    mediaKind = kind,
                 ),
             )
         }

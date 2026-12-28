@@ -803,6 +803,16 @@ fun HomeScreen(
                                     onOpenPage(AppPage.CLIPPER)
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text("Social Downloader", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.txt) },
+                                leadingIcon = {
+                                    Icon(StudioIcons.Download, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    showMoreToolsMenu = false
+                                    onOpenPage(AppPage.DOWNLOADER)
+                                },
+                            )
                         }
                     }
                 }

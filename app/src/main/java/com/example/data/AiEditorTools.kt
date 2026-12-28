@@ -18,6 +18,8 @@ data class GeminiTurnResult(
     val sources: List<GroundingSource> = emptyList(),
     val elapsedSeconds: Float = 0f,
     val modelUsed: String = "",
+    val finishReason: String = "",
+    val wasTruncated: Boolean = false,
 )
 
 /**
@@ -293,29 +295,59 @@ object AiEditorTools {
         put(
             decl(
                 name = "read_script",
-                description = "Read the full body of a saved script, voiceover, caption sheet, web note, or note by scriptId so you can revise or expand it section by section.",
+                description = "Read a saved script, voiceover, caption sheet, web note, or note of ANY length by scriptId, returning its section outline and text slice (supports offsetChars/limitChars pagination for huge multi-hour scripts).",
                 properties = mapOf(
                     "scriptId" to prop("STRING", "ID of the script/note to read (from LIVE PROJECT SNAPSHOT or get_timeline_state)"),
+                    "offsetChars" to prop("INTEGER", "Character offset to start reading from (default 0)"),
+                    "limitChars" to prop("INTEGER", "Max characters per page (default 24000, max 80000)"),
                 ),
                 required = listOf("scriptId"),
             ),
         )
         put(
             decl(
-                name = "write_script",
-                description = "Create or update a production-ready entry on the Scripts & Notes page (script, voiceover, captions formatted [0.0s -> 2.5s], transcription, stt, web, note, or storyboard). Pass scriptId to edit/expand an existing note section by section.",
+                name = "organize_script",
+                description = "Analyze Markdown headings/sections of a saved script or restructure it (replace a named section, insert content after a section, or generate/update a Table of Contents at the top) without rewriting the whole file.",
                 properties = mapOf(
-                    "scriptId" to prop("STRING", "Optional existing scriptId to update instead of creating a duplicate"),
+                    "scriptId" to prop("STRING", "ID of the script/note to inspect or reorganize"),
+                    "action" to prop(
+                        "STRING",
+                        "Organization action",
+                        listOf("analyze_sections", "replace_section", "insert_after_section", "add_toc"),
+                    ),
+                    "sectionHeading" to prop("STRING", "Exact or partial Markdown heading text when replacing/inserting around a section"),
+                    "newContent" to prop("STRING", "Markdown section body (or complete replacement heading+body) for replace_section / insert_after_section"),
+                ),
+                required = listOf("scriptId", "action"),
+            ),
+        )
+        put(
+            decl(
+                name = "write_script",
+                description = "Create, update, or append to an entry on the Scripts & Notes page (script, voiceover, captions supporting `MM:SS:FF == Text` and `[0.0s -> 2.5s] Text`, transcription, stt, web, note, or storyboard). For long scripts, pass `scriptId` with `append=true` to seamlessly add subsequent sections without stopping early.",
+                properties = mapOf(
+                    "scriptId" to prop("STRING", "Optional existing scriptId to update or append to"),
                     "title" to prop("STRING", "Specific title tailored to the user's video topic"),
                     "kind" to prop(
                         "STRING",
                         "Note category matching the Scripts & Notes page",
                         listOf("script", "voiceover", "captions", "transcription", "stt", "web", "note", "storyboard"),
                     ),
-                    "body" to prop("STRING", "Complete markdown content: scene-by-scene script for 'script', clean spoken lines for 'voiceover', '[0.0s -> 2.5s] Text' cues for 'captions', facts+URLs for 'web'"),
-                    "importAsCaptions" to prop("BOOLEAN", "If true, also parse lines onto the T1 caption lane"),
+                    "body" to prop("STRING", "Complete markdown content: scene-by-scene script for 'script', clean spoken lines for 'voiceover', '`01:00:00 == Caption text`' or '`[0.0s -> 2.5s] Text`' cues for 'captions', facts+URLs for 'web'"),
+                    "append" to prop("BOOLEAN", "If true, append `body` onto the existing scriptId (or matching title) instead of replacing previous sections"),
+                    "importAsCaptions" to prop("BOOLEAN", "If true, also parse all caption cues onto the T1 timeline lane"),
                 ),
                 required = listOf("title", "body"),
+            ),
+        )
+        put(
+            decl(
+                name = "import_script_captions",
+                description = "Parse timed cues (`MM:SS:FF == caption text`, `[0.0s -> 2.5s]`, or SRT) from a saved scriptId or raw text directly onto Timeline lane T1.",
+                properties = mapOf(
+                    "scriptId" to prop("STRING", "Optional saved scriptId to import captions from"),
+                    "text" to prop("STRING", "Optional raw caption sheet text if scriptId is not provided"),
+                ),
             ),
         )
         put(
@@ -342,7 +374,7 @@ object AiEditorTools {
         put(
             decl(
                 name = "inspect_youtube_or_web",
-                description = "Fetch public YouTube metadata/chapters/transcript or scrape a webpage URL for clean text AND image/media URLs (B-roll candidates).",
+                description = "Fetch public YouTube metadata/chapters/transcript or scrape a webpage URL for clean text, outbound page links, images, direct video/audio URLs, and social video links.",
                 properties = mapOf(
                     "url" to prop("STRING", "Public http/https YouTube or webpage URL"),
                 ),
@@ -395,6 +427,144 @@ object AiEditorTools {
         )
         put(
             decl(
+                name = "set_cutout",
+                description = "Apply or adjust background removal / chroma key / luma cutout on a video or overlay clip.",
+                properties = mapOf(
+                    "clipId" to prop("STRING", "Target clip ID (omit for selected clip)"),
+                    "cutoutMode" to prop("STRING", "Cutout algorithm", listOf("none", "chroma", "luma", "remove_black")),
+                    "cutoutColorHex" to prop("STRING", "Hex key color for chroma mode e.g. #00ff00"),
+                    "threshold" to prop("NUMBER", "Sensitivity threshold (0.02..0.95)"),
+                    "softness" to prop("NUMBER", "Edge feather softness (0.01..0.6)"),
+                    "invert" to prop("BOOLEAN", "Invert keyed region"),
+                ),
+                required = listOf("cutoutMode"),
+            ),
+        )
+        put(
+            decl(
+                name = "set_canvas_and_blend",
+                description = "Configure the project canvas backdrop (none/checker/blur/color) and/or a clip's fitMode (fit/fill) & layer blendMode.",
+                properties = mapOf(
+                    "clipId" to prop("STRING", "Optional clip ID when updating fitMode or blendMode"),
+                    "canvasMode" to prop("STRING", "Project backdrop mode", listOf("none", "checker", "blur", "color")),
+                    "canvasColorHex" to prop("STRING", "Backdrop hex color when canvasMode is color"),
+                    "canvasBlur" to prop("NUMBER", "Backdrop blur amount (0.0..1.0)"),
+                    "fitMode" to prop("STRING", "Clip canvas framing", listOf("fit", "fill")),
+                    "blendMode" to prop("STRING", "Layer compositing blend mode", listOf("normal", "multiply", "screen", "add", "lighten", "darken")),
+                ),
+            ),
+        )
+        put(
+            decl(
+                name = "set_audio_polish",
+                description = "Enhance speech clarity, reduce noise, normalize loudness, or apply an audio FX preset on a clip.",
+                properties = mapOf(
+                    "clipId" to prop("STRING", "Target clip ID"),
+                    "normLoudness" to prop("BOOLEAN", "Normalize audio loudness"),
+                    "denoiseAmount" to prop("NUMBER", "Background noise reduction (0.0..1.0)"),
+                    "enhanceVoiceAmount" to prop("NUMBER", "Vocal clarity boost (0.0..1.0)"),
+                    "audioFxPreset" to prop("STRING", "Audio preset", listOf("none", "eq_voice", "compressor", "deess", "bass_boost", "treble", "reverb")),
+                ),
+            ),
+        )
+        put(
+            decl(
+                name = "generate_tts_voiceover",
+                description = "Synthesize natural offline neural or cloned voiceover speech (.wav) into the project Media Library and Audio track A1. Set waitForCompletion=false to run in the background while continuing other edits.",
+                properties = mapOf(
+                    "text" to prop("STRING", "Clean spoken narration text (no markdown headers or stage brackets)"),
+                    "title" to prop("STRING", "Voiceover clip & asset name"),
+                    "voiceProfileId" to prop("STRING", "Optional voice clone profile ID"),
+                    "ttsModelId" to prop("STRING", "Optional engine ID e.g. android_tts, kokoro-82m-onnx, piper-en-us-lessac, pocket-tts-clone"),
+                    "addToTimeline" to prop("BOOLEAN", "Add generated audio onto A1 (default true)"),
+                    "startTimeMs" to prop("INTEGER", "Optional timeline start position in ms"),
+                    "waitForCompletion" to prop("BOOLEAN", "If true (default), wait for synthesis; if false, returns a background jobId"),
+                ),
+                required = listOf("text"),
+            ),
+        )
+        put(
+            decl(
+                name = "generate_auto_captions",
+                description = "Generate synchronized captions from script text or voiceover, save as a `captions` script (formatted `MM:SS:FF == Text`), and optionally add onto Timeline lane T1.",
+                properties = mapOf(
+                    "sourceText" to prop("STRING", "Topic, script, or voiceover copy to time into captions"),
+                    "language" to prop("STRING", "Caption language e.g. English, Spanish"),
+                    "direction" to prop("STRING", "Optional pacing or style direction"),
+                    "targetDurationSec" to prop("NUMBER", "Total target duration in seconds"),
+                    "importToTimeline" to prop("BOOLEAN", "Also add generated cues onto Timeline lane T1 (default true)"),
+                ),
+                required = listOf("sourceText"),
+            ),
+        )
+        put(
+            decl(
+                name = "generate_ai_image",
+                description = "Generate a custom AI visual, poster, or B-roll artwork, save to the Media Library, and optionally place it onto the timeline. Supports waitForCompletion=false for parallel execution.",
+                properties = mapOf(
+                    "prompt" to prop("STRING", "Detailed visual generation prompt"),
+                    "title" to prop("STRING", "Asset / clip title"),
+                    "aspectRatio" to prop("STRING", "Target aspect ratio", listOf("16:9", "9:16", "1:1", "4:5")),
+                    "addToTimeline" to prop("BOOLEAN", "Place generated image onto timeline (default true)"),
+                    "trackType" to prop("STRING", "Timeline track when added", listOf("VIDEO", "OVERLAY")),
+                    "durationMs" to prop("INTEGER", "Clip duration in ms (default 4000)"),
+                    "waitForCompletion" to prop("BOOLEAN", "Wait for image completion (default true) or run in background"),
+                ),
+                required = listOf("prompt"),
+            ),
+        )
+        put(
+            decl(
+                name = "social_download_media",
+                description = "Inspect or download real social media videos (.mp4), extracted audio (m4a/mp3/opus), and subtitles from YouTube, TikTok, Instagram, X/Twitter, Reddit, Vimeo, or direct media URLs using the built-in yt-dlp Social Downloader. Can import directly onto timeline & run in background.",
+                properties = mapOf(
+                    "action" to prop("STRING", "Action mode", listOf("inspect", "download")),
+                    "url" to prop("STRING", "Public social post or direct video/audio URL"),
+                    "mode" to prop("STRING", "Download video (.mp4) or extract audio", listOf("video", "audio")),
+                    "quality" to prop("STRING", "Preferred video height", listOf("best", "1080", "720", "480", "360")),
+                    "audioFormat" to prop("STRING", "Audio format when mode is audio", listOf("m4a", "mp3", "opus")),
+                    "downloadSubtitles" to prop("BOOLEAN", "Also fetch and import subtitles when available"),
+                    "autoImportToTimeline" to prop("BOOLEAN", "Automatically add downloaded .mp4/audio and subtitles onto project timeline (default true)"),
+                    "targetLane" to prop("STRING", "Optional timeline lane override e.g. V1, OV, A1"),
+                    "waitForCompletion" to prop("BOOLEAN", "Wait up to 90s for download (default true), or false to continue other work and check later via wait_for_jobs"),
+                ),
+                required = listOf("url"),
+            ),
+        )
+        put(
+            decl(
+                name = "wait_for_jobs",
+                description = "Wait for one or more running background studio jobs (social downloads, TTS voiceover, AI image generation) launched earlier with waitForCompletion=false, and return their finished clipId/mediaId/file paths.",
+                properties = mapOf(
+                    "jobIds" to prop("STRING", "Comma-separated job IDs to wait for (leave empty to wait for all active jobs in this project)"),
+                    "timeoutSec" to prop("INTEGER", "Max seconds to wait (default 60, max 180)"),
+                ),
+            ),
+        )
+        put(
+            decl(
+                name = "open_social_downloader",
+                description = "Open the in-app Social Video & Audio Downloader modal pre-filled with a link and mode so the user can pick formats/qualities interactively or inspect subtitle tracks.",
+                properties = mapOf(
+                    "url" to prop("STRING", "Public social post or media URL to pre-fill in the Social Downloader modal"),
+                    "mode" to prop("STRING", "Preferred tab/mode", listOf("video", "audio")),
+                    "reason" to prop("STRING", "Optional short note shown in tool status"),
+                ),
+                required = listOf("url"),
+            ),
+        )
+        put(
+            decl(
+                name = "run_evals",
+                description = "Run comprehensive quality evaluations (evals) across the project: timeline continuity (gaps/overlaps), audio mix & normalization, T1 caption coverage & unimported MM:SS:FF == cues, broken local media URIs, and framing/crops. Returns scores (0..100) and actionable issues so you can inspect and fix them.",
+                properties = mapOf(
+                    "scope" to prop("STRING", "Eval scope", listOf("all", "timeline", "audio", "captions", "media", "scripts")),
+                    "strict" to prop("BOOLEAN", "If true, also flag optional polish opportunities like missing fades or FX"),
+                ),
+            ),
+        )
+        put(
+            decl(
                 name = "open_export",
                 description = "Open the on-device MP4 Export dialog so the user can render, save to gallery, or share their video.",
                 properties = mapOf(
@@ -405,7 +575,7 @@ object AiEditorTools {
         put(
             decl(
                 name = "ask_user_input",
-                description = "Present an interactive planning poll with 1 to 10 questions (each with selectable options and optional custom write-in input) to align with the user on creative direction. Use 1 question for simple choices, or 2-10 questions when deeply planning a full video, script, or edit. Calling this pauses the loop until the user submits.",
+                description = "Present an interactive option-selection poll with 1 to 10 questions (never numeric/star ratings!) to pick creative, editing, or style options. Set multiSelect=true for checkbox multi-select or false for single choice. Calling this pauses the loop until the user submits.",
                 properties = mapOf(
                     "questions" to JSONObject().apply {
                         put("type", "ARRAY")

@@ -40,6 +40,8 @@ data class ClipperClip(
     val fx: String = "none",
     val speed: Float = 1.0f,
     val scale: Int = 100,
+    val opacity: Float = 1.0f,
+    val blendMode: String = "normal",
     val reason: String = "",
 ) {
     val effectiveDurationSec: Float
@@ -55,6 +57,7 @@ data class ClipperFeatures(
     val effects: Boolean = true,
     val speeds: Boolean = true,
     val beatSync: Boolean = true,
+    val autoCaptions: Boolean = false,
 ) {
     fun enabledKeys(): List<String> = buildList {
         if (masks) add("masks")
@@ -62,6 +65,7 @@ data class ClipperFeatures(
         if (effects) add("effects")
         if (speeds) add("speeds")
         if (beatSync) add("beatsync")
+        if (autoCaptions) add("captions")
     }
 }
 
@@ -119,6 +123,15 @@ val CLIPPER_FX_OPTIONS = listOf(
     "glow" to "Soft Glow",
     "fade" to "Film Fade",
     "blur" to "Dream Blur",
+)
+
+val CLIPPER_BLEND_OPTIONS = listOf(
+    "normal" to "Normal",
+    "screen" to "Screen",
+    "multiply" to "Multiply",
+    "overlay" to "Overlay",
+    "lighten" to "Lighten",
+    "darken" to "Darken",
 )
 
 val CLIPPER_SPEED_OPTIONS = listOf(

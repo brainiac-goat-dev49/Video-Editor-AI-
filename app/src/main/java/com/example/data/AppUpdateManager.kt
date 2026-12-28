@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -19,12 +21,16 @@ import com.example.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -43,11 +49,28 @@ data class AppReleaseInfo(
     val certSha256: String? = null,
 )
 
+data class DownloadedApkInfo(
+    val packageName: String,
+    val versionName: String,
+    val versionCode: Int,
+    val certSha256: String,
+    val sizeBytes: Long,
+)
+
+sealed class AppInstallEvent {
+    data class PendingUserAction(val statusMessage: String) : AppInstallEvent()
+    data class Success(val statusMessage: String) : AppInstallEvent()
+    data class Failure(val statusCode: Int, val message: String, val isSignatureConflict: Boolean = false) : AppInstallEvent()
+}
+
 enum class AppUpdateInstallPhase {
     IDLE,
     DOWNLOADING,
+    VERIFYING,
     NEEDS_UNKNOWN_SOURCES_PERMISSION,
     READY_TO_INSTALL,
+    INSTALLING,
+    INSTALLED,
     FAILED,
 }
 
@@ -71,13 +94,18 @@ data class AppUpdateState(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val downloadedApkPath: String? = null,
+    val downloadedCertSha256: String = "",
+    val downloadedVersionName: String = "",
+    val downloadedVersionCode: Int = 0,
+    val installStatusMessage: String = "",
     val installError: String? = null,
     val autoPromptedUnknownSources: Boolean = false,
 )
 
 /**
  * Checks GitHub Releases for Video-Editor-AI, manages update preferences,
- * posts clickable Android local notifications, and launches Play-compliant browser/release installs.
+ * downloads APKs strictly in-app with real signature verification, and installs
+ * them via Android's PackageInstaller Session API.
  */
 object AppUpdateManager {
     private const val REPO_OWNER = "brainiac-goat-dev49"
@@ -560,6 +588,119 @@ object AppUpdateManager {
         }
     }
 
+    private const val ACTION_INSTALL_RESULT = "com.videoeditorai.pap.ACTION_INSTALL_RESULT"
+    private val _installEvents = MutableSharedFlow<AppInstallEvent>(extraBufferCapacity = 8)
+    val installEvents: SharedFlow<AppInstallEvent> = _installEvents.asSharedFlow()
+
+    internal fun emitInstallEvent(event: AppInstallEvent) {
+        _installEvents.tryEmit(event)
+    }
+
+    fun createAppInfoIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.applicationContext.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    fun inspectDownloadedApk(context: Context, apkFile: File): DownloadedApkInfo? = runCatching {
+        if (!apkFile.exists() || apkFile.length() < 64_000L) return@runCatching null
+        val pm = context.applicationContext.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } ?: return@runCatching null
+
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        }
+        val certSha = sigBytes?.let { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02X".format(it) }
+        }.orEmpty()
+        val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode.toInt()
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode
+        }
+        DownloadedApkInfo(
+            packageName = info.packageName.orEmpty(),
+            versionName = info.versionName.orEmpty(),
+            versionCode = vCode,
+            certSha256 = certSha,
+            sizeBytes = apkFile.length(),
+        )
+    }.getOrNull()
+
+    suspend fun installApkWithSession(
+        context: Context,
+        apkFile: File,
+        onWriteProgress: (Float) -> Unit = {},
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(apkFile.exists() && apkFile.length() > 64_000L) { "Update APK file is missing or incomplete." }
+            val appCtx = context.applicationContext
+            val installer = appCtx.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(appCtx.packageName)
+                setSize(apkFile.length())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+            val sessionId = installer.createSession(params)
+            val session = installer.openSession(sessionId)
+            try {
+                val total = apkFile.length().coerceAtLeast(1L)
+                var copied = 0L
+                session.openWrite("base.apk", 0, total).use { out ->
+                    FileInputStream(apkFile).use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            copied += n
+                            onWriteProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                    session.fsync(out)
+                }
+                val callbackIntent = Intent(appCtx, AppUpdateInstallReceiver::class.java).apply {
+                    action = ACTION_INSTALL_RESULT
+                }
+                val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val statusIntent = PendingIntent.getBroadcast(appCtx, sessionId, callbackIntent, piFlags)
+                session.commit(statusIntent.intentSender)
+            } catch (t: Throwable) {
+                runCatching { session.abandon() }
+                throw t
+            } finally {
+                runCatching { session.close() }
+            }
+        }
+    }
+
     fun launchPackageInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
         require(apkFile.exists() && apkFile.length() > 0L) { "Update APK file is missing." }
         val appCtx = context.applicationContext
@@ -575,5 +716,58 @@ object AppUpdateManager {
         if (bytes <= 0L) return ""
         val mb = bytes / (1024.0 * 1024.0)
         return String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+}
+
+class AppUpdateInstallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                if (confirmIntent != null) {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(confirmIntent) }
+                }
+                AppUpdateManager.emitInstallEvent(
+                    AppInstallEvent.PendingUserAction("Tap Update in the Android prompt to finish installing."),
+                )
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                AppUpdateManager.clearCachedApks(context)
+                AppUpdateManager.emitInstallEvent(
+                    AppInstallEvent.Success("Update installed successfully!"),
+                )
+            }
+            else -> {
+                val isConflict = status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
+                    message.contains("INCOMPATIBLE", true) ||
+                    message.contains("SIGNATURE", true) ||
+                    message.contains("CONFLICT", true)
+                val friendly = when (status) {
+                    PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                        "Signature conflict: installed copy was signed with a different key. Uninstall the old copy once, then install this build — future updates will install smoothly in-place."
+                    PackageInstaller.STATUS_FAILURE_ABORTED ->
+                        "Installation cancelled."
+                    PackageInstaller.STATUS_FAILURE_INVALID ->
+                        "Update APK package appears invalid or corrupted — tap Retry."
+                    PackageInstaller.STATUS_FAILURE_STORAGE ->
+                        "Not enough storage space to install update."
+                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                        "Update APK is incompatible with this Android version or device."
+                    else ->
+                        message.ifBlank { "Package installer failed (code $status)." }
+                }
+                AppUpdateManager.emitInstallEvent(
+                    AppInstallEvent.Failure(statusCode = status, message = friendly, isSignatureConflict = isConflict),
+                )
+            }
+        }
     }
 }

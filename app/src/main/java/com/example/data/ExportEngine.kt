@@ -69,6 +69,7 @@ data class ExportResult(
     val fileSizeBytes: Long = 0L,
     val audioIncluded: Boolean = false,
     val audioNote: String = "",
+    val savedToMoviesUri: String? = null,
     val error: String = "",
 )
 
@@ -93,6 +94,9 @@ object ExportEngine {
             "9:16" -> shortPx to (shortPx * 16 / 9)
             "1:1" -> shortPx to shortPx
             "4:5" -> shortPx to (shortPx * 5 / 4)
+            "3:4" -> shortPx to (shortPx * 4 / 3)
+            "4:3" -> (shortPx * 4 / 3) to shortPx
+            "21:9" -> (shortPx * 21 / 9) to shortPx
             else -> (shortPx * 16 / 9) to shortPx
         }
         // H.264 encoders require even/16-aligned dimensions for broad device compatibility
@@ -115,7 +119,7 @@ object ExportEngine {
             ?: project.durationMs.coerceAtLeast(3000L)
         val totalFrames = ((durationMs / 1000.0) * fps).roundToInt().coerceAtLeast(1)
 
-        val exportsDir = File(context.filesDir, "exports").apply { mkdirs() }
+        val exportsDir = StudioDirectories.exportsDir(context)
         val safeName = project.title
             .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
             .trim('_')
@@ -136,11 +140,10 @@ object ExportEngine {
         var videoTrackIndex = -1
         var audioTrackIndex = -1
         var audioIncluded = false
-        var audioNote = "No unmuted AAC audio track found on timeline (video-only MP4)."
-        var audioExtractor: MediaExtractor? = null
-        var audioStartOffsetUs = 0L
-        var audioClipEndUs = 0L
-        var audioSrcTrackIdx = -1
+        var audioNote = "No unmuted audio track found on timeline (video-only MP4)."
+        var encodedAudioFormat: MediaFormat? = null
+        var encodedAudioPackets: List<ExportAudioMixer.EncodedPacket> = emptyList()
+        var exportSucceeded = false
 
         try {
             onProgress(
@@ -174,51 +177,29 @@ object ExportEngine {
 
             muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
-            // Probe for a compatible AAC audio clip (A1 preferred, then first unmuted video clip with audio)
-            val candidateAudio = project.clips
-                .filter { c ->
-                    val laneMuted = project.laneMeta[c.trackId]?.muted == true
-                    !laneMuted && c.volume > 0.02f && !c.mediaUri.isNullOrBlank() &&
-                        (c.trackType == TrackType.AUDIO || c.isVideoMedia())
+            // Mix ALL unmuted timeline audio tracks (WAV TTS voiceovers, MP3/OGG/M4A music, and video audio)
+            // into 48 kHz stereo PCM and encode to AAC so the muxer receives exact csd-0 format before start().
+            onProgress(
+                ExportProgress(
+                    stage = "Mixing audio tracks",
+                    progress = 0.04f,
+                    currentFrame = 0,
+                    totalFrames = totalFrames,
+                    phaseDetail = "Applying volume curves, fades, speed & soft-limiting",
+                ),
+            )
+            val mixed = ExportAudioMixer.mixProjectAudio(context, project, durationMs)
+            audioNote = mixed.note
+            if (mixed.pcm != null) {
+                val encoded = ExportAudioMixer.encodePcmToAacSamples(mixed.pcm)
+                if (encoded != null) {
+                    encodedAudioFormat = encoded.first
+                    encodedAudioPackets = encoded.second
+                    audioTrackIndex = muxer.addTrack(encoded.first)
+                    audioIncluded = true
+                } else {
+                    audioNote = "Audio mix could not be encoded to AAC on this device — exported video track."
                 }
-                .sortedBy { if (it.trackType == TrackType.AUDIO) 0 else 1 }
-
-            for (ac in candidateAudio) {
-                val uriStr = ac.mediaUri ?: continue
-                val ext = MediaExtractor()
-                val ok = runCatching {
-                    setDataSourceSafe(context, ext, uriStr)
-                    var found = -1
-                    for (i in 0 until ext.trackCount) {
-                        val fmt = ext.getTrackFormat(i)
-                        val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
-                        if (mime.startsWith("audio/mp4a") || mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
-                            found = i
-                            break
-                        }
-                    }
-                    if (found >= 0) {
-                        ext.selectTrack(found)
-                        audioExtractor = ext
-                        audioSrcTrackIdx = found
-                        audioTrackIndex = muxer.addTrack(ext.getTrackFormat(found))
-                        audioStartOffsetUs = ac.startTimeMs * 1000L
-                        audioClipEndUs = (ac.startTimeMs + ac.durationMs) * 1000L
-                        audioIncluded = true
-                        audioNote = "AAC audio muxed from \"${ac.name}\"."
-                        true
-                    } else {
-                        ext.release()
-                        false
-                    }
-                }.getOrElse {
-                    runCatching { ext.release() }
-                    false
-                }
-                if (ok) break
-            }
-            if (!audioIncluded && candidateAudio.isNotEmpty()) {
-                audioNote = "Source audio isn't AAC passthrough (MP3/OGG/WAV re-encode skipped) — exported video track cleanly."
             }
 
             // Pre-build visual clip z-order matching preview stage: V1 -> V2..Vn -> OV -> T1
@@ -291,17 +272,59 @@ object ExportEngine {
                 }
             }
 
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+            val globalFxClips = project.clips.filter { c ->
+                project.laneMeta[c.trackId]?.hidden != true &&
+                    (c.trackType == TrackType.EFFECT || c.trackType == TrackType.FILTER)
+            }
+            val bgColorInt = if (project.canvasMode == "color") {
+                toArgbInt(parseCssColor(project.canvasColorHex, androidx.compose.ui.graphics.Color.Black))
+            } else {
+                Color.BLACK
+            }
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColorInt }
             val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             val renderStartMs = System.currentTimeMillis()
+            val fullRect = RectF(0f, 0f, width.toFloat(), height.toFloat())
 
             for (frameIdx in 0 until totalFrames) {
                 currentCoroutineContext().ensureActive()
                 val timeMs = ((frameIdx * 1000.0) / fps).toLong().coerceAtMost(durationMs)
+                val activeGlobalFx = globalFxClips.lastOrNull {
+                    it.visible && timeMs >= it.startTimeMs && timeMs <= it.startTimeMs + it.durationMs
+                }
 
                 val canvas = inputSurface.lockCanvas(null)
                 try {
-                    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+                    canvas.drawRect(fullRect, bgPaint)
+
+                    // Optional blurred canvas backdrop mirroring Concat canvas mode
+                    if (project.canvasMode == "blur") {
+                        val baseClip = visualClips.firstOrNull {
+                            it.visible && it.trackType == TrackType.VIDEO &&
+                                timeMs >= it.startTimeMs && timeMs <= it.startTimeMs + it.durationMs
+                        }
+                        if (baseClip != null) {
+                            val baseBmp = resolveFrameBitmap(
+                                context = context,
+                                clip = baseClip,
+                                relMs = (timeMs - baseClip.startTimeMs).coerceAtLeast(0L),
+                                targetW = width,
+                                targetH = height,
+                                imageCache = imageCache,
+                                retrieverCache = retrieverCache,
+                                decoderCache = decoderCache,
+                                sourceDurCache = sourceDurCache,
+                                frameCache = frameCache,
+                            )
+                            if (baseBmp != null && !baseBmp.isRecycled) {
+                                val blurred = CutoutProcessor.createBlurredBackdrop(baseBmp, width, height, project.canvasBlur)
+                                if (blurred != null && !blurred.isRecycled) {
+                                    canvas.drawBitmap(blurred, null, fullRect, imagePaint)
+                                    blurred.recycle()
+                                }
+                            }
+                        }
+                    }
 
                     for (clip in visualClips) {
                         val endMs = clip.startTimeMs + clip.durationMs
@@ -309,14 +332,28 @@ object ExportEngine {
 
                         val pose = interpolateClipKeyframes(clip, timeMs)
                         val relMs = (timeMs - clip.startTimeMs).coerceAtLeast(0L)
-                        val fadeInAlpha = if (clip.fadeIn > 0.01f) (relMs / (clip.fadeIn * 1000f)).coerceIn(0f, 1f) else 1f
-                        val remMs = (endMs - timeMs).coerceAtLeast(0L)
-                        val fadeOutAlpha = if (clip.fadeOut > 0.01f) (remMs / (clip.fadeOut * 1000f)).coerceIn(0f, 1f) else 1f
-                        val alpha = (pose.opacity * fadeInAlpha * fadeOutAlpha).coerceIn(0f, 1f)
+                        val fadeMult = ClipEffectsEngine.computeFadeMultiplier(clip, timeMs)
+                        val anim = ClipEffectsEngine.computeClipAnimation(clip, timeMs, width.toFloat(), height.toFloat())
+                        val rawFx = if (clip.fx != "none") clip.fx else activeGlobalFx?.fx ?: "none"
+                        val fxMotion = ClipEffectsEngine.computeFxMotion(clip.copy(fx = rawFx), timeMs, anim.blurPx)
+                        val alpha = (pose.opacity * fadeMult * anim.alpha).coerceIn(0f, 1f)
                         if (alpha <= 0.005f) continue
 
                         if (clip.trackType == TrackType.TEXT) {
-                            drawTextClip(canvas, clip, pose.x, pose.y, pose.scale, pose.rotation, alpha, width, height)
+                            drawTextClip(
+                                canvas = canvas,
+                                clip = clip,
+                                playheadMs = timeMs,
+                                xPct = pose.x,
+                                yPct = pose.y,
+                                scalePct = pose.scale * anim.scale,
+                                rotationDeg = pose.rotation + anim.rotZ,
+                                shiftX = anim.transX,
+                                shiftY = anim.transY,
+                                alpha = alpha,
+                                canvasW = width,
+                                canvasH = height,
+                            )
                         } else {
                             val bmp = resolveFrameBitmap(
                                 context = context,
@@ -332,8 +369,11 @@ object ExportEngine {
                             )
                             drawMediaClip(
                                 canvas = canvas,
-                                clip = clip,
+                                clip = clip.copy(fx = rawFx),
                                 bitmap = bmp,
+                                playheadMs = timeMs,
+                                anim = anim,
+                                fxMotion = fxMotion,
                                 xPct = pose.x,
                                 yPct = pose.y,
                                 scalePct = pose.scale,
@@ -384,55 +424,36 @@ object ExportEngine {
             )
             drainEncoder(endOfStream = true)
 
-            // Mux AAC audio samples if available and muxer started
-            if (audioIncluded && muxerStarted && audioExtractor != null && audioTrackIndex >= 0 && audioSrcTrackIdx >= 0) {
-                val ext = audioExtractor
+            // Write pre-encoded mixed AAC packets into MediaMuxer
+            if (audioIncluded && muxerStarted && audioTrackIndex >= 0 && encodedAudioPackets.isNotEmpty()) {
                 val mx = muxer
-                val maxSampleSize = runCatching {
-                    ext.getTrackFormat(audioSrcTrackIdx).getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                }.getOrDefault(256 * 1024).coerceAtLeast(64 * 1024)
-                val buf = ByteBuffer.allocate(maxSampleSize)
                 val aInfo = MediaCodec.BufferInfo()
                 val maxDurUs = durationMs * 1000L
-                ext.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                while (true) {
+                for (pkt in encodedAudioPackets) {
                     currentCoroutineContext().ensureActive()
-                    buf.clear()
-                    val sampleSize = ext.readSampleData(buf, 0)
-                    if (sampleSize < 0) break
-                    val ptsUs = ext.sampleTime + audioStartOffsetUs
-                    if (ptsUs > maxDurUs || ptsUs > audioClipEndUs) break
+                    if (pkt.ptsUs > maxDurUs + 50_000L) break
+                    val buf = ByteBuffer.wrap(pkt.bytes)
                     aInfo.offset = 0
-                    aInfo.size = sampleSize
-                    aInfo.presentationTimeUs = ptsUs.coerceAtLeast(0L)
-                    aInfo.flags = ext.sampleFlags
+                    aInfo.size = pkt.bytes.size
+                    aInfo.presentationTimeUs = pkt.ptsUs.coerceAtLeast(0L)
+                    aInfo.flags = pkt.flags
                     runCatching { mx.writeSampleData(audioTrackIndex, buf, aInfo) }
-                    ext.advance()
                 }
             }
 
-            onProgress(ExportProgress("Export complete", 1f, totalFrames, totalFrames))
-            ExportResult(
-                ok = true,
-                file = outFile,
-                width = width,
-                height = height,
-                durationMs = durationMs,
-                fileSizeBytes = outFile.length(),
-                audioIncluded = audioIncluded && muxerStarted,
-                audioNote = audioNote,
-            )
+            exportSucceeded = true
         } catch (e: kotlinx.coroutines.CancellationException) {
             runCatching { outFile.delete() }
             throw e
         } catch (e: Exception) {
             runCatching { outFile.delete() }
-            ExportResult(
+            return@withContext ExportResult(
                 ok = false,
                 error = e.message ?: "Failed to encode MP4 on this device.",
             )
         } finally {
-            runCatching { audioExtractor?.release() }
+            encodedAudioFormat = null
+            encodedAudioPackets = emptyList()
             imageCache.values.forEach { runCatching { it?.recycle() } }
             frameCache.values.forEach { runCatching { it?.recycle() } }
             decoderCache.values.forEach { runCatching { it?.release() } }
@@ -445,6 +466,28 @@ object ExportEngine {
             }
             runCatching { muxer?.release() }
         }
+
+        if (!exportSucceeded || !outFile.exists() || outFile.length() <= 0L) {
+            return@withContext ExportResult(ok = false, error = "Export did not produce a readable MP4 file.")
+        }
+
+        runCatching {
+            val projExp = File(StudioDirectories.projectDir(context, project), "Exports/${outFile.name}")
+            outFile.copyTo(projExp, overwrite = true)
+        }
+        val moviesUri = runCatching { saveToGallery(context, outFile, project.title).getOrNull()?.toString() }.getOrNull()
+        onProgress(ExportProgress("Export complete", 1f, totalFrames, totalFrames))
+        ExportResult(
+            ok = true,
+            file = outFile,
+            width = width,
+            height = height,
+            durationMs = durationMs,
+            fileSizeBytes = outFile.length(),
+            audioIncluded = audioIncluded && muxerStarted,
+            audioNote = if (moviesUri != null) "$audioNote\nSaved automatically to Movies/Video-Editor-AI." else audioNote,
+            savedToMoviesUri = moviesUri,
+        )
     }
 
     private fun setDataSourceSafe(context: Context, extractor: MediaExtractor, uriStr: String) {
@@ -787,6 +830,9 @@ object ExportEngine {
         canvas: Canvas,
         clip: TimelineClip,
         bitmap: Bitmap?,
+        playheadMs: Long,
+        anim: ClipEffectsEngine.ClipAnimState,
+        fxMotion: ClipEffectsEngine.FxMotionState,
         xPct: Float,
         yPct: Float,
         scalePct: Float,
@@ -796,9 +842,9 @@ object ExportEngine {
         canvasH: Int,
         paint: Paint,
     ) {
-        val cx = canvasW * (xPct / 100f)
-        val cy = canvasH * (yPct / 100f)
-        val scale = (scalePct / 100f).coerceIn(0.1f, 4f)
+        val cx = canvasW * (xPct / 100f) + anim.transX + fxMotion.shakeX
+        val cy = canvasH * (yPct / 100f) + anim.transY + fxMotion.shakeY
+        val scale = (scalePct / 100f).coerceIn(0.1f, 4f) * anim.scale * fxMotion.zoom
         val sx = if (clip.flipH) -scale else scale
         val sy = if (clip.flipV) -scale else scale
 
@@ -808,61 +854,77 @@ object ExportEngine {
 
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.rotate(rotationDeg)
+        canvas.rotate(rotationDeg + anim.rotZ + fxMotion.rotZ)
         canvas.scale(sx, sy)
 
-        // Apply clip mask shape if configured
-        val maskPath = buildMaskPath(clip.maskShape, destRect)
-        if (maskPath != null) {
-            canvas.clipPath(maskPath)
+        // Wipe reveal animation parity
+        if (anim.wipeMode == "left") {
+            canvas.clipRect(destRect.left, destRect.top, destRect.left + destRect.width() * anim.wipeProgress, destRect.bottom)
+        } else if (anim.wipeMode == "up") {
+            val inv = 1f - anim.wipeProgress
+            canvas.clipRect(destRect.left, destRect.top + destRect.height() * inv, destRect.right, destRect.bottom)
         }
 
         // Convert Compose ColorMatrix float[20] to android.graphics.ColorMatrix
-        val composeCm = buildClipColorMatrix(clip)
+        val composeCm = buildClipColorMatrix(clip, fxMotion.fxKey)
         paint.colorFilter = ColorMatrixColorFilter(ColorMatrix(composeCm.values))
         paint.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
 
-        if (bitmap != null && !bitmap.isRecycled) {
-            val l = (clip.cropL / 100f).coerceIn(0f, 0.45f)
-            val t = (clip.cropT / 100f).coerceIn(0f, 0.45f)
-            val r = (clip.cropR / 100f).coerceIn(0f, 0.45f)
-            val b = (clip.cropB / 100f).coerceIn(0f, 0.45f)
-            val srcRect = Rect(
-                (bitmap.width * l).roundToInt(),
-                (bitmap.height * t).roundToInt(),
-                (bitmap.width * (1f - r)).roundToInt().coerceAtLeast(1),
-                (bitmap.height * (1f - b)).roundToInt().coerceAtLeast(1),
-            )
-            val srcW = (srcRect.right - srcRect.left).coerceAtLeast(1).toFloat()
-            val srcH = (srcRect.bottom - srcRect.top).coerceAtLeast(1).toFloat()
-            val fitScale = if (clip.trackType == TrackType.OVERLAY) {
-                minOf(drawW / srcW, drawH / srcH)
-            } else {
-                maxOf(drawW / srcW, drawH / srcH)
-            }
-            val fw = srcW * fitScale
-            val fh = srcH * fitScale
-            val dst = RectF(-fw / 2f, -fh / 2f, fw / 2f, fh / 2f)
-            canvas.drawBitmap(bitmap, srcRect, dst, paint)
+        val keyedBitmap = if (bitmap != null && !bitmap.isRecycled && CutoutProcessor.isCutoutActive(clip)) {
+            CutoutProcessor.applyCutout(bitmap, clip)
         } else {
-            val c1 = parseCssColor(clip.colorHex, androidx.compose.ui.graphics.Color(0xFF4F46E5))
-            val c2 = parseCssColor(clip.gradientEndHex ?: clip.colorHex, androidx.compose.ui.graphics.Color(0xFF1E1B4B))
-            val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    destRect.left,
-                    destRect.top,
-                    destRect.right,
-                    destRect.bottom,
-                    toArgbInt(c1),
-                    toArgbInt(c2),
-                    Shader.TileMode.CLAMP,
-                )
-                colorFilter = paint.colorFilter
-                this.alpha = paint.alpha
-            }
-            canvas.drawRect(destRect, gradPaint)
+            bitmap
         }
 
+        CutoutProcessor.applyFeatheredMask(canvas, clip.maskShape, destRect, clip.maskFeather) { targetCanvas ->
+            if (keyedBitmap != null && !keyedBitmap.isRecycled) {
+                val l = (clip.cropL / 100f).coerceIn(0f, 0.45f)
+                val t = (clip.cropT / 100f).coerceIn(0f, 0.45f)
+                val r = (clip.cropR / 100f).coerceIn(0f, 0.45f)
+                val b = (clip.cropB / 100f).coerceIn(0f, 0.45f)
+                val srcRect = Rect(
+                    (keyedBitmap.width * l).roundToInt(),
+                    (keyedBitmap.height * t).roundToInt(),
+                    (keyedBitmap.width * (1f - r)).roundToInt().coerceAtLeast(1),
+                    (keyedBitmap.height * (1f - b)).roundToInt().coerceAtLeast(1),
+                )
+                val srcW = (srcRect.right - srcRect.left).coerceAtLeast(1).toFloat()
+                val srcH = (srcRect.bottom - srcRect.top).coerceAtLeast(1).toFloat()
+                val fitScale = if (clip.fitMode == "fill") {
+                    maxOf(drawW / srcW, drawH / srcH)
+                } else {
+                    minOf(drawW / srcW, drawH / srcH)
+                }
+                val fw = srcW * fitScale
+                val fh = srcH * fitScale
+                val dst = RectF(-fw / 2f, -fh / 2f, fw / 2f, fh / 2f)
+                targetCanvas.clipRect(destRect)
+                targetCanvas.drawBitmap(keyedBitmap, srcRect, dst, paint)
+            } else {
+                val c1 = parseCssColor(clip.colorHex, androidx.compose.ui.graphics.Color(0xFF4F46E5))
+                val c2 = parseCssColor(clip.gradientEndHex ?: clip.colorHex, androidx.compose.ui.graphics.Color(0xFF1E1B4B))
+                val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        destRect.left,
+                        destRect.top,
+                        destRect.right,
+                        destRect.bottom,
+                        toArgbInt(c1),
+                        toArgbInt(c2),
+                        Shader.TileMode.CLAMP,
+                    )
+                    colorFilter = paint.colorFilter
+                    this.alpha = paint.alpha
+                }
+                targetCanvas.drawRect(destRect, gradPaint)
+            }
+            // Shared FX post-process overlays (vignette, leak, disco, flash, scanlines, grain, chromatic, glitch, cinematic, videocam)
+            ClipEffectsEngine.drawFxPostProcess(targetCanvas, clip, destRect, playheadMs, fxMotion)
+        }
+
+        if (keyedBitmap != null && keyedBitmap !== bitmap && !keyedBitmap.isRecycled) {
+            keyedBitmap.recycle()
+        }
         paint.colorFilter = null
         paint.alpha = 255
         canvas.restore()
@@ -871,27 +933,40 @@ object ExportEngine {
     private fun drawTextClip(
         canvas: Canvas,
         clip: TimelineClip,
+        playheadMs: Long,
         xPct: Float,
         yPct: Float,
         scalePct: Float,
         rotationDeg: Float,
+        shiftX: Float,
+        shiftY: Float,
         alpha: Float,
         canvasW: Int,
         canvasH: Int,
     ) {
-        val text = clip.textContent?.ifBlank { clip.name } ?: clip.name
+        val text = ClipEffectsEngine.resolveAnimatedText(clip, playheadMs)
         val textColor = toArgbInt(parseCssColor(clip.textColor, androidx.compose.ui.graphics.Color.White))
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textColor
             textSize = (clip.fontSize * (canvasH / 720f)).coerceIn(18f, 160f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             this.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
-            setShadowLayer(6f, 0f, 3f, Color.argb((180 * alpha).roundToInt(), 0, 0, 0))
+            val shadowColor = if (clip.animation.lowercase() == "karaoke") {
+                Color.argb((230 * alpha).roundToInt(), 129, 140, 248)
+            } else {
+                Color.argb((180 * alpha).roundToInt(), 0, 0, 0)
+            }
+            setShadowLayer(if (clip.animation.lowercase() == "karaoke") 16f else 6f, 0f, 3f, shadowColor)
+        }
+        val alignment = when (clip.textAlign) {
+            "left" -> Layout.Alignment.ALIGN_NORMAL
+            "right" -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
         }
         val maxW = (canvasW * 0.86f).roundToInt().coerceAtLeast(120)
         val layout = StaticLayout.Builder
             .obtain(text, 0, text.length, textPaint, maxW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setAlignment(alignment)
             .setIncludePad(false)
             .build()
 
@@ -900,10 +975,10 @@ object ExportEngine {
         val boxH = layout.height + 24f
 
         canvas.save()
-        canvas.translate(canvasW * (xPct / 100f), canvasH * (yPct / 100f))
+        canvas.translate(canvasW * (xPct / 100f) + shiftX, canvasH * (yPct / 100f) + shiftY)
         canvas.rotate(rotationDeg)
         val s = (scalePct / 100f).coerceIn(0.2f, 4f)
-        canvas.scale(s, s)
+        canvas.scale(if (clip.flipH) -s else s, if (clip.flipV) -s else s)
 
         if (clip.textBg.isNotBlank()) {
             val bgColor = toArgbInt(parseCssColor(clip.textBg, androidx.compose.ui.graphics.Color.Transparent))

@@ -68,6 +68,11 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -107,6 +112,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.commons.compress)
+  implementation(libs.youtubedl.android.library)
+  implementation(libs.youtubedl.android.ffmpeg)
   implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai) // Unused: open-source BYOK uses direct Gemini REST API

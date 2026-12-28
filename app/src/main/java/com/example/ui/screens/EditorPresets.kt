@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.data.TimelineClip
+import com.example.data.TrackType
 import com.example.ui.components.StudioIcons
 import kotlin.math.cos
 import kotlin.math.sin
@@ -12,13 +13,20 @@ data class AspectPreset(
     val key: String,
     val label: String,
     val ratio: Float,
-)
+    val widthPx: Int,
+    val heightPx: Int,
+) {
+    val resolutionLabel: String get() = "$widthPx × $heightPx"
+}
 
 val ED_ASPECTS = listOf(
-    AspectPreset("16:9", "16:9 Wide", 16f / 9f),
-    AspectPreset("9:16", "9:16 Vertical", 9f / 16f),
-    AspectPreset("1:1", "1:1 Square", 1f),
-    AspectPreset("4:5", "4:5 Portrait", 4f / 5f),
+    AspectPreset("16:9", "16:9 Wide", 16f / 9f, 1920, 1080),
+    AspectPreset("9:16", "9:16 Vertical", 9f / 16f, 1080, 1920),
+    AspectPreset("1:1", "1:1 Square", 1f, 1080, 1080),
+    AspectPreset("4:5", "4:5 Portrait", 4f / 5f, 1080, 1350),
+    AspectPreset("3:4", "3:4 Classic", 3f / 4f, 1080, 1440),
+    AspectPreset("4:3", "4:3 Standard", 4f / 3f, 1440, 1080),
+    AspectPreset("21:9", "21:9 Cinema", 21f / 9f, 2560, 1080),
 )
 
 data class CropAspectPreset(
@@ -69,8 +77,96 @@ data class EditorToolDef(
 )
 
 /**
- * Verbatim port of ED_TOOLS from index.html / scratch/canvas/app.js lines 5967-6040.
+ * Concat-matched phone editor tool definitions & ordering (`phone/editor.slint:929-1188`),
+ * keeping Video-Editor-AI's own sub-tools under every category.
  */
+data class ConcatBarItem(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val danger: Boolean = false,
+)
+
+/** Nothing selected: Media -> Audio -> Text -> Effects -> Filters -> Adjust -> Transitions -> Captions -> Voiceover -> Canvas -> Project */
+val CONCAT_EMPTY_BAR = listOf(
+    ConcatBarItem("media", "Media", StudioIcons.Film),
+    ConcatBarItem("audio", "Audio", StudioIcons.Music),
+    ConcatBarItem("text", "Text", StudioIcons.Type),
+    ConcatBarItem("effects", "Effects", StudioIcons.Spark),
+    ConcatBarItem("filters", "Filters", StudioIcons.Rings),
+    ConcatBarItem("adjust", "Adjust", StudioIcons.Sliders),
+    ConcatBarItem("transitions", "Transitions", StudioIcons.Anim),
+    ConcatBarItem("captions", "Captions", StudioIcons.Captions),
+    ConcatBarItem("voiceover", "Voiceover", StudioIcons.Mic),
+    ConcatBarItem("canvas", "Canvas", StudioIcons.Gauge),
+    ConcatBarItem("project", "Project", StudioIcons.Info),
+)
+
+/** Clip selected: filtered by clip kind, matching Concat's exact order from `phone/editor.slint`. */
+fun concatClipBarFor(clip: TimelineClip): List<ConcatBarItem> {
+    val isVideo = clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.OVERLAY
+    val isAudio = clip.trackType == TrackType.AUDIO
+    val isText = clip.trackType == TrackType.TEXT
+    val isLayer = clip.trackType == TrackType.EFFECT || clip.trackType == TrackType.FILTER
+    val isPicture = isVideo
+    return buildList {
+        add(ConcatBarItem("back", "Back", StudioIcons.ChevLeft))
+        add(ConcatBarItem("split", "Split", StudioIcons.Split))
+        add(ConcatBarItem("delete", "Delete", StudioIcons.Trash, danger = true))
+        if (isPicture) {
+            add(ConcatBarItem("edit", "Edit", StudioIcons.Move))
+            add(ConcatBarItem("canvas", "Canvas", StudioIcons.Gauge))
+            add(ConcatBarItem("crop", "Crop", StudioIcons.Crop))
+            add(ConcatBarItem("blend", "Blend", StudioIcons.Eye))
+        }
+        if (isText) {
+            add(ConcatBarItem("text", "Text", StudioIcons.Type))
+            add(ConcatBarItem("blend", "Blend", StudioIcons.Eye))
+        }
+        if (isLayer) {
+            add(ConcatBarItem("filters", "Filter", StudioIcons.Rings))
+            add(ConcatBarItem("adjust", "Adjust", StudioIcons.Sliders))
+            add(ConcatBarItem("effects", "Effects", StudioIcons.Spark))
+        }
+        if (isVideo || isAudio) {
+            add(ConcatBarItem("speed", "Speed", StudioIcons.Clock))
+            add(ConcatBarItem("audio", "Audio", StudioIcons.Volume))
+            add(ConcatBarItem("audio_fx", "Audio FX", StudioIcons.Music))
+        }
+        if (isPicture) {
+            add(ConcatBarItem("mask", "Mask", StudioIcons.Mask))
+            add(ConcatBarItem("adjust", "Adjust", StudioIcons.Sliders))
+            add(ConcatBarItem("quality", "Enhance", StudioIcons.Quality))
+        }
+        if (isPicture || isText) {
+            add(ConcatBarItem("effects", "Effects", StudioIcons.Spark))
+            add(ConcatBarItem("animation", "Animation", StudioIcons.Anim))
+        }
+        if (isPicture) {
+            add(ConcatBarItem("filters", "Filters", StudioIcons.Rings))
+            add(ConcatBarItem("transitions", "Transitions", StudioIcons.Anim))
+        }
+        add(ConcatBarItem("duplicate", "Duplicate", StudioIcons.Duplicate))
+        if (isPicture) {
+            add(ConcatBarItem("freeze", "Freeze", StudioIcons.Freeze))
+        }
+        if (isVideo || isAudio) {
+            add(ConcatBarItem("reverse", "Reverse", StudioIcons.Reverse))
+        }
+        if (isPicture) {
+            add(ConcatBarItem("mirror", "Mirror", StudioIcons.FlipH))
+            add(ConcatBarItem("rotate", "Rotate", StudioIcons.RotateCw))
+        }
+        if (isAudio) {
+            add(ConcatBarItem("captions", "Captions", StudioIcons.Captions))
+        }
+        if (isText) {
+            add(ConcatBarItem("voiceover", "Speak", StudioIcons.Mic))
+        }
+        add(ConcatBarItem("more_actions", "More", StudioIcons.ChevUp))
+    }
+}
+
 val ED_TOOLS = listOf(
     EditorToolDef(
         id = "edit",
@@ -78,30 +174,29 @@ val ED_TOOLS = listOf(
         icon = StudioIcons.Split,
         subs = listOf(
             EditorSubTool("split", "Split", StudioIcons.Split),
-            EditorSubTool("volume", "Volume", StudioIcons.Volume, isOverlay = true),
-            EditorSubTool("animation", "Animation", StudioIcons.Anim, isOverlay = true),
-            EditorSubTool("fx_presets", "Effect", StudioIcons.Spark, isOverlay = true),
-            EditorSubTool("delete", "Delete", StudioIcons.Trash, danger = true),
-            EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
-            EditorSubTool("crop", "Crop", StudioIcons.Crop, isOverlay = true),
-            EditorSubTool("duplicate", "Duplicate", StudioIcons.Duplicate),
-            EditorSubTool("replace", "Replace", StudioIcons.Replace, isOverlay = true),
-            EditorSubTool("overlay_go", "Overlay", StudioIcons.Layers),
             EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
-            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
-            EditorSubTool("adjust_all", "Adjust", StudioIcons.Sliders, isOverlay = true),
+            EditorSubTool("opacity", "Blend", StudioIcons.Eye, isOverlay = true),
+            EditorSubTool("crop", "Crop", StudioIcons.Crop, isOverlay = true),
+            EditorSubTool("mask", "Cutout/Mask", StudioIcons.Mask, isOverlay = true),
+            EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
+            EditorSubTool("volume", "Audio", StudioIcons.Volume, isOverlay = true),
+            EditorSubTool("audio_fx", "Audio FX", StudioIcons.Music, isOverlay = true),
+            EditorSubTool("animation", "Animation", StudioIcons.Anim, isOverlay = true),
+            EditorSubTool("fx_presets", "Effects", StudioIcons.Spark, isOverlay = true),
             EditorSubTool("filter_presets", "Filters", StudioIcons.Rings, isOverlay = true),
-            EditorSubTool("quality", "Quality", StudioIcons.Quality, isOverlay = true),
-            EditorSubTool("opacity", "Opacity", StudioIcons.Eye, isOverlay = true),
-            EditorSubTool("mute_clip", "Mute clip", StudioIcons.VolumeOff),
-            EditorSubTool("fade", "Fade", StudioIcons.Fade, isOverlay = true),
+            EditorSubTool("adjust_all", "Adjust", StudioIcons.Sliders, isOverlay = true),
+            EditorSubTool("quality", "Enhance", StudioIcons.Quality, isOverlay = true),
+            EditorSubTool("transitions", "Transitions", StudioIcons.Anim, isOverlay = true),
+            EditorSubTool("duplicate", "Duplicate", StudioIcons.Duplicate),
             EditorSubTool("freeze", "Freeze", StudioIcons.Freeze, isOverlay = true),
             EditorSubTool("reverse", "Reverse", StudioIcons.Reverse, isOverlay = true),
-            EditorSubTool("mask", "Mask", StudioIcons.Mask, isOverlay = true),
+            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
+            EditorSubTool("replace", "Replace", StudioIcons.Replace, isOverlay = true),
             EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("link_clip", "Link", StudioIcons.Link, isOverlay = true),
             EditorSubTool("add_vid_track", "+ Layer", StudioIcons.Plus),
             EditorSubTool("layers", "Layers", StudioIcons.Layers, isOverlay = true),
+            EditorSubTool("delete", "Delete", StudioIcons.Trash, danger = true),
         ),
     ),
     EditorToolDef(
@@ -109,12 +204,13 @@ val ED_TOOLS = listOf(
         label = "Audio",
         icon = StudioIcons.Music,
         subs = listOf(
-            EditorSubTool("voiceover", "AI Voice", StudioIcons.Mic, isOverlay = true),
-            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
-            EditorSubTool("upload_aud", "Upload", StudioIcons.Upload),
-            EditorSubTool("volume", "Volume", StudioIcons.Volume, isOverlay = true),
-            EditorSubTool("mute_clip", "Mute", StudioIcons.VolumeOff),
+            EditorSubTool("volume", "Volume & FX", StudioIcons.Volume, isOverlay = true),
+            EditorSubTool("audio_fx", "Audio FX", StudioIcons.Sliders, isOverlay = true),
             EditorSubTool("fade", "Fade", StudioIcons.Fade, isOverlay = true),
+            EditorSubTool("voiceover", "Speak / Clone", StudioIcons.Mic, isOverlay = true),
+            EditorSubTool("upload_aud", "Upload", StudioIcons.Upload),
+            EditorSubTool("extract_audio", "Extract", StudioIcons.ExtractAudio),
+            EditorSubTool("mute_clip", "Mute", StudioIcons.VolumeOff),
             EditorSubTool("speed", "Speed", StudioIcons.Clock, isOverlay = true),
             EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("timing", "Timing", StudioIcons.Clock, isOverlay = true),
@@ -128,7 +224,8 @@ val ED_TOOLS = listOf(
             EditorSubTool("add_text", "Add Text", StudioIcons.Plus),
             EditorSubTool("text_edit", "Edit Text", StudioIcons.Edit, isOverlay = true),
             EditorSubTool("text_style", "Style", StudioIcons.Spark, isOverlay = true),
-            EditorSubTool("fade", "Fade", StudioIcons.Rings, isOverlay = true),
+            EditorSubTool("opacity", "Blend", StudioIcons.Eye, isOverlay = true),
+            EditorSubTool("animation", "Animation", StudioIcons.Anim, isOverlay = true),
             EditorSubTool("transform", "Position", StudioIcons.Move, isOverlay = true),
             EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
             EditorSubTool("timing", "Timing", StudioIcons.Clock, isOverlay = true),
@@ -140,34 +237,8 @@ val ED_TOOLS = listOf(
         icon = StudioIcons.Spark,
         subs = listOf(
             EditorSubTool("fx_presets", "Clip FX", StudioIcons.Spark, isOverlay = true),
-            EditorSubTool("add_fx_clip", "Add FX Track", StudioIcons.Plus),
+            EditorSubTool("add_fx_clip", "Add FX Layer", StudioIcons.Plus),
             EditorSubTool("ai_frame", "AI Frame", StudioIcons.Image, isOverlay = true),
-        ),
-    ),
-    EditorToolDef(
-        id = "overlay",
-        label = "Overlay",
-        icon = StudioIcons.Layers,
-        subs = listOf(
-            EditorSubTool("media", "Overlay Media", StudioIcons.Film, isOverlay = true),
-            EditorSubTool("library", "Library", StudioIcons.Image, isOverlay = true),
-            EditorSubTool("upload_ov", "Upload Overlay", StudioIcons.Upload),
-            EditorSubTool("ai_frame", "AI Image", StudioIcons.Spark, isOverlay = true),
-            EditorSubTool("opacity", "Opacity", StudioIcons.Eye, isOverlay = true),
-            EditorSubTool("fade", "Fade", StudioIcons.Rings, isOverlay = true),
-            EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
-            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
-        ),
-    ),
-    EditorToolDef(
-        id = "captions",
-        label = "Captions",
-        icon = StudioIcons.Captions,
-        subs = listOf(
-            EditorSubTool("add_cap", "Add Caption", StudioIcons.Plus),
-            EditorSubTool("ai_captions", "AI Captions", StudioIcons.Spark, isOverlay = true),
-            EditorSubTool("transcript", "Transcript", StudioIcons.File, isOverlay = true),
-            EditorSubTool("text_style", "Style", StudioIcons.Type, isOverlay = true),
         ),
     ),
     EditorToolDef(
@@ -185,9 +256,35 @@ val ED_TOOLS = listOf(
         label = "Adjust",
         icon = StudioIcons.Sliders,
         subs = listOf(
-            EditorSubTool("adjust_all", "Color Sliders", StudioIcons.Sliders, isOverlay = true),
-            EditorSubTool("opacity", "Opacity", StudioIcons.Eye, isOverlay = true),
+            EditorSubTool("adjust_all", "Color Grade", StudioIcons.Sliders, isOverlay = true),
+            EditorSubTool("opacity", "Blend", StudioIcons.Eye, isOverlay = true),
             EditorSubTool("reset_adj", "Reset", StudioIcons.Regen),
+        ),
+    ),
+    EditorToolDef(
+        id = "overlay",
+        label = "Overlay",
+        icon = StudioIcons.Layers,
+        subs = listOf(
+            EditorSubTool("media", "Overlay Media", StudioIcons.Film, isOverlay = true),
+            EditorSubTool("library", "Library", StudioIcons.Image, isOverlay = true),
+            EditorSubTool("upload_ov", "Upload Overlay", StudioIcons.Upload),
+            EditorSubTool("ai_frame", "AI Image", StudioIcons.Spark, isOverlay = true),
+            EditorSubTool("opacity", "Blend", StudioIcons.Eye, isOverlay = true),
+            EditorSubTool("mask", "Cutout/Mask", StudioIcons.Mask, isOverlay = true),
+            EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
+            EditorSubTool("keyframes", "Keyframes", StudioIcons.Keyframe, isOverlay = true),
+        ),
+    ),
+    EditorToolDef(
+        id = "captions",
+        label = "Captions",
+        icon = StudioIcons.Captions,
+        subs = listOf(
+            EditorSubTool("add_cap", "Add Caption", StudioIcons.Plus),
+            EditorSubTool("ai_captions", "AI Captions", StudioIcons.Spark, isOverlay = true),
+            EditorSubTool("transcript", "Transcript", StudioIcons.File, isOverlay = true),
+            EditorSubTool("text_style", "Style", StudioIcons.Type, isOverlay = true),
         ),
     ),
     EditorToolDef(
@@ -198,6 +295,7 @@ val ED_TOOLS = listOf(
             EditorSubTool("aspect", "Aspect Ratio", StudioIcons.Film, isOverlay = true),
             EditorSubTool("layers", "Layer Order", StudioIcons.Layers, isOverlay = true),
             EditorSubTool("transform", "Transform", StudioIcons.Move, isOverlay = true),
+            EditorSubTool("project", "Project", StudioIcons.Info, isOverlay = true),
             EditorSubTool("safe", "Safe Area", StudioIcons.Filter),
             EditorSubTool("export", "Export Video", StudioIcons.Download),
         ),

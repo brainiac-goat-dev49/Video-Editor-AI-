@@ -76,13 +76,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatArtifact
 import com.example.data.ChatAttachment
+import com.example.data.ChatBlockKind
+import com.example.data.ChatContinuationState
 import com.example.data.ChatMessage
 import com.example.data.ChatPollQuestion
 import com.example.data.ChatPollState
 import com.example.data.ChatRole
+import com.example.data.ChatTimelineBlock
 import com.example.data.ChatToolChip
+import com.example.data.DownloadMediaMode
 import com.example.data.IMAGE_MODEL_OPTIONS
 import com.example.data.ProjectAiOverride
+import com.example.data.StudioRuntime
 import com.example.data.TEXT_MODELS
 import com.example.data.TTS_MODEL_OPTIONS
 import com.example.data.TrackType
@@ -125,7 +130,20 @@ fun WorkspaceChatPane(
     var inputText by remember { mutableStateOf("") }
     var showSettingsPop by remember { mutableStateOf(false) }
     var showUrlModal by remember { mutableStateOf(false) }
+    var urlPrefillUrl by remember { mutableStateOf("") }
+    var urlPrefillMode by remember { mutableStateOf<DownloadMediaMode?>(null) }
     val thinkExpandedMap = remember(project.id) { mutableStateMapOf<String, Boolean>() }
+
+    val openDownloaderEvt by StudioRuntime.openSocialDownloaderEvent.collectAsStateWithLifecycle()
+    LaunchedEffect(openDownloaderEvt, project.id) {
+        val evt = openDownloaderEvt
+        if (evt != null && evt.first == project.id) {
+            urlPrefillUrl = evt.second
+            urlPrefillMode = if (evt.third == "audio") DownloadMediaMode.AUDIO else DownloadMediaMode.VIDEO
+            showUrlModal = true
+            StudioRuntime.clearOpenSocialDownloaderEvent()
+        }
+    }
 
     DisposableEffect(project.id, isChatVisible) {
         viewModel.setViewedChatProject(if (isChatVisible) project.id else null)
@@ -172,6 +190,8 @@ fun WorkspaceChatPane(
         project.messages.size,
         lastMsg?.isStreaming,
         lastMsg?.text?.length,
+        lastMsg?.blocks?.size,
+        lastMsg?.blocks?.lastOrNull()?.content?.length,
         lastMsg?.tools?.size,
     ) {
         if (project.messages.isNotEmpty()) {
@@ -396,6 +416,9 @@ fun WorkspaceChatPane(
                         onRegenerate = {
                             viewModel.regenerateLastAiMessage()
                         },
+                        onContinue = {
+                            viewModel.continueAiMessage(msg.id)
+                        },
                         onOpenSource = { url ->
                             runCatching { uriHandler.openUri(url) }
                         },
@@ -524,7 +547,11 @@ fun WorkspaceChatPane(
                                 Icon(StudioIcons.File, contentDescription = "Scripts & notes", tint = palette.txt, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
-                                onClick = { showUrlModal = true },
+                                onClick = {
+                                    urlPrefillUrl = ""
+                                    urlPrefillMode = null
+                                    showUrlModal = true
+                                },
                                 modifier = Modifier.testTag("ws_link_btn"),
                             ) {
                                 Icon(StudioIcons.Link, contentDescription = "YouTube & Web Scraper", tint = palette.acc, modifier = Modifier.size(16.dp))
@@ -616,7 +643,13 @@ fun WorkspaceChatPane(
                 viewModel.addImportedWebMediaClip(name, kind, localUri, durMs)
             },
             onShowToast = { viewModel.showToast(it) },
-            onDismiss = { showUrlModal = false },
+            onDismiss = {
+                showUrlModal = false
+                urlPrefillUrl = ""
+                urlPrefillMode = null
+            },
+            initialUrl = urlPrefillUrl,
+            initialMode = urlPrefillMode,
         )
     }
 }
@@ -668,6 +701,7 @@ private fun ChatMessageBubble(
     onSubmitPoll: (updatedQuestions: List<ChatPollQuestion>, summaryText: String) -> Unit,
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenAttachment: (ChatAttachment) -> Unit,
     onAddArtifactToTimeline: (ChatArtifact) -> Unit,
@@ -786,147 +820,244 @@ private fun ChatMessageBubble(
                 }
             }
 
-            // Collapsible details.think (thoughtText / toolChips / timing)
-            val hasThought = message.thoughtText.isNotBlank()
-            val hasTools = message.tools.isNotEmpty()
-            val showThink = !isUser && (hasThought || hasTools || (!message.isStreaming && message.seconds > 0f))
-            if (showThink) {
-                val thinkBg = if (palette.isLight) Color(0xFFF8FAFC) else Color(0x85020617)
-                val thinkBorder = if (palette.isLight) Color(0x406366F1) else Color(0x3D818CF8)
+            val expandedBlockIds = remember(message.id) { mutableStateMapOf<String, Boolean>() }
+            val hasInterleavedBlocks = !isUser && message.blocks.isNotEmpty()
+
+            if (hasInterleavedBlocks) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 9.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(thinkBg)
-                        .border(1.dp, thinkBorder, RoundedCornerShape(12.dp)),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable(enabled = hasThought || hasTools) {
-                                onToggleThink()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .testTag("ws_think_toggle"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = StudioIcons.Spark,
-                            contentDescription = null,
-                            tint = if (message.error) palette.dangerText else palette.acc,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = buildString {
-                                append(if (message.error) "API Error" else "Thought process")
-                                if (!thinkExpanded && hasTools) {
-                                    append(" · ${message.tools.size} ")
-                                    append(if (message.tools.size == 1) "action" else "actions")
-                                }
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (message.error) palette.dangerText else palette.txt,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (message.seconds > 0f) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color(0x2E6366F1))
-                                    .border(1.dp, Color(0x596366F1), RoundedCornerShape(999.dp))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "${"%.1f".format(message.seconds)}s",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (palette.isLight) Color(0xFF4338CA) else Color(0xFFC7D2FE),
+                    message.blocks.forEach { blk ->
+                        when (blk.kind) {
+                            ChatBlockKind.THINKING -> {
+                                val isExp = expandedBlockIds[blk.id] ?: false
+                                ThinkingAccordionBlock(
+                                    block = blk,
+                                    expanded = isExp,
+                                    onToggle = { expandedBlockIds[blk.id] = !isExp },
                                 )
                             }
-                        }
-                        if (hasThought || hasTools) {
-                            Icon(
-                                imageVector = if (thinkExpanded) StudioIcons.ChevUp else StudioIcons.ChevDown,
-                                contentDescription = if (thinkExpanded) "Collapse thought process" else "Expand thought process",
-                                tint = palette.mut,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = thinkExpanded && (hasThought || hasTools),
-                        enter = expandVertically(),
-                        exit = shrinkVertically(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            if (hasThought) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(
-                                            width = 2.dp,
-                                            color = Color(0x73818CF8),
-                                            shape = RoundedCornerShape(4.dp),
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                ) {
-                                    Text(
-                                        text = message.thoughtText,
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        color = palette.mut,
+                            ChatBlockKind.ACTION -> {
+                                val isExp = expandedBlockIds[blk.id] ?: false
+                                ActionAccordionBlock(
+                                    block = blk,
+                                    expanded = isExp,
+                                    onToggle = { expandedBlockIds[blk.id] = !isExp },
+                                )
+                            }
+                            ChatBlockKind.TEXT -> {
+                                if (blk.content.isNotBlank()) {
+                                    ChatMarkdownText(
+                                        markdown = blk.content,
+                                        textColor = if (message.error) palette.dangerText else palette.txt,
+                                        mutedColor = palette.mut,
+                                        accentColor = palette.acc,
+                                        isLight = palette.isLight,
+                                        isUserBubble = false,
+                                        onOpenUrl = { url -> onOpenSource(url) },
+                                        modifier = Modifier.fillMaxWidth().clipToBounds(),
                                     )
                                 }
                             }
-                            if (hasTools) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                        }
+                    }
+                }
+            } else {
+                // Legacy flat fallback for older persisted chats or user bubbles
+                val hasThought = message.thoughtText.isNotBlank()
+                val hasTools = message.tools.isNotEmpty()
+                val showThink = !isUser && (hasThought || hasTools || (!message.isStreaming && message.seconds > 0f))
+                if (showThink) {
+                    val thinkBg = if (palette.isLight) Color(0xFFF8FAFC) else Color(0x85020617)
+                    val thinkBorder = if (palette.isLight) Color(0x406366F1) else Color(0x3D818CF8)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 9.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(thinkBg)
+                            .border(1.dp, thinkBorder, RoundedCornerShape(12.dp)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = hasThought || hasTools) {
+                                    onToggleThink()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("ws_think_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.Spark,
+                                contentDescription = null,
+                                tint = if (message.error) palette.dangerText else palette.acc,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = buildString {
+                                    append(if (message.error) "API Error" else "AI THINKING PROCESS")
+                                    if (!thinkExpanded && hasTools) {
+                                        append(" · ${message.tools.size} ")
+                                        append(if (message.tools.size == 1) "action" else "actions")
+                                    }
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (message.error) palette.dangerText else palette.txt,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (message.seconds > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0x2E6366F1))
+                                        .border(1.dp, Color(0x596366F1), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    message.tools.forEach { chip ->
-                                        ToolChipPill(chip = chip)
+                                    Text(
+                                        text = "${"%.1f".format(Locale.US, message.seconds)}s",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (palette.isLight) Color(0xFF4338CA) else Color(0xFFC7D2FE),
+                                    )
+                                }
+                            }
+                            if (hasThought || hasTools) {
+                                Icon(
+                                    imageVector = if (thinkExpanded) StudioIcons.ChevUp else StudioIcons.ChevDown,
+                                    contentDescription = if (thinkExpanded) "Collapse thought process" else "Expand thought process",
+                                    tint = palette.mut,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = thinkExpanded && (hasThought || hasTools),
+                            enter = expandVertically(),
+                            exit = shrinkVertically(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (hasThought) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .border(
+                                                width = 2.dp,
+                                                color = Color(0x73818CF8),
+                                                shape = RoundedCornerShape(4.dp),
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    ) {
+                                        Text(
+                                            text = message.thoughtText,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            color = palette.mut,
+                                        )
+                                    }
+                                }
+                                if (hasTools) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        message.tools.forEach { chip ->
+                                            ToolChipPill(chip = chip)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+                if (message.text.isNotBlank()) {
+                    ChatMarkdownText(
+                        markdown = message.text,
+                        textColor = when {
+                            isUser -> Color.White
+                            message.error -> palette.dangerText
+                            else -> palette.txt
+                        },
+                        mutedColor = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
+                        accentColor = if (isUser) Color(0xFFE0E7FF) else palette.acc,
+                        isLight = palette.isLight,
+                        isUserBubble = isUser,
+                        onOpenUrl = { url -> onOpenSource(url) },
+                        modifier = Modifier.fillMaxWidth().clipToBounds(),
+                    )
+                }
             }
 
-            // Message body (.bodyMd / .msgErr) with card-safe Markdown rendering
-            if (message.isStreaming && message.text.isBlank()) {
-                Text(
-                    text = "Generating response… you can switch projects or leave the app and I'll notify you when ready.",
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = palette.mut,
-                )
-            } else {
-                ChatMarkdownText(
-                    markdown = message.text,
-                    textColor = when {
-                        isUser -> Color.White
-                        message.error -> palette.dangerText
-                        else -> palette.txt
-                    },
-                    mutedColor = if (isUser) Color.White.copy(alpha = 0.85f) else palette.mut,
-                    accentColor = if (isUser) Color(0xFFE0E7FF) else palette.acc,
-                    isLight = palette.isLight,
-                    isUserBubble = isUser,
-                    onOpenUrl = { url -> onOpenSource(url) },
-                    modifier = Modifier.fillMaxWidth().clipToBounds(),
+            // MODIFIED footer pills (matches reference screenshot 3)
+            if (!isUser && message.modifiedLabels.isNotEmpty() && !message.isStreaming) {
+                Spacer(modifier = Modifier.height(10.dp))
+                HorizontalDivider(thickness = 1.dp, color = palette.line.copy(alpha = 0.65f))
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.Layers,
+                        contentDescription = null,
+                        tint = palette.acc,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = "MODIFIED",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.mut,
+                        letterSpacing = 0.6.sp,
+                    )
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    message.modifiedLabels.forEach { lbl ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (palette.isLight) Color.White else Color(0x8C020617))
+                                .border(1.dp, palette.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = lbl,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.txt,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Crash / Timeout / Interrupt Resume Card
+            val cont = message.continuation
+            if (!isUser && !message.isStreaming && cont?.canResume == true) {
+                Spacer(modifier = Modifier.height(9.dp))
+                ContinuationResumeCard(
+                    continuation = cont,
+                    onContinue = onContinue,
                 )
             }
 
@@ -1102,6 +1233,280 @@ private fun ChatMessageBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ThinkingAccordionBlock(
+    block: ChatTimelineBlock,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    val cardBg = if (palette.isLight) Color.White else Color(0x8C020617)
+    val cardBorder = if (palette.isLight) Color(0x336366F1) else Color(0x40818CF8)
+    val previewLine = remember(block.content) {
+        block.content.replace(Regex("\\s+"), " ").trim()
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cardBg)
+            .border(1.dp, cardBorder, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(enabled = block.content.isNotBlank()) { onToggle() }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .testTag("ws_think_block_${block.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = StudioIcons.Spark,
+                contentDescription = null,
+                tint = if (block.status == "run") Color(0xFFA855F7) else palette.acc,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = block.title.ifBlank { "AI THINKING PROCESS" },
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = palette.txt,
+                letterSpacing = 0.4.sp,
+                maxLines = 1,
+            )
+            if (block.durationSec > 0f) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (palette.isLight) Color(0xFFEEF2FF) else Color(0x336366F1))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "${"%.1f".format(Locale.US, block.durationSec)}s",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (palette.isLight) Color(0xFF4338CA) else Color(0xFFC7D2FE),
+                    )
+                }
+            }
+            if (!expanded && previewLine.isNotBlank()) {
+                Text(
+                    text = previewLine,
+                    fontSize = 11.sp,
+                    color = palette.mut,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            if (block.content.isNotBlank()) {
+                Icon(
+                    imageVector = if (expanded) StudioIcons.ChevDown else StudioIcons.ChevRight,
+                    contentDescription = if (expanded) "Collapse thinking" else "Expand thinking",
+                    tint = palette.mut,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded && block.content.isNotBlank(),
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xB3020617))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = block.content,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.5.sp,
+                    color = palette.mut,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionAccordionBlock(
+    block: ChatTimelineBlock,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    val hasDetail = block.detail.isNotBlank()
+    val isRunning = block.status.equals("run", ignoreCase = true)
+    val isErr = block.status.equals("err", ignoreCase = true) || block.status.equals("error", ignoreCase = true)
+    val cardBg = if (palette.isLight) Color.White else Color(0x8C020617)
+    val borderColor = when {
+        isErr -> Color(0x66EF4444)
+        isRunning -> palette.acc.copy(alpha = 0.55f)
+        else -> palette.line
+    }
+    val toolIcon = when (block.toolName) {
+        "web_search", "inspect_youtube_or_web" -> StudioIcons.Globe
+        "social_download_media", "download_web_media" -> StudioIcons.Film
+        "read_script", "write_script", "delete_script", "import_script_captions", "generate_auto_captions" -> StudioIcons.File
+        "generate_tts_voiceover", "set_audio_params", "set_audio_polish" -> StudioIcons.Mic
+        "capture_webpage_screenshot", "analyze_image", "generate_ai_image" -> StudioIcons.Image
+        "manage_layers", "set_cutout", "set_canvas_and_blend" -> StudioIcons.Layers
+        else -> StudioIcons.Spark
+    }
+    val statusColor = when {
+        isErr -> Color(0xFFEF4444)
+        isRunning -> Color(0xFFF59E0B)
+        else -> Color(0xFF10B981)
+    }
+    val statusText = when {
+        isErr -> "FAILED"
+        isRunning -> "RUNNING"
+        else -> "DONE"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cardBg)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(enabled = hasDetail) { onToggle() }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .testTag("ws_action_block_${block.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (hasDetail) {
+                Icon(
+                    imageVector = if (expanded) StudioIcons.ChevDown else StudioIcons.ChevRight,
+                    contentDescription = if (expanded) "Collapse details" else "Expand details",
+                    tint = palette.mut,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Icon(
+                imageVector = toolIcon,
+                contentDescription = null,
+                tint = if (isErr) statusColor else palette.acc,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = block.title.ifBlank { block.toolName },
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.txt,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = when {
+                        isErr -> StudioIcons.X
+                        isRunning -> StudioIcons.Spark
+                        else -> StudioIcons.Check
+                    },
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(11.dp),
+                )
+                Text(
+                    text = statusText,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = statusColor,
+                    letterSpacing = 0.4.sp,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded && hasDetail,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (palette.isLight) Color(0xFFF8FAFC) else Color(0xB3020617))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = block.detail,
+                    fontSize = 11.sp,
+                    lineHeight = 15.5.sp,
+                    color = if (isErr) palette.dangerText else palette.mut,
+                )
+                if (block.durationSec > 0f) {
+                    Text(
+                        text = "Completed in ${"%.1f".format(Locale.US, block.durationSec)}s",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.mut,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinuationResumeCard(
+    continuation: ChatContinuationState,
+    onContinue: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (palette.isLight) Color(0xFFFFFBEB) else Color(0x33F59E0B))
+            .border(1.dp, Color(0x88F59E0B), RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "Paused at Step ${continuation.stepIndex + 1}",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (palette.isLight) Color(0xFFB45309) else Color(0xFFFCD34D),
+        )
+        if (continuation.completedSummary.isNotBlank() || continuation.reason.isNotBlank()) {
+            Text(
+                text = listOfNotNull(
+                    continuation.reason.takeIf { it.isNotBlank() },
+                    continuation.completedSummary.takeIf { it.isNotBlank() }?.let { "Saved: $it" },
+                ).joinToString(" · "),
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = palette.mut,
+            )
+        }
+        StudioPrimaryButton(
+            label = "Continue from step ${continuation.stepIndex + 1}",
+            icon = StudioIcons.Play,
+            onClick = onContinue,
+            modifier = Modifier.testTag("ws_continue_btn"),
+        )
     }
 }
 
@@ -1440,9 +1845,13 @@ private fun AiPlanPollCard(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (currentQ.multiSelect && !poll.submitted && qCount > 1) {
+            if (!poll.submitted) {
                 Text(
-                    text = "Select one or more options",
+                    text = if (currentQ.multiSelect) {
+                        "Select one or more options (checkboxes)"
+                    } else {
+                        "Choose one option (or type your own)"
+                    },
                     fontSize = 10.sp,
                     color = palette.mut,
                     fontWeight = FontWeight.Medium,
@@ -1666,9 +2075,9 @@ private fun ChatSettingsPopover(
 
         Text("Max tokens: $tokensDraft", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.mut)
         Slider(
-            value = tokensDraft.toFloat(),
-            onValueChange = { tokensDraft = ((it.toInt() + 64) / 128 * 128).coerceIn(128, 8192) },
-            valueRange = 128f..8192f,
+            value = tokensDraft.toFloat().coerceIn(256f, 32768f),
+            onValueChange = { tokensDraft = ((it.toInt() + 128) / 256 * 256).coerceIn(256, 32768) },
+            valueRange = 256f..32768f,
             colors = SliderDefaults.colors(thumbColor = palette.acc, activeTrackColor = palette.acc),
         )
 

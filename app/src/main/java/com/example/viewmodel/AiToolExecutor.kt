@@ -1,14 +1,23 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.net.Uri
+import com.example.data.AiBackgroundJobManager
+import com.example.data.AudioFormatOption
+import com.example.data.CaptionTimecodeParser
 import com.example.data.ChatPollOption
 import com.example.data.ChatPollState
 import com.example.data.ChatToolChip
+import com.example.data.DownloadMediaMode
+import com.example.data.GeminiByokClient
 import com.example.data.GeminiToolCall
 import com.example.data.LaneMeta
+import com.example.data.SocialDownloaderEngine
 import com.example.data.StudioRuntime
 import com.example.data.TrackType
+import com.example.data.VideoQualityOption
 import com.example.data.WebAndMediaTools
+import java.io.File
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +27,7 @@ data class AiToolExecutionResult(
     val chip: ChatToolChip,
     val poll: ChatPollState? = null,
     val pauseLoop: Boolean = false,
+    val modifiedLabel: String? = null,
 )
 
 /**
@@ -98,7 +108,7 @@ object AiToolExecutor {
                         TrackType.valueOf(a.optString("trackType", "VIDEO").uppercase())
                     }.getOrDefault(TrackType.VIDEO)
                     val name = a.optString("name", "AI Clip").take(40)
-                    val durMs = a.optLong("durationMs", 4000L).coerceIn(500L, 60_000L)
+                    val durMs = a.optLong("durationMs", 4000L).coerceIn(500L, 12L * 3600L * 1000L)
                     val targetLane = a.optString("targetTrackId").takeIf { it.isNotBlank() } ?: type.laneId
                     val colorHex = a.optString("colorHex").takeIf { it.startsWith("#") } ?: when (type) {
                         TrackType.AUDIO -> "#0f766e"
@@ -137,6 +147,7 @@ object AiToolExecutor {
                         AiToolExecutionResult(
                             responseJson = JSONObject().put("ok", true).put("clipId", created.id).put("lane", targetLane),
                             chip = ChatToolChip(call.name, "Added \"$name\" to $targetLane", "done"),
+                            modifiedLabel = "$targetLane Timeline",
                         )
                     }
                 }
@@ -153,6 +164,7 @@ object AiToolExecutor {
                         AiToolExecutionResult(
                             responseJson = JSONObject().put("ok", true).put("playheadMs", splitPos),
                             chip = ChatToolChip(call.name, "Split clip at ${"%.1f".format(Locale.US, splitPos / 1000f)}s", "done"),
+                            modifiedLabel = "Timeline Split",
                         )
                     }
                 }
@@ -175,6 +187,7 @@ object AiToolExecutor {
                             AiToolExecutionResult(
                                 JSONObject().put("ok", true).put("newClipId", copy.id),
                                 ChatToolChip(call.name, "Duplicated clip", "done"),
+                                modifiedLabel = "Timeline Copy",
                             )
                         }
                     }
@@ -192,6 +205,7 @@ object AiToolExecutor {
                         AiToolExecutionResult(
                             JSONObject().put("ok", ok).put("deletedId", id),
                             ChatToolChip(call.name, if (ok) "Deleted clip" else "Layer locked", if (ok) "done" else "err"),
+                            modifiedLabel = if (ok) "Timeline" else null,
                         )
                     }
                 }
@@ -213,6 +227,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id).put("startTimeMs", start).put("durationMs", dur),
                         ChatToolChip(call.name, "Moved/trimmed ${cur.name}", "done"),
+                        modifiedLabel = "${cur.trackId} Trim",
                     )
                 }
 
@@ -238,6 +253,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id),
                         ChatToolChip(call.name, "Transformed clip", "done"),
+                        modifiedLabel = "Transform",
                     )
                 }
 
@@ -259,6 +275,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id),
                         ChatToolChip(call.name, "Updated crop margins", "done"),
+                        modifiedLabel = "Crop",
                     )
                 }
 
@@ -273,6 +290,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("maskShape", shape),
                         ChatToolChip(call.name, "Mask → $shape", "done"),
+                        modifiedLabel = "Mask",
                     )
                 }
 
@@ -295,6 +313,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("animation", anim),
                         ChatToolChip(call.name, "Animation → $anim", "done"),
+                        modifiedLabel = "Animation",
                     )
                 }
 
@@ -309,6 +328,7 @@ object AiToolExecutor {
                         return AiToolExecutionResult(
                             JSONObject().put("ok", ok).put("extracted", ok),
                             ChatToolChip(call.name, if (ok) "Extracted audio to A1" else "Audio extract failed", if (ok) "done" else "err"),
+                            modifiedLabel = if (ok) "A1 Audio" else null,
                         )
                     }
                     StudioRuntime.updateClipInProject(projectId, id) { c ->
@@ -327,6 +347,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id),
                         ChatToolChip(call.name, "Updated audio levels", "done"),
+                        modifiedLabel = "Audio Levels",
                     )
                 }
 
@@ -341,6 +362,7 @@ object AiToolExecutor {
                         return AiToolExecutionResult(
                             JSONObject().put("ok", ok).put("freezeInserted", ok),
                             ChatToolChip(call.name, if (ok) "Inserted 2s freeze frame" else "Freeze frame failed", if (ok) "done" else "err"),
+                            modifiedLabel = if (ok) "Freeze Frame" else null,
                         )
                     }
                     val cur = p.clips.firstOrNull { it.id == id }
@@ -360,6 +382,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id),
                         ChatToolChip(call.name, "Updated clip speed", "done"),
+                        modifiedLabel = "Speed",
                     )
                 }
 
@@ -372,6 +395,7 @@ object AiToolExecutor {
                         return AiToolExecutionResult(
                             JSONObject().put("ok", cnt > 0).put("fx", fx).put("appliedCount", cnt),
                             ChatToolChip(call.name, "Applied $fx to $cnt clips", if (cnt > 0) "done" else "err"),
+                            modifiedLabel = if (cnt > 0) "FX: $fx" else null,
                         )
                     }
                     val id = resolveClipId(projectId, a.optString("clipId"))
@@ -385,6 +409,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("fx", fx).put("clipId", id),
                         ChatToolChip(call.name, "FX/filter → $fx", "done"),
+                        modifiedLabel = "FX: $fx",
                     )
                 }
 
@@ -407,6 +432,7 @@ object AiToolExecutor {
                         return AiToolExecutionResult(
                             JSONObject().put("ok", true).put("reset", true),
                             ChatToolChip(call.name, "Reset color adjustments", "done"),
+                            modifiedLabel = "Color Reset",
                         )
                     }
                     if (a.optBoolean("applySmart", false)) {
@@ -421,6 +447,7 @@ object AiToolExecutor {
                         return AiToolExecutionResult(
                             JSONObject().put("ok", true).put("smart", true),
                             ChatToolChip(call.name, "Applied smart color grade", "done"),
+                            modifiedLabel = "Color Grade",
                         )
                     }
                     StudioRuntime.updateClipInProject(projectId, id) { c ->
@@ -446,6 +473,7 @@ object AiToolExecutor {
                     AiToolExecutionResult(
                         JSONObject().put("ok", true).put("clipId", id),
                         ChatToolChip(call.name, "Graded clip colors", "done"),
+                        modifiedLabel = "Color Grade",
                     )
                 }
 
@@ -587,15 +615,188 @@ object AiToolExecutor {
                             ChatToolChip(call.name, "Script not found", "err"),
                         )
                     } else {
+                        val total = found.body.length
+                        val offset = a.optInt("offsetChars", 0).coerceIn(0, total)
+                        val limit = a.optInt("limitChars", 24_000).coerceIn(500, 80_000)
+                        val end = (offset + limit).coerceAtMost(total)
+                        val slice = found.body.substring(offset, end)
+                        val sectionsArr = JSONArray()
+                        var charPos = 0
+                        found.body.lines().forEach { line ->
+                            val m = Regex("^(#{1,4})\\s+(.+)$").find(line.trim())
+                            if (m != null) {
+                                sectionsArr.put(
+                                    JSONObject()
+                                        .put("level", m.groupValues[1].length)
+                                        .put("title", m.groupValues[2].trim())
+                                        .put("offset", charPos),
+                                )
+                            }
+                            charPos += line.length + 1
+                        }
                         AiToolExecutionResult(
                             JSONObject()
                                 .put("ok", true)
                                 .put("id", found.id)
                                 .put("title", found.title)
                                 .put("kind", found.kind)
-                                .put("body", found.body.take(12_000)),
-                            ChatToolChip(call.name, "Read \"${found.title.take(22)}\"", "done"),
+                                .put("totalChars", total)
+                                .put("offsetChars", offset)
+                                .put("returnedChars", slice.length)
+                                .put("hasMore", end < total)
+                                .put("nextOffset", if (end < total) end else JSONObject.NULL)
+                                .put("sections", sectionsArr)
+                                .put("body", slice),
+                            ChatToolChip(
+                                call.name,
+                                "Read \"${found.title.take(20)}\" (${slice.length}/$total)",
+                                "done",
+                            ),
                         )
+                    }
+                }
+
+                "organize_script" -> {
+                    val scriptId = a.optString("scriptId").trim()
+                    val action = a.optString("action", "analyze_sections").lowercase(Locale.US).trim()
+                    val headingQuery = a.optString("sectionHeading").trim()
+                    val newContent = a.optString("newContent")
+                    val found = p.scripts.firstOrNull { it.id == scriptId }
+                    if (found == null) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Script not found: $scriptId"),
+                            ChatToolChip(call.name, "Script not found", "err"),
+                        )
+                    } else {
+                        val parsedSections = parseMarkdownSections(found.body)
+                        when (action) {
+                            "analyze_sections" -> {
+                                val arr = JSONArray()
+                                parsedSections.forEach { sec ->
+                                    val slice = found.body.substring(sec.startOffset, sec.endOffset)
+                                    val words = slice.split(Regex("\\s+")).count { it.isNotBlank() }
+                                    val cues = CaptionTimecodeParser.parseCues(slice).size
+                                    arr.put(
+                                        JSONObject()
+                                            .put("level", sec.level)
+                                            .put("heading", sec.heading)
+                                            .put("startOffset", sec.startOffset)
+                                            .put("endOffset", sec.endOffset)
+                                            .put("chars", sec.endOffset - sec.startOffset)
+                                            .put("words", words)
+                                            .put("cueCount", cues),
+                                    )
+                                }
+                                val totalWords = found.body.split(Regex("\\s+")).count { it.isNotBlank() }
+                                val totalCues = CaptionTimecodeParser.parseCues(found.body).size
+                                AiToolExecutionResult(
+                                    JSONObject()
+                                        .put("ok", true)
+                                        .put("scriptId", found.id)
+                                        .put("title", found.title)
+                                        .put("totalChars", found.body.length)
+                                        .put("totalWords", totalWords)
+                                        .put("totalCues", totalCues)
+                                        .put("sectionCount", parsedSections.size)
+                                        .put("sections", arr),
+                                    ChatToolChip(call.name, "Analyzed ${parsedSections.size} sections", "done"),
+                                )
+                            }
+
+                            "add_toc" -> {
+                                if (parsedSections.isEmpty()) {
+                                    AiToolExecutionResult(
+                                        JSONObject().put("ok", false).put("error", "No Markdown headings (# / ## / ###) found to index."),
+                                        ChatToolChip(call.name, "No headings for TOC", "err"),
+                                    )
+                                } else {
+                                    val tocBlock = buildString {
+                                        appendLine("## Table of Contents")
+                                        parsedSections.filterNot { it.heading.equals("Table of Contents", ignoreCase = true) }
+                                            .forEach { sec ->
+                                                val indent = "  ".repeat((sec.level - 1).coerceIn(0, 3))
+                                                appendLine("$indent- ${sec.heading}")
+                                            }
+                                        appendLine()
+                                        appendLine("---")
+                                    }.trim()
+                                    val withoutOldToc = found.body.replace(
+                                        Regex("(?ms)^##\\s+Table of Contents\\s*\\n[\\s\\S]*?(?:\\n---\\s*\\n|\\n(?=#))"),
+                                        "",
+                                    ).trimStart()
+                                    val updatedBody = "$tocBlock\n\n$withoutOldToc"
+                                    StudioRuntime.addOrUpdateScriptInProject(
+                                        projectId = projectId,
+                                        title = found.title,
+                                        kind = found.kind,
+                                        body = updatedBody,
+                                        existingId = found.id,
+                                        append = false,
+                                    )
+                                    AiToolExecutionResult(
+                                        JSONObject()
+                                            .put("ok", true)
+                                            .put("scriptId", found.id)
+                                            .put("indexedSections", parsedSections.size)
+                                            .put("totalChars", updatedBody.length),
+                                        ChatToolChip(call.name, "Added TOC (${parsedSections.size} sections)", "done"),
+                                        modifiedLabel = "Script TOC",
+                                    )
+                                }
+                            }
+
+                            "replace_section", "insert_after_section" -> {
+                                val target = parsedSections.firstOrNull {
+                                    it.heading.equals(headingQuery, ignoreCase = true)
+                                } ?: parsedSections.firstOrNull {
+                                    headingQuery.isNotBlank() && it.heading.contains(headingQuery, ignoreCase = true)
+                                }
+                                if (target == null) {
+                                    AiToolExecutionResult(
+                                        JSONObject().put("ok", false).put("error", "Section heading not found: $headingQuery"),
+                                        ChatToolChip(call.name, "Section not found", "err"),
+                                    )
+                                } else {
+                                    val updatedBody = if (action == "replace_section") {
+                                        val cleanNew = newContent.trim()
+                                        val replacement = if (cleanNew.startsWith("#")) {
+                                            cleanNew
+                                        } else {
+                                            "${"#".repeat(target.level)} ${target.heading}\n\n$cleanNew"
+                                        }
+                                        val before = found.body.substring(0, target.startOffset).trimEnd()
+                                        val after = found.body.substring(target.endOffset).trimStart()
+                                        listOf(before, replacement, after).filter { it.isNotBlank() }.joinToString("\n\n")
+                                    } else {
+                                        val before = found.body.substring(0, target.endOffset).trimEnd()
+                                        val after = found.body.substring(target.endOffset).trimStart()
+                                        listOf(before, newContent.trim(), after).filter { it.isNotBlank() }.joinToString("\n\n")
+                                    }
+                                    StudioRuntime.addOrUpdateScriptInProject(
+                                        projectId = projectId,
+                                        title = found.title,
+                                        kind = found.kind,
+                                        body = updatedBody,
+                                        existingId = found.id,
+                                        append = false,
+                                    )
+                                    AiToolExecutionResult(
+                                        JSONObject()
+                                            .put("ok", true)
+                                            .put("scriptId", found.id)
+                                            .put("section", target.heading)
+                                            .put("totalChars", updatedBody.length),
+                                        ChatToolChip(call.name, "Updated \"${target.heading.take(18)}\"", "done"),
+                                        modifiedLabel = "Script Section",
+                                    )
+                                }
+                            }
+
+                            else -> AiToolExecutionResult(
+                                JSONObject().put("ok", false).put("error", "Unsupported organize_script action: $action"),
+                                ChatToolChip(call.name, "Invalid action", "err"),
+                            )
+                        }
                     }
                 }
 
@@ -605,23 +806,67 @@ object AiToolExecutor {
                     val rawKind = a.optString("kind", "script").lowercase(Locale.US).trim()
                     val kind = if (rawKind == "notes") "note" else rawKind.ifBlank { "script" }
                     val body = a.optString("body")
+                    val append = a.optBoolean("append", false)
                     val id = StudioRuntime.addOrUpdateScriptInProject(
                         projectId = projectId,
                         title = title,
                         kind = kind,
                         body = body,
                         existingId = existingId,
+                        append = append,
                     )
                     val imported = if (a.optBoolean("importAsCaptions", false)) {
                         StudioRuntime.importCaptionsFromScriptBodyInProject(projectId, body)
                     } else {
                         0
                     }
-                    val verb = if (existingId != null) "Updated" else "Saved"
+                    val verb = when {
+                        append -> "Appended to"
+                        existingId != null -> "Updated"
+                        else -> "Saved"
+                    }
+                    val totalChars = StudioRuntime.getProject(projectId)
+                        ?.scripts?.firstOrNull { it.id == id }?.body?.length ?: body.length
                     AiToolExecutionResult(
-                        JSONObject().put("ok", true).put("scriptId", id).put("kind", kind).put("importedCaptions", imported),
-                        ChatToolChip(call.name, "$verb $kind \"${title.take(22)}\"", "done"),
+                        responseJson = JSONObject()
+                            .put("ok", true)
+                            .put("scriptId", id)
+                            .put("kind", kind)
+                            .put("appended", append)
+                            .put("totalChars", totalChars)
+                            .put("importedCaptions", imported),
+                        chip = ChatToolChip(call.name, "$verb $kind \"${title.take(22)}\"", "done"),
+                        modifiedLabel = "${kind.replaceFirstChar { it.uppercase() }}: ${title.take(18)}",
                     )
+                }
+
+                "import_script_captions" -> {
+                    val scriptId = a.optString("scriptId").trim().takeIf { it.isNotBlank() }
+                    val rawText = a.optString("text")
+                    val sourceBody = if (scriptId != null) {
+                        p.scripts.firstOrNull { it.id == scriptId }?.body.orEmpty()
+                    } else {
+                        rawText
+                    }
+                    if (sourceBody.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "No caption text or matching scriptId found."),
+                            ChatToolChip(call.name, "No caption source", "err"),
+                        )
+                    } else {
+                        val imported = StudioRuntime.importCaptionsFromScriptBodyInProject(projectId, sourceBody)
+                        AiToolExecutionResult(
+                            responseJson = JSONObject()
+                                .put("ok", imported > 0)
+                                .put("importedCount", imported),
+                            chip = ChatToolChip(
+                                call.name,
+                                if (imported > 0) "Imported $imported cues to T1" else "No cues parsed",
+                                if (imported > 0) "done" else "err",
+                            ),
+                            modifiedLabel = if (imported > 0) "T1 Captions" else null,
+                        )
+                    }
                 }
 
                 "delete_script" -> {
@@ -685,6 +930,27 @@ object AiToolExecutor {
                                     .put("source", m.source),
                             )
                         }
+                        val videosArr = JSONArray()
+                        res.media.filter { it.kind == "video" }.take(10).forEach { m ->
+                            videosArr.put(JSONObject().put("url", m.url).put("alt", m.alt).put("source", m.source))
+                        }
+                        val audiosArr = JSONArray()
+                        res.media.filter { it.kind == "audio" }.take(8).forEach { m ->
+                            audiosArr.put(JSONObject().put("url", m.url).put("alt", m.alt).put("source", m.source))
+                        }
+                        val socialArr = JSONArray()
+                        res.media.filter { it.kind == "social_video" }.take(14).forEach { m ->
+                            socialArr.put(JSONObject().put("url", m.url).put("title", m.alt).put("source", m.source))
+                        }
+                        val linksArr = JSONArray()
+                        res.links.take(35).forEach { l ->
+                            linksArr.put(
+                                JSONObject()
+                                    .put("url", l.url)
+                                    .put("label", l.label)
+                                    .put("kind", l.kind),
+                            )
+                        }
                         val payload = JSONObject()
                             .put("ok", true)
                             .put("kind", kindLabel)
@@ -693,15 +959,24 @@ object AiToolExecutor {
                             .put("author", res.youtubeChannel ?: res.siteName)
                             .put("durationSec", res.durationSec)
                             .put("viewCount", res.viewCountText)
-                            .put("chapters", JSONArray(res.chapters.take(20)))
-                            .put("tags", JSONArray(res.tags.take(16)))
+                            .put("chapters", JSONArray(res.chapters.take(30)))
+                            .put("tags", JSONArray(res.tags.take(20)))
                             .put("images", imagesArr)
+                            .put("videos", videosArr)
+                            .put("audios", audiosArr)
+                            .put("socialVideoLinks", socialArr)
+                            .put("links", linksArr)
                             .put("mediaCount", res.media.size)
-                            .put("transcript", res.transcript.take(6000))
-                            .put("text", res.textContent.take(4500))
+                            .put("linkCount", res.links.size)
+                            .put("transcript", res.transcript.take(24_000))
+                            .put("text", res.textContent.take(20_000))
                         AiToolExecutionResult(
                             payload,
-                            ChatToolChip(call.name, "Scraped $kindLabel (${imagesArr.length()} imgs)", "done"),
+                            ChatToolChip(
+                                call.name,
+                                "Scraped $kindLabel (${imagesArr.length()} imgs, ${videosArr.length() + socialArr.length()} vids, ${linksArr.length()} links)",
+                                "done",
+                            ),
                         )
                     }
                 }
@@ -736,7 +1011,7 @@ object AiToolExecutor {
                                 projectId = projectId,
                                 trackType = type,
                                 name = saved.name.take(36),
-                                durationMs = a.optLong("durationMs", 4000L).coerceIn(1000L, 60_000L),
+                                durationMs = a.optLong("durationMs", 4000L).coerceIn(1000L, 12L * 3600L * 1000L),
                                 colorHex = if (type == TrackType.AUDIO) "#0f766e" else "#4f46e5",
                                 mediaUri = saved.uri,
                                 mediaKind = saved.kind,
@@ -781,7 +1056,7 @@ object AiToolExecutor {
                             ChatToolChip(call.name, "Screenshot failed", "err"),
                         )
                     } else {
-                        val durMs = a.optLong("durationMs", 4500L).coerceIn(1000L, 60_000L)
+                        val durMs = a.optLong("durationMs", 4500L).coerceIn(1000L, 12L * 3600L * 1000L)
                         val saved = StudioRuntime.addMediaToProject(
                             projectId = projectId,
                             name = nameHint,
@@ -899,10 +1174,378 @@ object AiToolExecutor {
                                         if (appliedCrop) "Analyzed & cropped image" else "Analyzed image (${origW}×${origH})",
                                         "done",
                                     ),
+                                    modifiedLabel = if (appliedCrop) "Auto-Crop" else null,
                                 )
                             }
                         }
                     }
+                }
+
+                "set_cutout" -> {
+                    val id = resolveClipId(projectId, a.optString("clipId"))
+                        ?: return AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "No matching clip"),
+                            ChatToolChip(call.name, "Clip not found", "err"),
+                        )
+                    val mode = a.optString("cutoutMode", "none").lowercase(Locale.US)
+                    val colorHex = a.optString("cutoutColorHex", "#00ff00").ifBlank { "#00ff00" }
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
+                        c.copy(
+                            cutoutMode = mode,
+                            cutoutColorHex = colorHex,
+                            cutoutThreshold = if (a.has("threshold")) a.optDouble("threshold").toFloat().coerceIn(0.02f, 0.95f) else c.cutoutThreshold,
+                            cutoutSoftness = if (a.has("softness")) a.optDouble("softness").toFloat().coerceIn(0.01f, 0.6f) else c.cutoutSoftness,
+                            cutoutInvert = if (a.has("invert")) a.optBoolean("invert") else c.cutoutInvert,
+                        )
+                    }
+                    AiToolExecutionResult(
+                        JSONObject().put("ok", true).put("clipId", id).put("cutoutMode", mode),
+                        ChatToolChip(call.name, "Cutout → $mode", "done"),
+                        modifiedLabel = "Cutout",
+                    )
+                }
+
+                "set_canvas_and_blend" -> {
+                    val canvasMode = a.optString("canvasMode").trim().takeIf { it in listOf("none", "checker", "blur", "color") }
+                    val canvasColor = a.optString("canvasColorHex").trim().takeIf { it.startsWith("#") }
+                    val canvasBlur = if (a.has("canvasBlur")) a.optDouble("canvasBlur").toFloat().coerceIn(0f, 1f) else null
+                    if (canvasMode != null || canvasColor != null || canvasBlur != null) {
+                        StudioRuntime.updateProjectById(projectId) { cur ->
+                            cur.copy(
+                                canvasMode = canvasMode ?: cur.canvasMode,
+                                canvasColorHex = canvasColor ?: cur.canvasColorHex,
+                                canvasBlur = canvasBlur ?: cur.canvasBlur,
+                            )
+                        }
+                    }
+                    val targetClipId = a.optString("clipId").trim().takeIf { it.isNotBlank() } ?: resolveClipId(projectId, null)
+                    val fitMode = a.optString("fitMode").trim().takeIf { it in listOf("fit", "fill") }
+                    val blendMode = a.optString("blendMode").trim().takeIf { it in listOf("normal", "multiply", "screen", "add", "lighten", "darken") }
+                    if (targetClipId != null && (fitMode != null || blendMode != null)) {
+                        StudioRuntime.updateClipInProject(projectId, targetClipId) { c ->
+                            c.copy(
+                                fitMode = fitMode ?: c.fitMode,
+                                blendMode = blendMode ?: c.blendMode,
+                            )
+                        }
+                    }
+                    AiToolExecutionResult(
+                        JSONObject().put("ok", true).put("canvasMode", canvasMode ?: p.canvasMode).put("blendMode", blendMode ?: ""),
+                        ChatToolChip(call.name, "Updated canvas / blend", "done"),
+                        modifiedLabel = "Canvas & Blend",
+                    )
+                }
+
+                "set_audio_polish" -> {
+                    val id = resolveClipId(projectId, a.optString("clipId"))
+                        ?: return AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "No matching clip"),
+                            ChatToolChip(call.name, "Clip not found", "err"),
+                        )
+                    StudioRuntime.updateClipInProject(projectId, id) { c ->
+                        c.copy(
+                            normLoudness = if (a.has("normLoudness")) a.optBoolean("normLoudness") else c.normLoudness,
+                            denoiseAmount = if (a.has("denoiseAmount")) a.optDouble("denoiseAmount").toFloat().coerceIn(0f, 1f) else c.denoiseAmount,
+                            enhanceVoiceAmount = if (a.has("enhanceVoiceAmount")) a.optDouble("enhanceVoiceAmount").toFloat().coerceIn(0f, 1f) else c.enhanceVoiceAmount,
+                            audioFxPreset = a.optString("audioFxPreset").takeIf { it.isNotBlank() } ?: c.audioFxPreset,
+                        )
+                    }
+                    AiToolExecutionResult(
+                        JSONObject().put("ok", true).put("clipId", id),
+                        ChatToolChip(call.name, "Polished clip audio", "done"),
+                        modifiedLabel = "Audio Polish",
+                    )
+                }
+
+                "generate_tts_voiceover" -> {
+                    val text = a.optString("text").trim()
+                    if (text.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Voiceover text cannot be empty."),
+                            ChatToolChip(call.name, "Empty text", "err"),
+                        )
+                    } else {
+                        val title = a.optString("title", "AI Voiceover").trim().ifBlank { "AI Voiceover" }
+                        val profileId = a.optString("voiceProfileId").trim().takeIf { it.isNotBlank() }
+                        val modelId = a.optString("ttsModelId").trim().takeIf { it.isNotBlank() }
+                        val addTl = a.optBoolean("addToTimeline", true)
+                        val startMs = if (a.has("startTimeMs")) a.optLong("startTimeMs").coerceAtLeast(0L) else null
+                        val wait = a.optBoolean("waitForCompletion", true)
+                        val job = AiBackgroundJobManager.launchTtsVoiceoverJob(
+                            context = context,
+                            projectId = projectId,
+                            scriptText = text,
+                            title = title,
+                            voiceProfileId = profileId,
+                            ttsModelId = modelId,
+                            addToTimeline = addTl,
+                            startTimeMs = startMs,
+                            waitForCompletion = wait,
+                        )
+                        val ok = job.status != "err"
+                        AiToolExecutionResult(
+                            responseJson = JSONObject()
+                                .put("ok", ok)
+                                .put("jobId", job.id)
+                                .put("status", job.status)
+                                .put("detail", job.detail)
+                                .put("mediaId", job.mediaId)
+                                .put("clipId", job.clipId)
+                                .put("fileUri", job.fileUri)
+                                .put("error", job.error),
+                            chip = ChatToolChip(
+                                call.name,
+                                when (job.status) {
+                                    "done" -> "Voiceover → ${title.take(18)}"
+                                    "err" -> "Voiceover failed"
+                                    else -> "Synthesizing voiceover…"
+                                },
+                                job.status.takeIf { it in listOf("done", "err", "run") } ?: "run",
+                            ),
+                            modifiedLabel = if (job.status == "done" && addTl) "A1 Voiceover" else null,
+                        )
+                    }
+                }
+
+                "generate_auto_captions" -> {
+                    val srcText = a.optString("sourceText").trim()
+                    val lang = a.optString("language", "English").ifBlank { "English" }
+                    val direction = a.optString("direction").trim()
+                    val targetDur = a.optDouble("targetDurationSec", (p.durationMs / 1000.0).coerceAtLeast(10.0)).toFloat()
+                    val importTl = a.optBoolean("importToTimeline", true)
+                    if (srcText.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "sourceText cannot be empty."),
+                            ChatToolChip(call.name, "No caption source", "err"),
+                        )
+                    } else {
+                        val eff = StudioRuntime.effectiveAiConfigForProject(p)
+                        val (lines, statusMsg) = GeminiByokClient.generateAutoCaptions(
+                            apiKey = eff.apiKey,
+                            selectedModelId = eff.model,
+                            sourceText = srcText,
+                            language = lang,
+                            direction = direction,
+                            totalDurationSec = targetDur,
+                        )
+                        val formattedSheet = lines.joinToString("\n") { line ->
+                            val tc = CaptionTimecodeParser.msToMmSsFf((line.startSec * 1000f).toLong(), fps = 30)
+                            "$tc == ${line.text}"
+                        }
+                        val savedScriptId = StudioRuntime.addOrUpdateScriptInProject(
+                            projectId = projectId,
+                            title = "${p.title.take(28)} Captions ($lang)",
+                            kind = "captions",
+                            body = formattedSheet,
+                        )
+                        val importedCount = if (importTl && formattedSheet.isNotBlank()) {
+                            StudioRuntime.importCaptionsFromScriptBodyInProject(projectId, formattedSheet)
+                        } else {
+                            0
+                        }
+                        AiToolExecutionResult(
+                            responseJson = JSONObject()
+                                .put("ok", lines.isNotEmpty())
+                                .put("scriptId", savedScriptId)
+                                .put("lineCount", lines.size)
+                                .put("importedCount", importedCount)
+                                .put("status", statusMsg)
+                                .put("preview", formattedSheet.take(1500)),
+                            chip = ChatToolChip(call.name, "Generated ${lines.size} captions", "done"),
+                            modifiedLabel = if (importedCount > 0) "T1 Captions" else "Captions Script",
+                        )
+                    }
+                }
+
+                "generate_ai_image" -> {
+                    val prompt = a.optString("prompt").trim()
+                    if (prompt.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "Image prompt cannot be empty."),
+                            ChatToolChip(call.name, "Empty image prompt", "err"),
+                        )
+                    } else {
+                        val eff = StudioRuntime.effectiveAiConfigForProject(p)
+                        val title = a.optString("title", "AI Visual").trim().ifBlank { "AI Visual" }
+                        val aspect = a.optString("aspectRatio", p.aspectRatio).ifBlank { p.aspectRatio }
+                        val addTl = a.optBoolean("addToTimeline", true)
+                        val trackType = if (a.optString("trackType").equals("OVERLAY", true)) TrackType.OVERLAY else TrackType.VIDEO
+                        val durMs = a.optLong("durationMs", 4000L).coerceIn(1000L, 12L * 3600L * 1000L)
+                        val wait = a.optBoolean("waitForCompletion", true)
+                        val job = AiBackgroundJobManager.launchAiImageJob(
+                            context = context,
+                            projectId = projectId,
+                            apiKey = eff.apiKey,
+                            selectedImageModelId = eff.imageModel,
+                            prompt = prompt,
+                            aspectRatio = aspect,
+                            title = title,
+                            addToTimeline = addTl,
+                            trackType = trackType,
+                            durationMs = durMs,
+                            waitForCompletion = wait,
+                        )
+                        val ok = job.status != "err"
+                        AiToolExecutionResult(
+                            responseJson = JSONObject()
+                                .put("ok", ok)
+                                .put("jobId", job.id)
+                                .put("status", job.status)
+                                .put("detail", job.detail)
+                                .put("mediaId", job.mediaId)
+                                .put("clipId", job.clipId)
+                                .put("fileUri", job.fileUri)
+                                .put("error", job.error),
+                            chip = ChatToolChip(
+                                call.name,
+                                when (job.status) {
+                                    "done" -> "Generated \"${title.take(16)}\""
+                                    "err" -> "Image gen failed"
+                                    else -> "Generating image…"
+                                },
+                                job.status.takeIf { it in listOf("done", "err", "run") } ?: "run",
+                            ),
+                            modifiedLabel = if (job.status == "done" && addTl) "AI Visual" else null,
+                        )
+                    }
+                }
+
+                "social_download_media" -> {
+                    val url = a.optString("url").trim()
+                    val action = a.optString("action", "download").lowercase(Locale.US)
+                    if (url.isBlank()) {
+                        AiToolExecutionResult(
+                            JSONObject().put("ok", false).put("error", "URL cannot be empty."),
+                            ChatToolChip(call.name, "Empty URL", "err"),
+                        )
+                    } else if (action == "inspect") {
+                        val infoRes = SocialDownloaderEngine.fetchMediaInfo(context, url)
+                        val info = infoRes.getOrNull()
+                        if (info == null) {
+                            AiToolExecutionResult(
+                                JSONObject().put("ok", false).put("error", infoRes.exceptionOrNull()?.message ?: "Inspect failed"),
+                                ChatToolChip(call.name, "Social inspect failed", "err"),
+                            )
+                        } else {
+                            AiToolExecutionResult(
+                                responseJson = JSONObject()
+                                    .put("ok", true)
+                                    .put("title", info.title)
+                                    .put("uploader", info.uploader)
+                                    .put("platform", info.platformName)
+                                    .put("durationSec", info.durationSec)
+                                    .put("hasSubtitles", info.hasSubtitles)
+                                    .put("subtitleLangs", JSONArray(info.subtitleLanguages.take(10)))
+                                    .put("thumbnailUrl", info.thumbnailUrl.orEmpty()),
+                                chip = ChatToolChip(call.name, "Inspected ${info.platformName} video", "done"),
+                            )
+                        }
+                    } else {
+                        val mode = if (a.optString("mode").equals("audio", true)) DownloadMediaMode.AUDIO else DownloadMediaMode.VIDEO
+                        val qStr = a.optString("quality", "1080").lowercase(Locale.US)
+                        val quality = when {
+                            qStr.contains("best") -> VideoQualityOption.BEST
+                            qStr.contains("720") -> VideoQualityOption.Q720
+                            qStr.contains("480") -> VideoQualityOption.Q480
+                            qStr.contains("360") -> VideoQualityOption.Q360
+                            else -> VideoQualityOption.Q1080
+                        }
+                        val aFmt = when (a.optString("audioFormat", "m4a").lowercase(Locale.US)) {
+                            "mp3" -> AudioFormatOption.MP3
+                            "opus" -> AudioFormatOption.OPUS
+                            else -> AudioFormatOption.M4A
+                        }
+                        val subs = a.optBoolean("downloadSubtitles", false)
+                        val autoImport = a.optBoolean("autoImportToTimeline", true)
+                        val targetLane = a.optString("targetLane").trim().takeIf { it.isNotBlank() }
+                        val wait = a.optBoolean("waitForCompletion", true)
+
+                        val job = AiBackgroundJobManager.launchSocialDownloadJob(
+                            context = context,
+                            projectId = projectId,
+                            url = url,
+                            mode = mode,
+                            quality = quality,
+                            audioFormat = aFmt,
+                            downloadSubtitles = subs,
+                            autoImportToTimeline = autoImport,
+                            targetLane = targetLane,
+                            waitForCompletion = wait,
+                        )
+                        val ok = job.status != "err"
+                        AiToolExecutionResult(
+                            responseJson = JSONObject()
+                                .put("ok", ok)
+                                .put("jobId", job.id)
+                                .put("status", job.status)
+                                .put("detail", job.detail)
+                                .put("mediaId", job.mediaId)
+                                .put("clipId", job.clipId)
+                                .put("fileUri", job.fileUri)
+                                .put("error", job.error),
+                            chip = ChatToolChip(
+                                call.name,
+                                when (job.status) {
+                                    "done" -> if (mode == DownloadMediaMode.AUDIO) "Downloaded audio" else "Downloaded .mp4"
+                                    "err" -> "Social download failed"
+                                    else -> "Downloading media…"
+                                },
+                                job.status.takeIf { it in listOf("done", "err", "run") } ?: "run",
+                            ),
+                            modifiedLabel = if (job.status == "done" && autoImport) "Downloaded Media" else null,
+                        )
+                    }
+                }
+
+                "wait_for_jobs" -> {
+                    val rawIds = a.optString("jobIds").split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    val timeoutSec = a.optInt("timeoutSec", 60).coerceIn(2, 180)
+                    val finished = AiBackgroundJobManager.awaitJobs(projectId, rawIds, timeoutSec)
+                    val anyFailed = finished.any { it.status == "err" }
+                    val allDone = finished.all { it.status == "done" }
+                    AiToolExecutionResult(
+                        responseJson = JSONObject()
+                            .put("ok", !anyFailed || finished.any { it.status == "done" })
+                            .put("allDone", allDone)
+                            .put("jobs", AiBackgroundJobManager.jobsToJsonArray(finished)),
+                        chip = ChatToolChip(
+                            call.name,
+                            if (allDone) "Completed ${finished.size} job(s)" else "Checked ${finished.size} job(s)",
+                            if (anyFailed && finished.none { it.status == "done" }) "err" else "done",
+                        ),
+                    )
+                }
+
+                "open_social_downloader" -> {
+                    val url = a.optString("url").trim()
+                    val mode = if (a.optString("mode").equals("audio", true)) "audio" else "video"
+                    val reason = a.optString("reason").trim()
+                    StudioRuntime.requestOpenSocialDownloader(projectId, url = url, mode = mode)
+                    AiToolExecutionResult(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("opened", true)
+                            .put("url", url)
+                            .put("mode", mode)
+                            .put("reason", reason),
+                        ChatToolChip(
+                            call.name,
+                            if (url.isNotBlank()) "Opened Social Downloader" else "Opened Downloader Modal",
+                            "done",
+                        ),
+                    )
+                }
+
+                "run_evals" -> {
+                    val scope = a.optString("scope", "all").lowercase(Locale.US).trim()
+                    val strict = a.optBoolean("strict", false)
+                    val evalJson = runProjectEvals(p, scope = scope, strict = strict)
+                    val score = evalJson.optInt("overallScore", 100)
+                    val issueCount = evalJson.optJSONArray("issues")?.length() ?: 0
+                    AiToolExecutionResult(
+                        evalJson,
+                        ChatToolChip(call.name, "Evals $score/100 ($issueCount issue${if (issueCount == 1) "" else "s"})", "done"),
+                    )
                 }
 
                 "open_export" -> {
@@ -1006,6 +1649,220 @@ object AiToolExecutor {
                 ChatToolChip(call.name, "${call.name} failed", "err"),
             )
         }
+    }
+
+    private data class ScriptSectionSpan(
+        val level: Int,
+        val heading: String,
+        val startOffset: Int,
+        val endOffset: Int,
+    )
+
+    private fun parseMarkdownSections(body: String): List<ScriptSectionSpan> {
+        if (body.isBlank()) return emptyList()
+        val headings = mutableListOf<Triple<Int, String, Int>>()
+        var offset = 0
+        body.lines().forEach { line ->
+            val m = Regex("^(#{1,4})\\s+(.+)$").find(line.trim())
+            if (m != null) {
+                headings.add(Triple(m.groupValues[1].length, m.groupValues[2].trim(), offset))
+            }
+            offset += line.length + 1
+        }
+        return headings.mapIndexed { idx, (lvl, title, start) ->
+            val end = if (idx + 1 < headings.size) headings[idx + 1].third else body.length
+            ScriptSectionSpan(level = lvl, heading = title, startOffset = start, endOffset = end)
+        }
+    }
+
+    private fun runProjectEvals(
+        p: com.example.data.VideoProject,
+        scope: String,
+        strict: Boolean,
+    ): JSONObject {
+        val issues = JSONArray()
+        fun addIssue(
+            category: String,
+            severity: String,
+            message: String,
+            suggestion: String,
+            clipId: String? = null,
+            scriptId: String? = null,
+        ) {
+            issues.put(
+                JSONObject()
+                    .put("category", category)
+                    .put("severity", severity)
+                    .put("message", message)
+                    .put("suggestion", suggestion)
+                    .apply {
+                        if (!clipId.isNullOrBlank()) put("clipId", clipId)
+                        if (!scriptId.isNullOrBlank()) put("scriptId", scriptId)
+                    },
+            )
+        }
+
+        val checkAll = scope == "all" || scope.isBlank()
+        var tlScore = 100
+        var audioScore = 100
+        var capScore = 100
+        var mediaScore = 100
+
+        // 1. Timeline continuity, gaps, overlaps, & polish
+        if (checkAll || scope == "timeline") {
+            if (p.clips.isEmpty()) {
+                tlScore -= 40
+                addIssue("timeline", "warning", "Timeline has 0 clips.", "Add video, image, audio, or caption clips to the timeline.")
+            } else {
+                val byLane = p.clips.groupBy { it.trackId }
+                byLane.forEach { (lane, laneClips) ->
+                    val sorted = laneClips.sortedBy { it.startTimeMs }
+                    for (i in 0 until sorted.size - 1) {
+                        val cur = sorted[i]
+                        val next = sorted[i + 1]
+                        val curEnd = cur.startTimeMs + cur.durationMs
+                        if (curEnd > next.startTimeMs + 50L) {
+                            tlScore -= 10
+                            addIssue(
+                                "timeline",
+                                "warning",
+                                "Lane $lane overlap: '${cur.name}' overlaps '${next.name}' by ${curEnd - next.startTimeMs}ms.",
+                                "Use move_or_trim_clip or resolve overlap on $lane.",
+                                clipId = next.id,
+                            )
+                        } else if (lane == "V1" && next.startTimeMs - curEnd > 250L) {
+                            tlScore -= 8
+                            addIssue(
+                                "timeline",
+                                "warning",
+                                "Black gap on V1 between ${curEnd}ms and ${next.startTimeMs}ms (${next.startTimeMs - curEnd}ms).",
+                                "Close the V1 gap by adjusting startTimeMs or extending '${cur.name}'.",
+                                clipId = next.id,
+                            )
+                        }
+                    }
+                }
+                if (strict) {
+                    p.clips.filter { it.trackType == TrackType.VIDEO && it.animation == "none" && it.keyframes.isEmpty() }.take(3).forEach { c ->
+                        tlScore -= 3
+                        addIssue(
+                            "timeline",
+                            "info",
+                            "Clip '${c.name}' has no motion animation or keyframes.",
+                            "Consider subtle Ken Burns keyframes or animation via apply_clip_style/manage_keyframes.",
+                            clipId = c.id,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Audio mix & loudness
+        if (checkAll || scope == "audio") {
+            val mutedLanes = p.laneMeta.filterValues { it.muted }.keys
+            val audioClips = p.clips.filter { it.trackType == TrackType.AUDIO && it.trackId !in mutedLanes && it.volume > 0f }
+            val visualSoundClips = p.clips.filter {
+                (it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY) &&
+                    it.mediaKind == "video" &&
+                    it.trackId !in mutedLanes &&
+                    it.volume > 0f
+            }
+            if (audioClips.isEmpty() && visualSoundClips.isEmpty() && p.clips.isNotEmpty()) {
+                audioScore -= 15
+                addIssue("audio", "info", "Project has no active audio/voiceover track.", "Generate TTS voiceover or import music/audio onto A1.")
+            }
+            (audioClips + visualSoundClips).forEach { c ->
+                if (c.volume > 1.35f && !c.normLoudness) {
+                    audioScore -= 10
+                    addIssue("audio", "warning", "Clip '${c.name}' volume (${(c.volume * 100).toInt()}%) risks clipping without loudness normalization.", "Enable normLoudness=true via set_audio_polish.", clipId = c.id)
+                }
+                if (strict && c.trackType == TrackType.AUDIO && !c.normLoudness) {
+                    audioScore -= 5
+                    addIssue("audio", "info", "Audio clip '${c.name}' is not loudness-normalized.", "Apply set_audio_polish(normLoudness=true).", clipId = c.id)
+                }
+            }
+        }
+
+        // 3. Captions & Scripts sync
+        if (checkAll || scope == "captions" || scope == "scripts") {
+            val t1Clips = p.clips.filter { it.trackType == TrackType.TEXT }
+            val capScripts = p.scripts.filter { it.kind == "captions" || CaptionTimecodeParser.parseCues(it.body).isNotEmpty() }
+            if (capScripts.isNotEmpty() && t1Clips.isEmpty()) {
+                capScore -= 25
+                val first = capScripts.first()
+                addIssue(
+                    "captions",
+                    "warning",
+                    "Caption cues exist in script '${first.title}' but T1 timeline lane has 0 text clips.",
+                    "Call import_script_captions(scriptId='${first.id}') to sync captions onto T1.",
+                    scriptId = first.id,
+                )
+            }
+            val longT1 = t1Clips.filter { (it.textContent?.length ?: 0) > 85 }
+            if (longT1.isNotEmpty()) {
+                capScore -= 10
+                addIssue(
+                    "captions",
+                    "warning",
+                    "${longT1.size} caption clip(s) exceed 85 characters and may wrap awkwardly on mobile.",
+                    "Split long caption cues into concise 40-60 char lines.",
+                    clipId = longT1.first().id,
+                )
+            }
+            if (strict && p.scripts.any { it.body.length > 4000 && !it.body.contains("#") }) {
+                addIssue(
+                    "scripts",
+                    "info",
+                    "Long script lacks Markdown section headings (# / ##).",
+                    "Use organize_script or write_script to structure sections clearly.",
+                    scriptId = p.scripts.first { it.body.length > 4000 && !it.body.contains("#") }.id,
+                )
+            }
+        }
+
+        // 4. Media & Framing integrity
+        if (checkAll || scope == "media") {
+            fun checkLocalUri(uriStr: String?): Boolean {
+                if (uriStr.isNullOrBlank() || !uriStr.startsWith("file:", ignoreCase = true)) return true
+                val path = runCatching { Uri.parse(uriStr).path }.getOrNull() ?: return false
+                return File(path).exists()
+            }
+            p.clips.forEach { c ->
+                if (!checkLocalUri(c.mediaUri)) {
+                    mediaScore -= 25
+                    addIssue("media", "error", "Clip '${c.name}' points to missing local file: ${c.mediaUri}", "Re-download or replace media for clip '${c.id}'.", clipId = c.id)
+                }
+                if (c.cropL + c.cropR >= 90f || c.cropT + c.cropB >= 90f) {
+                    mediaScore -= 15
+                    addIssue("media", "error", "Clip '${c.name}' has extreme crop (${c.cropL.toInt()},${c.cropT.toInt()},${c.cropR.toInt()},${c.cropB.toInt()})%.", "Reduce crop margins via apply_clip_style.", clipId = c.id)
+                }
+            }
+            p.mediaLibrary.forEach { m ->
+                if (!checkLocalUri(m.uri)) {
+                    mediaScore -= 10
+                    addIssue("media", "warning", "Media library asset '${m.name}' file is missing on disk.", "Remove or re-fetch '${m.name}'.")
+                }
+            }
+        }
+
+        val overall = ((tlScore.coerceIn(0, 100) + audioScore.coerceIn(0, 100) + capScore.coerceIn(0, 100) + mediaScore.coerceIn(0, 100)) / 4)
+        return JSONObject()
+            .put("ok", true)
+            .put("scope", scope.ifBlank { "all" })
+            .put("overallScore", overall)
+            .put(
+                "scores",
+                JSONObject()
+                    .put("timeline", tlScore.coerceIn(0, 100))
+                    .put("audio", audioScore.coerceIn(0, 100))
+                    .put("captions", capScore.coerceIn(0, 100))
+                    .put("media", mediaScore.coerceIn(0, 100)),
+            )
+            .put("clipCount", p.clips.size)
+            .put("mediaCount", p.mediaLibrary.size)
+            .put("scriptCount", p.scripts.size)
+            .put("durationMs", maxOf(p.durationMs, p.clips.maxOfOrNull { it.startTimeMs + it.durationMs } ?: 0L))
+            .put("issues", issues)
     }
 
     private fun resolveClipId(projectId: String, requestedId: String?): String? {

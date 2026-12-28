@@ -188,7 +188,7 @@ object LocalMediaHelper {
             raw
         }
 
-        val dir = File(context.filesDir, "offline_media").apply { mkdirs() }
+        val dir = StudioDirectories.mediaThumbsDir(context)
         val file = File(dir, "thumb_${System.currentTimeMillis()}_${(Math.random() * 9999).toInt()}.jpg")
         FileOutputStream(file).use { out ->
             scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)

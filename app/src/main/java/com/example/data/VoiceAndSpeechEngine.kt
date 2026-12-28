@@ -30,6 +30,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
@@ -74,6 +76,10 @@ data class SampleAnalysisResult(
     val suggestedPitch: Float,
     val suggestedRate: Float,
     val summary: String,
+    val trimmedWavUri: String = "",
+    val trimmedOffsetSec: Float = 0f,
+    val trimmedDurationSec: Float = 0f,
+    val speechCoveragePct: Int = 0,
 )
 
 data class OfflineVoiceModelSpec(
@@ -153,10 +159,30 @@ val OFFLINE_MODEL_LIBRARY: List<OfflineVoiceModelSpec> = listOf(
         name = "Whisper Tiny Multilingual STT",
         task = "STT",
         languages = "99+ languages",
-        sizeLabel = "~10 MB (encoder q8)",
-        fileName = "whisper-tiny-encoder-q8.onnx",
+        sizeLabel = "~105 MB (tar.bz2)",
+        fileName = "sherpa-onnx-whisper-tiny.tar.bz2",
         downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
-        notes = "Open-source offline speech encoder archive from sherpa-onnx GitHub Releases (no token needed).",
+        notes = "100% free & offline Whisper Tiny multilingual transcription via sherpa-onnx (zero tokens). Extracts encoder, decoder & tokens for real video/audio captioning.",
+    ),
+    OfflineVoiceModelSpec(
+        id = "whisper-tiny-en",
+        name = "Whisper Tiny English STT",
+        task = "STT",
+        languages = "English (faster)",
+        sizeLabel = "~75 MB (tar.bz2)",
+        fileName = "sherpa-onnx-whisper-tiny.en.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2",
+        notes = "Lightweight English-only Whisper Tiny model — fast offline transcription for Reels/Shorts with zero API keys or HuggingFace tokens.",
+    ),
+    OfflineVoiceModelSpec(
+        id = "whisper-base",
+        name = "Whisper Base Multilingual STT",
+        task = "STT",
+        languages = "99+ languages (higher accuracy)",
+        sizeLabel = "~145 MB (tar.bz2)",
+        fileName = "sherpa-onnx-whisper-base.tar.bz2",
+        downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
+        notes = "More accurate offline multilingual Whisper Base model via sherpa-onnx. Great for noisy dialogue or documentary narration — zero tokens required.",
     ),
 )
 
@@ -258,6 +284,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     private fun modelsDir(): File = File(appContext.filesDir, "offline_models").apply { mkdirs() }
     private fun samplesDir(): File = File(appContext.filesDir, "voice_samples").apply { mkdirs() }
+    private fun previewsDir(): File = File(appContext.cacheDir, "voice_previews").apply { mkdirs() }
 
     private fun modelFile(spec: OfflineVoiceModelSpec): File =
         File(File(modelsDir(), spec.id), spec.fileName)
@@ -281,6 +308,16 @@ class VoiceAndSpeechEngine(private val context: Context) {
     }
 
     fun isOfflineNeuralRuntimeBundled(): Boolean = SherpaOnnxRuntimeBridge.isRuntimeBundled()
+
+    fun isOfflineAsrRuntimeBundled(): Boolean = SherpaOnnxRuntimeBridge.isAsrRuntimeBundled()
+
+    fun isWhisperModelReady(modelId: String): Boolean {
+        val spec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == modelId && it.task == "STT" } ?: return false
+        return modelStatus(spec).installed
+    }
+
+    fun firstInstalledWhisperModelId(): String? =
+        OFFLINE_MODEL_LIBRARY.firstOrNull { it.task == "STT" && modelStatus(it).installed }?.id
 
     fun deleteOfflineModel(spec: OfflineVoiceModelSpec): Boolean = runCatching {
         val dir = File(modelsDir(), spec.id)
@@ -430,12 +467,14 @@ class VoiceAndSpeechEngine(private val context: Context) {
 
     suspend fun downloadOfflineModel(
         spec: OfflineVoiceModelSpec,
+        onStage: (String) -> Unit = {},
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         val targetDir = File(modelsDir(), spec.id).apply { mkdirs() }
         val finalFile = File(targetDir, spec.fileName)
         val tmpFile = File(targetDir, "${spec.fileName}.part")
         try {
+            onStage("Connecting to GitHub Releases…")
             val req = Request.Builder()
                 .url(spec.downloadUrl)
                 .header("User-Agent", "Video-Editor-AI-Android/1.0")
@@ -449,6 +488,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 val total = body.contentLength().coerceAtLeast(0L)
                 var downloaded = 0L
                 var lastPct = -1
+                onStage("Downloading ${spec.sizeLabel}…")
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile).use { output ->
                         val buf = ByteArray(32 * 1024)
@@ -458,7 +498,7 @@ class VoiceAndSpeechEngine(private val context: Context) {
                             if (n <= 0) break
                             output.write(buf, 0, n)
                             downloaded += n
-                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 99) else -1
+                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 95) else -1
                             if (pct != lastPct || downloaded == total) {
                                 lastPct = pct
                                 onProgress(pct, downloaded, total)
@@ -476,7 +516,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
                     tmpFile.delete()
                 }
                 val resultFile = if (finalFile.name.endsWith(".tar.bz2", ignoreCase = true)) {
-                    val extractedRes = SherpaOnnxRuntimeBridge.extractTarBz2(finalFile, targetDir)
+                    onStage("Extracting neural model files…")
+                    onProgress(96, downloaded, total)
+                    val extractedRes = SherpaOnnxRuntimeBridge.extractTarBz2(finalFile, targetDir, onStatus = onStage)
                     runCatching { finalFile.delete() }
                     if (extractedRes.isFailure) {
                         return@withContext Result.failure(
@@ -487,7 +529,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 } else {
                     finalFile
                 }
-                onProgress(100, SherpaOnnxRuntimeBridge.directorySizeBytes(resultFile), SherpaOnnxRuntimeBridge.directorySizeBytes(resultFile))
+                val finalBytes = SherpaOnnxRuntimeBridge.directorySizeBytes(resultFile)
+                onProgress(100, finalBytes, finalBytes)
+                onStage("Ready offline")
                 Result.success(resultFile)
             }
         } catch (ce: CancellationException) {
@@ -658,18 +702,100 @@ class VoiceAndSpeechEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Synthesizes a real playable preview WAV into `cacheDir/voice_previews/` using the EXACT
+     * selected model (Pocket TTS zero-shot clone, Kokoro-82M, Piper, or Google/Android TTS when
+     * explicitly selected). Never silently swaps robotic built-in TTS for a neural model.
+     */
+    suspend fun generatePreviewWav(
+        text: String,
+        profile: VoiceCloneProfile,
+        selectedTtsModelId: String = getSelectedTtsModelId(),
+        onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): TtsSynthResult = withContext(Dispatchers.IO) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            return@withContext TtsSynthResult(ok = false, error = "Enter text to preview voice.")
+        }
+        // Keep preview cache small (retain most recent 6 previews)
+        runCatching {
+            val existing = previewsDir().listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            existing.drop(6).forEach { it.delete() }
+        }
+        synthesizeInternal(
+            text = clean.take(420),
+            profile = profile,
+            selectedTtsModelId = selectedTtsModelId,
+            outDir = previewsDir(),
+            prefix = "prev",
+            onChunkProgress = onChunkProgress,
+        )
+    }
+
+    /**
+     * Transcribes a real audio/video file on-device using the downloaded Whisper ONNX model via
+     * `sherpa-onnx`, returning VAD-timed caption segments with hallucination pruning.
+     */
+    suspend fun transcribeMediaOffline(
+        mediaUri: String,
+        languageTag: String = "en-US",
+        modelId: String = getSelectedSttModelId(),
+        onStatus: (String) -> Unit = {},
+    ): WhisperTranscribeOutput = withContext(Dispatchers.IO) {
+        if (mediaUri.isBlank()) {
+            return@withContext WhisperTranscribeOutput(ok = false, error = "Import a video or audio file first.")
+        }
+        val spec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == modelId && it.task == "STT" }
+            ?: OFFLINE_MODEL_LIBRARY.firstOrNull { it.task == "STT" && modelStatus(it).installed }
+            ?: OFFLINE_MODEL_LIBRARY.firstOrNull { it.task == "STT" }
+            ?: return@withContext WhisperTranscribeOutput(ok = false, error = "No Whisper STT model configured.")
+        if (!modelStatus(spec).installed) {
+            return@withContext WhisperTranscribeOutput(
+                ok = false,
+                error = "Download '${spec.name}' in Voice → Models (${spec.sizeLabel}, 100% free & offline, zero tokens).",
+            )
+        }
+        val langCode = languageTag.substringBefore('-').lowercase(Locale.US).ifBlank { "en" }
+        SherpaOnnxRuntimeBridge.transcribeOfflineWhisper(
+            context = appContext,
+            modelDir = File(modelsDir(), spec.id),
+            mediaUri = mediaUri,
+            languageCode = langCode,
+            onStatus = onStatus,
+        )
+    }
+
     suspend fun synthesizeToTimelineWav(
         text: String,
         profile: VoiceCloneProfile,
         selectedTtsModelId: String = getSelectedTtsModelId(),
+        onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): TtsSynthResult = withContext(Dispatchers.IO) {
+        val mediaDir = File(appContext.filesDir, "offline_media").apply { mkdirs() }
+        synthesizeInternal(
+            text = text,
+            profile = profile,
+            selectedTtsModelId = selectedTtsModelId,
+            outDir = mediaDir,
+            prefix = "vo",
+            onChunkProgress = onChunkProgress,
+        )
+    }
+
+    private suspend fun synthesizeInternal(
+        text: String,
+        profile: VoiceCloneProfile,
+        selectedTtsModelId: String,
+        outDir: File,
+        prefix: String,
+        onChunkProgress: (done: Int, total: Int) -> Unit,
+    ): TtsSynthResult {
         val clean = text.trim()
         if (clean.isEmpty()) {
-            return@withContext TtsSynthResult(ok = false, error = "Enter voiceover text first.")
+            return TtsSynthResult(ok = false, error = "Enter voiceover text first.")
         }
-        val mediaDir = File(appContext.filesDir, "offline_media").apply { mkdirs() }
         val wordCount = clean.split(Regex("\\s+")).count { it.isNotBlank() }.coerceAtLeast(1)
-        val estMs = ((wordCount / (2.4 * profile.rate.coerceIn(0.5f, 2.0f))) * 1000.0).toLong().coerceIn(1500L, 60_000L)
+        val estMs = ((wordCount / (2.4 * profile.rate.coerceIn(0.5f, 2.0f))) * 1000.0).toLong().coerceAtLeast(1500L)
         val safeName = profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14).ifBlank { "vo" }
 
         // 1. Free, offline zero-shot voice cloning via sherpa-onnx Pocket TTS whenever a reference sample is attached
@@ -679,12 +805,12 @@ class VoiceAndSpeechEngine(private val context: Context) {
             (profile.sampleUri.isNotBlank() && pocketSpec != null && modelStatus(pocketSpec).installed && SherpaOnnxRuntimeBridge.isRuntimeBundled())
         if (usePocketClone && pocketSpec != null) {
             if (!modelStatus(pocketSpec).installed) {
-                return@withContext TtsSynthResult(
+                return TtsSynthResult(
                     ok = false,
-                    error = "Download 'Pocket TTS · Zero-Shot Voice Clone' in Voice → Offline Models (100% free, no token required).",
+                    error = "Download 'Pocket TTS · Zero-Shot Voice Clone' in Voice → Models (100% free, no token required).",
                 )
             }
-            val outFile = File(mediaDir, "vo_clone_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
+            val outFile = File(outDir, "${prefix}_clone_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
             val res = SherpaOnnxRuntimeBridge.synthesizeOffline(
                 context = appContext,
                 modelId = pocketSpec.id,
@@ -694,8 +820,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 speed = profile.rate,
                 referenceSampleUri = profile.sampleUri.takeIf { it.isNotBlank() },
                 outWavFile = outFile,
+                onChunkProgress = onChunkProgress,
             )
-            return@withContext if (res.ok && res.outputFile != null) {
+            return if (res.ok && res.outputFile != null) {
                 TtsSynthResult(
                     ok = true,
                     localUri = res.outputFile.toURI().toString(),
@@ -713,12 +840,12 @@ class VoiceAndSpeechEngine(private val context: Context) {
         val selectedSpec = OFFLINE_MODEL_LIBRARY.firstOrNull { it.id == selectedTtsModelId && it.task == "TTS" }
         if (selectedSpec != null) {
             if (!modelStatus(selectedSpec).installed) {
-                return@withContext TtsSynthResult(
+                return TtsSynthResult(
                     ok = false,
-                    error = "Download ${selectedSpec.name} in Voice → Offline Models (free & offline, no token needed), or switch to Google/Android TTS.",
+                    error = "Download ${selectedSpec.name} in Voice → Models (free & offline, no token needed), or switch to Google/Android TTS.",
                 )
             }
-            val outFile = File(mediaDir, "vo_nn_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
+            val outFile = File(outDir, "${prefix}_nn_${safeName}_${System.currentTimeMillis() % 100_000}.wav")
             val res = SherpaOnnxRuntimeBridge.synthesizeOffline(
                 context = appContext,
                 modelId = selectedSpec.id,
@@ -727,8 +854,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 speakerId = resolveSpeakerId(selectedSpec.id, profile),
                 speed = profile.rate,
                 outWavFile = outFile,
+                onChunkProgress = onChunkProgress,
             )
-            return@withContext if (res.ok && res.outputFile != null) {
+            return if (res.ok && res.outputFile != null) {
                 TtsSynthResult(
                     ok = true,
                     localUri = res.outputFile.toURI().toString(),
@@ -741,7 +869,8 @@ class VoiceAndSpeechEngine(private val context: Context) {
             }
         }
 
-        // 3. Built-in Google / Android offline TTS when explicitly selected.
+        // 3. Built-in Google / Android offline TTS when explicitly selected (chunked at 3900 chars
+        //    like Concat `tts.rs::SYSTEM_PIECE` so long scripts are never truncated).
         val ready = suspendCancellableCoroutine { cont ->
             ensureTtsReady { ok ->
                 if (cont.isActive) cont.resume(ok)
@@ -749,9 +878,9 @@ class VoiceAndSpeechEngine(private val context: Context) {
         }
         val engine = tts
         if (!ready || engine == null) {
-            return@withContext TtsSynthResult(
+            return TtsSynthResult(
                 ok = false,
-                error = "On-device TTS engine not ready. Open Offline Models to download voice packs.",
+                error = "On-device TTS engine not ready. Open Models → Download Voice Packs.",
             )
         }
 
@@ -761,30 +890,12 @@ class VoiceAndSpeechEngine(private val context: Context) {
             "$installedEngineName (${profile.languageTag})"
         }
 
-        val fileName = "vo_${profile.name.replace(Regex("[^a-zA-Z0-9]+"), "_").take(14)}_${System.currentTimeMillis() % 100_000}.wav"
-        val outFile = File(mediaDir, fileName)
+        val fileName = "${prefix}_${safeName}_${System.currentTimeMillis() % 100_000}.wav"
+        val outFile = File(outDir, fileName)
         applyProfileToTts(engine, profile)
-        val utteranceId = "syn_${UUID.randomUUID()}"
+        val synthOk = synthesizeAndroidTtsChunked(engine, clean, outFile, onChunkProgress)
 
-        val synthOk = suspendCancellableCoroutine<Boolean> { cont ->
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) {
-                    if (id == utteranceId && cont.isActive) cont.resume(true)
-                }
-
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) {
-                    if (id == utteranceId && cont.isActive) cont.resume(false)
-                }
-            })
-            val code = engine.synthesizeToFile(clean, Bundle(), outFile, utteranceId)
-            if (code != TextToSpeech.SUCCESS && cont.isActive) {
-                cont.resume(false)
-            }
-        }
-
-        if (synthOk && outFile.exists() && outFile.length() > 44L) {
+        return if (synthOk && outFile.exists() && outFile.length() > 44L) {
             TtsSynthResult(
                 ok = true,
                 localUri = outFile.toURI().toString(),
@@ -796,9 +907,122 @@ class VoiceAndSpeechEngine(private val context: Context) {
             runCatching { outFile.delete() }
             TtsSynthResult(
                 ok = false,
-                error = "Offline WAV synthesis failed. Open Offline Models → Download Voice Packs for ${profile.languageTag}.",
+                error = "Offline WAV synthesis failed. Open Models → Download Voice Packs for ${profile.languageTag}.",
             )
         }
+    }
+
+    private suspend fun synthesizeAndroidTtsChunked(
+        engine: TextToSpeech,
+        text: String,
+        outFile: File,
+        onChunkProgress: (done: Int, total: Int) -> Unit,
+    ): Boolean {
+        val chunks = SherpaOnnxRuntimeBridge.splitIntoSpeechChunks(text, maxChars = 3_900)
+        if (chunks.isEmpty()) return false
+        if (chunks.size == 1) {
+            onChunkProgress(0, 1)
+            val ok = synthSingleAndroidUtterance(engine, chunks[0], outFile)
+            onChunkProgress(1, 1)
+            return ok
+        }
+        val tempFiles = mutableListOf<File>()
+        try {
+            chunks.forEachIndexed { idx, chunk ->
+                onChunkProgress(idx, chunks.size)
+                val part = File(outFile.parentFile ?: appContext.cacheDir, "${outFile.nameWithoutExtension}_p$idx.wav")
+                val ok = synthSingleAndroidUtterance(engine, chunk, part)
+                if (!ok || !part.exists() || part.length() <= 44L) return false
+                tempFiles.add(part)
+                onChunkProgress(idx + 1, chunks.size)
+            }
+            return concatPcmWavFiles(tempFiles, outFile, gapMs = 220)
+        } finally {
+            tempFiles.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private suspend fun synthSingleAndroidUtterance(engine: TextToSpeech, text: String, outFile: File): Boolean {
+        val utteranceId = "syn_${UUID.randomUUID()}"
+        return suspendCancellableCoroutine { cont ->
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) {
+                    if (id == utteranceId && cont.isActive) cont.resume(true)
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(id: String?) {
+                    if (id == utteranceId && cont.isActive) cont.resume(false)
+                }
+            })
+            val code = engine.synthesizeToFile(text, Bundle(), outFile, utteranceId)
+            if (code != TextToSpeech.SUCCESS && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    private fun concatPcmWavFiles(parts: List<File>, outFile: File, gapMs: Int = 220): Boolean = runCatching {
+        if (parts.isEmpty()) return false
+        var sampleRate = 22_050
+        var channels = 1
+        var bitsPerSample = 16
+        val pcmChunks = mutableListOf<ByteArray>()
+        parts.forEachIndexed { idx, f ->
+            val bytes = f.readBytes()
+            if (bytes.size <= 44) return@forEachIndexed
+            val hdr = ByteBuffer.wrap(bytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+            if (idx == 0) {
+                channels = hdr.getShort(22).toInt().coerceIn(1, 2)
+                sampleRate = hdr.getInt(24).coerceAtLeast(8_000)
+                bitsPerSample = hdr.getShort(34).toInt().coerceIn(8, 16)
+            }
+            val dataOffset = findWavDataOffset(bytes)
+            if (dataOffset in 1 until bytes.size) {
+                pcmChunks.add(bytes.copyOfRange(dataOffset, bytes.size))
+            }
+        }
+        if (pcmChunks.isEmpty()) return false
+        val bytesPerSample = bitsPerSample / 8
+        val gapBytes = ((sampleRate * gapMs) / 1000) * channels * bytesPerSample
+        val silence = ByteArray(gapBytes)
+        val totalData = pcmChunks.sumOf { it.size } + silence.size * (pcmChunks.size - 1)
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + totalData)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1)
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(sampleRate * channels * bytesPerSample)
+            putShort((channels * bytesPerSample).toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(totalData)
+        }
+        FileOutputStream(outFile).use { fos ->
+            fos.write(header.array())
+            pcmChunks.forEachIndexed { idx, data ->
+                if (idx > 0 && silence.isNotEmpty()) fos.write(silence)
+                fos.write(data)
+            }
+        }
+        RandomAccessFile(outFile, "r").use { it.length() > 44L }
+    }.getOrDefault(false)
+
+    private fun findWavDataOffset(bytes: ByteArray): Int {
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val tag = String(bytes, pos, 4, Charsets.US_ASCII)
+            val size = ByteBuffer.wrap(bytes, pos + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (tag == "data") return pos + 8
+            if (size < 0) break
+            pos += 8 + size + (size and 1)
+        }
+        return 44
     }
 
     private fun applyProfileToTts(engine: TextToSpeech, profile: VoiceCloneProfile) {
@@ -1095,22 +1319,38 @@ class VoiceAndSpeechEngine(private val context: Context) {
                 durationMs > 18_000L -> 0.96f
                 else -> 1.00f
             }
-            val sec = (durationMs / 1000f)
+            val outWav = File(samplesDir(), "trim_${System.currentTimeMillis()}.wav")
+            val trimmed = VoiceSampleWindowHelper.extractOptimalWindowWav(appContext, uriString, outWav)
+            val sec = (trimmed?.durationSec ?: (durationMs / 1000f))
             val info = buildString {
                 if (detectedHz != null) append("~${detectedHz.toInt()} Hz · ")
-                append(String.format(Locale.US, "%.1fs sample", sec))
-                if (sr > 0) append(" · ${sr / 1000} kHz")
-                else if (bitrate > 0) append(" · ${bitrate / 1000} kbps")
-                if (mime.isNotBlank()) append(" · ${mime.substringAfter("/")}")
+                append(String.format(Locale.US, "%.1fs clean WAV", sec))
+                if (trimmed != null && trimmed.totalSourceSec > VoiceSampleWindowHelper.WINDOW_SECONDS + 0.5f) {
+                    append(String.format(Locale.US, " (from %.1fs)", trimmed.startOffsetSec))
+                }
+                if (trimmed != null && trimmed.speechCoveragePct > 0) {
+                    append(" · ${trimmed.speechCoveragePct}% speech")
+                } else if (sr > 0) {
+                    append(" · ${sr / 1000} kHz")
+                } else if (bitrate > 0) {
+                    append(" · ${bitrate / 1000} kbps")
+                }
+                if (sec < SherpaOnnxRuntimeBridge.MIN_CLONE_REFERENCE_SECONDS) {
+                    append(" · Short (<5s): record 5–12s for best clone timbre")
+                }
             }
             SampleAnalysisResult(
-                durationMs = durationMs,
-                mimeType = mime,
+                durationMs = trimmed?.let { (it.durationSec * 1000f).toLong() } ?: durationMs,
+                mimeType = if (trimmed != null) "audio/wav" else mime,
                 bitrateBps = bitrate,
-                sampleRateHz = sr,
+                sampleRateHz = if (trimmed != null) VoiceSampleWindowHelper.TARGET_SAMPLE_RATE else sr,
                 suggestedPitch = suggestedPitch,
                 suggestedRate = suggestedRate,
                 summary = info,
+                trimmedWavUri = trimmed?.wavFile?.toURI()?.toString().orEmpty(),
+                trimmedOffsetSec = trimmed?.startOffsetSec ?: 0f,
+                trimmedDurationSec = trimmed?.durationSec ?: sec,
+                speechCoveragePct = trimmed?.speechCoveragePct ?: 0,
             )
         } catch (_: Throwable) {
             SampleAnalysisResult(0L, "", 0, 0, 1.0f, 1.0f, "Sample saved (metadata unavailable)")
@@ -1118,6 +1358,37 @@ class VoiceAndSpeechEngine(private val context: Context) {
             runCatching { mmr.release() }
         }
     }
+
+    suspend fun retrimSampleAtOffset(sourceUri: String, startOffsetSec: Float): SampleAnalysisResult? =
+        withContext(Dispatchers.IO) {
+            val outWav = File(samplesDir(), "trim_${System.currentTimeMillis()}.wav")
+            val trimmed = VoiceSampleWindowHelper.extractOptimalWindowWav(
+                context = appContext,
+                sourceUri = sourceUri,
+                outFile = outWav,
+                overrideStartSec = startOffsetSec,
+            ) ?: return@withContext null
+            val info = String.format(
+                Locale.US,
+                "%.1fs clean WAV (from %.1fs) · %d%% speech",
+                trimmed.durationSec,
+                trimmed.startOffsetSec,
+                trimmed.speechCoveragePct,
+            )
+            SampleAnalysisResult(
+                durationMs = (trimmed.durationSec * 1000f).toLong(),
+                mimeType = "audio/wav",
+                bitrateBps = VoiceSampleWindowHelper.TARGET_SAMPLE_RATE * 16,
+                sampleRateHz = VoiceSampleWindowHelper.TARGET_SAMPLE_RATE,
+                suggestedPitch = 1.0f,
+                suggestedRate = 1.0f,
+                summary = info,
+                trimmedWavUri = trimmed.wavFile.toURI().toString(),
+                trimmedOffsetSec = trimmed.startOffsetSec,
+                trimmedDurationSec = trimmed.durationSec,
+                speechCoveragePct = trimmed.speechCoveragePct,
+            )
+        }
 
     // ==================== STT Dictation ====================
 

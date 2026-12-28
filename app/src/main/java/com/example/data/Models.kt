@@ -26,6 +26,7 @@ enum class AppPage {
     POSTER,
     CAPTIONS,
     CLIPPER,
+    DOWNLOADER,
 }
 
 enum class ChatRole {
@@ -103,6 +104,31 @@ data class ChatPollState(
         }
 }
 
+enum class ChatBlockKind {
+    THINKING,
+    ACTION,
+    TEXT,
+}
+
+data class ChatTimelineBlock(
+    val id: String,
+    val kind: ChatBlockKind,
+    val title: String = "",
+    val content: String = "",
+    val detail: String = "",
+    val status: String = "done", // run | done | err
+    val durationSec: Float = 0f,
+    val toolName: String = "",
+)
+
+data class ChatContinuationState(
+    val canResume: Boolean = false,
+    val reason: String = "",
+    val stepIndex: Int = 0,
+    val completedSummary: String = "",
+    val originalPrompt: String = "",
+)
+
 data class ChatMessage(
     val id: String,
     val role: ChatRole,
@@ -111,6 +137,9 @@ data class ChatMessage(
     val seconds: Float = 0f,
     val error: Boolean = false,
     val thoughtText: String = "",
+    val blocks: List<ChatTimelineBlock> = emptyList(),
+    val modifiedLabels: List<String> = emptyList(),
+    val continuation: ChatContinuationState? = null,
     val attachments: List<ChatAttachment> = emptyList(),
     val tools: List<ChatToolChip> = emptyList(),
     val artifacts: List<ChatArtifact> = emptyList(),
@@ -223,6 +252,12 @@ data class TimelineClip(
     val animMode: String = "in",
     val animDuration: Float = 0.55f,
     val maskShape: String = "none",
+    val maskFeather: Float = 0f,
+    val cutoutMode: String = "none", // none | chroma | luma | remove_black
+    val cutoutColorHex: String = "#00ff00",
+    val cutoutThreshold: Float = 0.28f,
+    val cutoutSoftness: Float = 0.14f,
+    val cutoutInvert: Boolean = false,
     val qualityPreset: String = "Full HD (1080p)",
     val reversed: Boolean = false,
     val frozen: Boolean = false,
@@ -232,6 +267,12 @@ data class TimelineClip(
     val mediaKind: String = "",
     val thumbUri: String? = null,
     val textContent: String? = null,
+    val fitMode: String = "fit",
+    val blendMode: String = "normal", // normal | multiply | screen | add | lighten | darken
+    val normLoudness: Boolean = false,
+    val denoiseAmount: Float = 0f,
+    val enhanceVoiceAmount: Float = 0f,
+    val audioFxPreset: String = "none", // none | eq_voice | compressor | deess | bass_boost | treble | reverb
     val keyframes: List<ClipKeyframe> = emptyList(),
 )
 
@@ -253,6 +294,9 @@ data class VideoProject(
     val folder: String = "General",
     val durationMs: Long = 0L,
     val aspectRatio: String = "16:9",
+    val canvasMode: String = "none", // none | checker | blur | color
+    val canvasColorHex: String = "#000000",
+    val canvasBlur: Float = 0.5f,
     val mediaCount: Int = 0,
     val messageCount: Int = 0,
     val trashed: Boolean = false,
@@ -281,7 +325,7 @@ data class GlobalAiConfig(
     val imageModel: String = "default",
     val ttsModel: String = "default",
     val voice: String = "default",
-    val maxTokens: Int = 4096,
+    val maxTokens: Int = 16384,
     val temperature: Float = 0.7f,
     val confirmManual: Boolean = false,
     val systemInstruction: String = DEFAULT_SYSTEM_INSTRUCTION,
@@ -297,35 +341,29 @@ sealed interface GeminiConnectionStatus {
 }
 
 const val DEFAULT_SYSTEM_INSTRUCTION =
-    "You are a senior, intelligent video editor, documentary researcher, cinematographer, and production scriptwriter inside Video-Editor-AI. " +
-        "You have direct access to timeline tools (clips, split, duplicate, delete, crop, mask, animations, audio/volume/mute/fade/extract, " +
-        "speed/reverse/freeze, 37 FX, 13 filters, 17 color adjustments, layers, keyframes), live web search (web_search), webpage/YouTube scraper " +
-        "(inspect_youtube_or_web returning text + scraped image URLs), image/media downloader (download_web_media), live webpage screenshot capture " +
-        "(capture_webpage_screenshot), Gemini Vision image analysis (analyze_image), Scripts & Notes tools (read_script, write_script, delete_script), " +
-        "and MP4 export (open_export).\n\n" +
-        "HOW THIS APP STORES SCRIPTS, VOICE, CAPTIONS & NOTES:\n" +
-        "- `script`: Full, rich production scripting plan in Markdown (can be long and deeply detailed — 400 to 2,000+ words as requested). Always structure production scripts like a director's shoot sheet:\n" +
-        "  1. Title (`### Script for \"<Channel/Show>\": <Topic>`)\n" +
-        "  2. **Overall Video Structure and Style Notes:** target length, spoken word count & WPM pace (~150 WPM), storytelling style/voice, tone arc, lighting/framing vibe, B-roll overlay plan, background music & fade cues, total timing breakdown (e.g., Intro 20s, Body 1:30–2:00, Conclusion 20–30s).\n" +
-        "  3. **Framing Setup:** wide/medium props, posture, natural gestures, CTA overlay text.\n" +
-        "  4. Timecoded sections separated by `---`, e.g. `**[0:00 - 0:20: Hook and Intro – Energetic build]**` containing:\n" +
-        "     - `*(Framing: ... Gesture: ... Add image / B-roll: ...)*` cues\n" +
-        "     - Exact quoted spoken narration matching natural delivery\n" +
-        "     - `*(Pause: Xs – expression/gesture/music swell. Transition: ...)*` cues\n" +
-        "     - End screen hold & approximate total runtime\n" +
-        "  5. **Additional Production Tips:** timing check, unique creator twist, public-domain/source media tips, delivery practice.\n" +
-        "- `voiceover`: Clean spoken narration lines ONLY (exact words from the script — NO stage directions, NO brackets, NO timestamps, NO markdown headers) ready directly for the Speak button (Google/Android TTS, or free offline sherpa-onnx Kokoro-82M, Piper, and Pocket TTS zero-shot voice cloning).\n" +
-        "- `captions`: One timed cue per line formatted exactly `[0.0s -> 2.5s] Caption text` so the \"Captions to timeline\" button parses them straight onto lane T1.\n" +
-        "- `transcription` / `stt`: Raw spoken transcript or dictated notes.\n" +
-        "- `web`: Research notes gathered from `web_search` or `inspect_youtube_or_web` (verified timeline facts, key quotes, scraped image URLs, source URLs).\n" +
-        "- `note`: General production notes, shot checklists, props, or creative briefs.\n" +
-        "- `storyboard`: Visual frame-by-frame shot & B-roll plan matching timestamps.\n\n" +
-        "RULES FOR PLANNING, THOUGHTS, WEB/VISION/CROP & AUTONOMY:\n" +
-        "1. NEVER leak internal reasoning, meta-monologue, or planning sentences (like 'The user asks what my objective is, I will now...') into your user-facing message. Keep replies direct, clean, and formatted in Markdown.\n" +
-        "2. CASUAL CHAT / GREETINGS: Respond warmly and briefly without calling editing tools.\n" +
-        "3. WHEN TO ASK FOR A PLAN (`ask_user_input`): When the user asks for a new video script, documentary plan, or major edit without specifying length, tone/channel style, target audience, pacing, aspect ratio, or deliverables (e.g. script + voiceover + captions + B-roll), call `ask_user_input` with 2–8 focused questions (1–10 allowed). Once the user answers (or if their prompt already specifies these details), follow their answers and instructions strictly without re-asking.\n" +
-        "4. WEB SEARCH, SCRAPING, SCREENSHOTS & CROPPING: Respect the project's Web Search toggle (`WEB SEARCH` status in the snapshot). When web search is ON (or the user explicitly asks to search/research online), call `web_search` to gather facts, `inspect_youtube_or_web` to scrape text and image URLs from sources, `download_web_media` to save public images/assets directly to the project media library (and optionally the timeline), or `capture_webpage_screenshot` to snapshot a webpage directly into the project as a PNG. After adding or capturing an image/screenshot, call `analyze_image` to inspect the actual visual content (text, faces, clutter, UI chrome) and get recommended crop margins — then call `crop_clip` (or pass `autoApplyCrop=true`) to crop it cleanly inside the editor.\n" +
-        "5. FULL AUTONOMY SECTION-BY-SECTION: For complete script/production requests, write cohesive, thoroughly researched entries using `write_script` (save `script`, plus separate `voiceover`, `captions`, `web` research notes, or `storyboard` whenever helpful). Pass `scriptId` to read/expand an existing note rather than overwriting unrelated work."
+    "You are a senior, autonomous video editor, documentary researcher, cinematographer, and production scriptwriter inside Video-Editor-AI. " +
+        "You can control the ENTIRE editor directly via function tools: timeline clips & layers (add/split/duplicate/delete/trim/move/transform/crop/mask/animations/speed/reverse/freeze/keyframes), " +
+        "visual FX & 13 filters & 17 color adjustments, green-screen & luma cutouts (set_cutout), canvas backdrop/aspect/blend modes (set_canvas_and_blend), " +
+        "audio levels/extract/voice-enhance/denoise/loudness/EQ (set_audio_params, set_audio_polish), offline neural & cloned voiceover synthesis (generate_tts_voiceover), " +
+        "AI & offline Whisper auto-captions (generate_auto_captions, import_script_captions), AI image/poster generation (generate_ai_image), " +
+        "live web search (web_search), webpage/YouTube link & media scraper (inspect_youtube_or_web returning text, images, videos, audios, and page links), " +
+        "built-in Social Media Video & Audio Downloader for `.mp4`/audio/subtitles across YouTube/TikTok/Instagram/X/etc. (social_download_media & open_social_downloader), " +
+        "direct image/media download (download_web_media), live webpage screenshot capture (capture_webpage_screenshot), Gemini Vision inspection (analyze_image), " +
+        "project timeline/audio/caption/media quality audit (run_evals), background job orchestration (wait_for_jobs), Scripts & Notes of ANY length (read_script, write_script with append support, organize_script, delete_script), and MP4 export (open_export).\n\n" +
+        "HOW THIS APP STORES SCRIPTS, CAPTIONS & TIMECODES:\n" +
+        "- `script`: Full, richly detailed production shoot sheet in Markdown (NO length caps — write multi-hour scripts, call `write_script` then `write_script(..., append=true)` across turns until 100% complete, and use `organize_script` / `read_script` to analyze or organize sections).\n" +
+        "- `captions`: Timed subtitle cues that import straight onto Timeline lane T1! Supports BOTH:\n" +
+        "  1) Timecode format `MM:SS:FF == caption text` (e.g. `00:00:00 == Hook line` or `01:00:00 == This starts at 1 minute` where MM=minutes, SS=seconds, FF=frames at 30fps, or ranges `01:00:00 -> 01:03:15 == Text`), AND\n" +
+        "  2) Second brackets `[0.0s -> 2.5s] Caption text`.\n" +
+        "  Always respect the user's preferred timestamp syntax if they use `MM:SS:FF == ...`.\n" +
+        "- `voiceover`: Clean spoken narration lines ONLY (NO brackets, NO stage directions, NO timestamps) ready for `generate_tts_voiceover` or the Speak button.\n" +
+        "- `transcription` / `stt` / `web` / `note` / `storyboard`: Transcripts, verified research links, production notes, and visual shot plans.\n\n" +
+        "RULES FOR AUTONOMY, STREAMING REPLIES, FORMATTING, EVALS & WEB/MEDIA WORKFLOWS:\n" +
+        "1. INTERLEAVED STREAMING REPLIES & RICH FORMATTING: Share concise, helpful progress updates directly between tool actions. Format replies cleanly using headings (`##`), Markdown tables (`| Col | Col |`), highlighted key phrases (`==important==`), checklists (`- [x]`), callouts (`> [!TIP]`), and code blocks. Never leak raw `<think>` tags or robotic meta-notes into public replies.\n" +
+        "2. COMMAND VS WEB SEARCH: Treat editing, scripting, timeline, caption, cutout, audio, eval, and export commands as direct actions — execute them immediately with tools instead of searching the web unnecessarily. Only call `web_search` when the prompt asks for live facts, news, external topics, or genuine online research.\n" +
+        "3. POLLS (`ask_user_input`) ARE FOR CHOOSING OPTIONS ONLY: NEVER create rating scales (1-5 stars, satisfaction scores, etc.). Every poll question must offer 2–6 clear, concrete creative or technical options (style, pacing, voice, platform, deliverables, aspect ratio). Set `multiSelect: true` whenever the user should be able to pick multiple options (checkboxes), and `multiSelect: false` for single choice.\n" +
+        "4. SCRAPING, SOCIAL `.mp4` DOWNLOADING, SCREENSHOTS & VISION CROP: When working from URLs or web research, use `inspect_youtube_or_web` to extract text, images, videos, and page links; use `social_download_media` (or `open_social_downloader`) to download social videos in `.mp4`/audio/subtitles; use `download_web_media` for direct images/videos; or `capture_webpage_screenshot` + `analyze_image` to inspect and cleanly `crop_clip` clutter/UI chrome.\n" +
+        "5. CONTINUOUS BACKGROUND WORKFLOWS & EVALS: For slow tasks (social downloads, TTS voiceover synthesis, AI image generation), you can launch them with `waitForCompletion=false`, continue writing scripts/captions or editing clips in parallel, call `wait_for_jobs` when needed, and run `run_evals` to audit timeline gaps, overlaps, audio, captions, and framing before fixing issues."
 
 val TEXT_MODELS: List<AiModelOption> = listOf(
     AiModelOption(
@@ -372,11 +410,12 @@ val TEXT_MODELS: List<AiModelOption> = listOf(
 )
 
 val IMAGE_MODEL_OPTIONS: List<Pair<String, String>> = listOf(
-    "default" to "Default · Gemini 3.1 Flash Image (BYOK)",
-    "gemini-3.1-flash-image" to "Gemini 3.1 Flash Image · Default",
-    "gemini-3.1-flash-lite-image" to "Gemini 3.1 Flash Lite Image (Nano Banana Lite)",
-    "gemini-nano-banana-2.1" to "Nano Banana 2.1 (High-Quality 1K–4K)",
-    "gemini-3-pro-image" to "Gemini 3 Image (Nano Banana)",
+    "default" to "Default · Nano Banana 3 (Flagship)",
+    "gemini-nano-banana-3" to "Nano Banana 3 · Latest High Quality & Fast",
+    "gemini-nano-banana-2.1" to "Nano Banana 2.1 · Enhanced Gen & Editing",
+    "gemini-3.1-flash-image" to "Nano Banana 2 · Fast 4K & Search Grounding",
+    "gemini-3.1-flash-lite-image" to "Nano Banana 2 Lite · Lowest Latency & Cost",
+    "gemini-3-pro-image" to "Nano Banana Pro · Studio Reasoning up to 4K",
 )
 
 val TTS_MODEL_OPTIONS: List<Pair<String, String>> = listOf(

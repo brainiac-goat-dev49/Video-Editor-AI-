@@ -473,5 +473,50 @@ object StudioIcons {
             ),
         )
     }
+    val SkipBack: ImageVector by lazy {
+        strokeIcon(
+            "skipBack",
+            strokePaths = listOf("M19 20L9 12l10-8v16z", "M5 19V5"),
+        )
+    }
+    val SkipForward: ImageVector by lazy {
+        strokeIcon(
+            "skipForward",
+            strokePaths = listOf("M5 4l10 8-10 8V4z", "M19 5v14"),
+        )
+    }
+    val StepBack: ImageVector by lazy {
+        strokeIcon(
+            "stepBack",
+            strokePaths = listOf("M18 20L8 12l10-8v16z", "M6 6v12"),
+        )
+    }
+    val StepForward: ImageVector by lazy {
+        strokeIcon(
+            "stepForward",
+            strokePaths = listOf("M6 4l10 8-10 8V4z", "M18 6v12"),
+        )
+    }
+    val FitView: ImageVector by lazy {
+        strokeIcon(
+            "fitView",
+            strokePaths = listOf(
+                "M8 3H5a2 2 0 0 0-2 2v3",
+                "M21 8V5a2 2 0 0 0-2-2h-3",
+                "M3 16v3a2 2 0 0 0 2 2h3",
+                "M16 21h3a2 2 0 0 0 2-2v-3",
+            ),
+        )
+    }
+    val Camera: ImageVector by lazy {
+        strokeIcon(
+            "camera",
+            strokePaths = listOf(
+                "M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z",
+                circlePath(12f, 13f, 4f),
+            ),
+        )
+    }
 }
+
 

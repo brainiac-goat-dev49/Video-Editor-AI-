@@ -81,6 +81,7 @@ import com.example.ui.screens.DocsPage
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ProfilePage
+import com.example.ui.screens.SocialDownloaderScreen
 import com.example.ui.screens.TrashPage
 import com.example.ui.screens.UpdatesPage
 import com.example.ui.theme.AccentGradient
@@ -135,7 +136,7 @@ fun CineAiApp(
             composable("shell") {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val isWideScreen = maxWidth >= 840.dp
-                    val inClipper = activePage == AppPage.CLIPPER
+                    val inClipper = activePage == AppPage.CLIPPER || activePage == AppPage.DOWNLOADER
 
                     Row(modifier = Modifier.fillMaxSize()) {
                         // Wide-screen left rail (#sideBarEl) — hidden in full-bleed AI Clipper
@@ -224,6 +225,14 @@ fun CineAiApp(
                                     viewModel = editorViewModel,
                                     onBackToHome = { editorViewModel.openPage(AppPage.HOME) },
                                     onSavedToWorkspace = {
+                                        editorViewModel.openPage(AppPage.HOME)
+                                        navController.navigate("editor")
+                                    },
+                                )
+                                AppPage.DOWNLOADER -> SocialDownloaderScreen(
+                                    viewModel = editorViewModel,
+                                    onBack = { editorViewModel.openPage(AppPage.HOME) },
+                                    onOpenInEditor = {
                                         editorViewModel.openPage(AppPage.HOME)
                                         navController.navigate("editor")
                                     },
@@ -381,14 +390,17 @@ private fun InAppUpdateInstallDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = palette.card,
+        containerColor = palette.cardSolid,
         title = {
             Text(
                 text = when (updateState.installPhase) {
                     AppUpdateInstallPhase.DOWNLOADING -> "Downloading ${rel.versionTag}…"
+                    AppUpdateInstallPhase.VERIFYING -> "Verifying ${rel.versionTag}…"
                     AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Allow App Installs"
                     AppUpdateInstallPhase.READY_TO_INSTALL -> "Ready to Update ${rel.versionTag}"
-                    AppUpdateInstallPhase.FAILED -> "Update Failed"
+                    AppUpdateInstallPhase.INSTALLING -> "Installing ${rel.versionTag}…"
+                    AppUpdateInstallPhase.INSTALLED -> "Updated to ${rel.versionTag}!"
+                    AppUpdateInstallPhase.FAILED -> if (updateState.signatureMismatch) "Signature Mismatch" else "Update Failed"
                     AppUpdateInstallPhase.IDLE -> "Update ${rel.versionTag}"
                 },
                 color = palette.txt,
@@ -405,7 +417,9 @@ private fun InAppUpdateInstallDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                val indeterminate = updateState.installPhase == AppUpdateInstallPhase.DOWNLOADING && updateState.totalBytes <= 0L
+                val indeterminate = (updateState.installPhase == AppUpdateInstallPhase.DOWNLOADING && updateState.totalBytes <= 0L) ||
+                    updateState.installPhase == AppUpdateInstallPhase.VERIFYING ||
+                    updateState.installPhase == AppUpdateInstallPhase.INSTALLING
                 if (indeterminate) {
                     LinearProgressIndicator(
                         color = Color(0xFF10B981),
@@ -418,8 +432,11 @@ private fun InAppUpdateInstallDialog(
                 } else {
                     LinearProgressIndicator(
                         progress = {
-                            if (updateState.installPhase == AppUpdateInstallPhase.FAILED) 0f
-                            else updateState.downloadProgress.coerceIn(0f, 1f)
+                            when (updateState.installPhase) {
+                                AppUpdateInstallPhase.FAILED -> 0f
+                                AppUpdateInstallPhase.INSTALLED -> 1f
+                                else -> updateState.downloadProgress.coerceIn(0f, 1f)
+                            }
                         },
                         color = when {
                             updateState.installPhase == AppUpdateInstallPhase.FAILED -> Color(0xFFEF4444)
@@ -442,8 +459,11 @@ private fun InAppUpdateInstallDialog(
                     Text(
                         text = when (updateState.installPhase) {
                             AppUpdateInstallPhase.DOWNLOADING -> "Downloading update package ($sizeLine)"
-                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Enable 'Allow from this source' in Settings, then navigate back"
-                            AppUpdateInstallPhase.READY_TO_INSTALL -> "Package ready ($sizeLine) — tap Update in Android installer"
+                            AppUpdateInstallPhase.VERIFYING -> updateState.installStatusMessage.ifBlank { "Checking package & signing certificate…" }
+                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Enable 'Allow from this source' in Settings, then return"
+                            AppUpdateInstallPhase.READY_TO_INSTALL -> updateState.installStatusMessage.ifBlank { "Package verified ($sizeLine)" }
+                            AppUpdateInstallPhase.INSTALLING -> updateState.installStatusMessage.ifBlank { "Installing inside Android PackageInstaller…" }
+                            AppUpdateInstallPhase.INSTALLED -> "Update installed successfully!"
                             AppUpdateInstallPhase.FAILED -> updateState.installError ?: "Unable to download update"
                             AppUpdateInstallPhase.IDLE -> "Preparing…"
                         },
@@ -454,7 +474,7 @@ private fun InAppUpdateInstallDialog(
                     )
                     if (updateState.installPhase != AppUpdateInstallPhase.FAILED && !indeterminate) {
                         Text(
-                            "$pct%",
+                            "${if (updateState.installPhase == AppUpdateInstallPhase.INSTALLED) 100 else pct}%",
                             color = palette.txt,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -466,12 +486,14 @@ private fun InAppUpdateInstallDialog(
                 if (updateState.signatureMismatch) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0x22F59E0B),
-                        border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                        color = if (palette.isLight) Color(0xFFFFFBEB) else Color(0xFF261F10),
+                        border = BorderStroke(1.dp, Color(0x99F59E0B)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        val inst = AppUpdateManager.shortFingerprint(updateState.installedCertSha256)
+                        val rem = AppUpdateManager.shortFingerprint(updateState.downloadedCertSha256.ifBlank { rel.certSha256 })
                         Text(
-                            "Signing certificate differs from installed copy — Android may require uninstalling the old copy first.",
+                            "Key $inst (installed) ≠ $rem (update). Android requires uninstalling the old copy once to switch signing keys.",
                             color = palette.mut,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
@@ -523,15 +545,30 @@ private fun InAppUpdateInstallDialog(
                     }
                 }
                 AppUpdateInstallPhase.FAILED -> {
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.acc,
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier.testTag("inapp_update_retry_btn"),
-                    ) {
-                        Text("Retry", fontWeight = FontWeight.Bold)
+                    if (updateState.signatureMismatch) {
+                        Button(
+                            onClick = {
+                                runCatching { context.startActivity(AppUpdateManager.createAppInfoIntent(context)) }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color.Black,
+                            ),
+                            modifier = Modifier.testTag("inapp_update_app_info_btn"),
+                        ) {
+                            Text("App Info", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.acc,
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.testTag("inapp_update_retry_btn"),
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 else -> Unit
@@ -573,7 +610,8 @@ private fun StudioBottomTabs(
                 active = activePage == AppPage.HOME ||
                     activePage == AppPage.POSTER ||
                     activePage == AppPage.CAPTIONS ||
-                    activePage == AppPage.CLIPPER,
+                    activePage == AppPage.CLIPPER ||
+                    activePage == AppPage.DOWNLOADER,
                 onClick = { onSelectPage(AppPage.HOME) },
                 modifier = Modifier
                     .weight(1f)

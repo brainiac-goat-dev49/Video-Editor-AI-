@@ -31,15 +31,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,16 +50,20 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -70,16 +74,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.data.CLIPPER_CROP_OPTIONS
+import com.example.data.CLIPPER_BLEND_OPTIONS
 import com.example.data.CLIPPER_FX_OPTIONS
 import com.example.data.CLIPPER_MASK_OPTIONS
-import com.example.data.CLIPPER_SPEED_OPTIONS
 import com.example.data.CLIPPER_TRANSITION_OPTIONS
 import com.example.data.ClipperClip
 import com.example.data.ClipperMusicTrack
 import com.example.data.ClipperSource
 import com.example.data.formatClipperMmSs
 import com.example.data.formatClipperTenth
+import com.example.ui.components.StageVideoPreviewSurface
 import com.example.ui.components.StudioIcons
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -130,50 +134,46 @@ private fun maskClipShape(mask: String): Shape = when (mask) {
     else -> RectangleShape
 }
 
-private fun fxColorFilter(fx: String): ColorFilter? = when (fx) {
-    "noir" -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-    "pop" -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.45f) })
-    "warm" -> ColorFilter.colorMatrix(
-        ColorMatrix(
-            floatArrayOf(
-                1.12f, 0f, 0f, 0f, 12f,
-                0f, 1.02f, 0f, 0f, 4f,
-                0f, 0f, 0.88f, 0f, -8f,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        ),
+private fun fxColorMatrixArray(fx: String): FloatArray? = when (fx) {
+    "noir" -> ColorMatrix().apply { setToSaturation(0f) }.values
+    "pop" -> ColorMatrix().apply { setToSaturation(1.45f) }.values
+    "warm" -> floatArrayOf(
+        1.12f, 0f, 0f, 0f, 12f,
+        0f, 1.02f, 0f, 0f, 4f,
+        0f, 0f, 0.88f, 0f, -8f,
+        0f, 0f, 0f, 1f, 0f,
     )
-    "cool" -> ColorFilter.colorMatrix(
-        ColorMatrix(
-            floatArrayOf(
-                0.90f, 0f, 0f, 0f, -6f,
-                0f, 1.00f, 0f, 0f, 2f,
-                0f, 0f, 1.16f, 0f, 14f,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        ),
+    "cool" -> floatArrayOf(
+        0.90f, 0f, 0f, 0f, -6f,
+        0f, 1.00f, 0f, 0f, 2f,
+        0f, 0f, 1.16f, 0f, 14f,
+        0f, 0f, 0f, 1f, 0f,
     )
-    "glow" -> ColorFilter.colorMatrix(
-        ColorMatrix(
-            floatArrayOf(
-                1.1f, 0f, 0f, 0f, 14f,
-                0f, 1.1f, 0f, 0f, 14f,
-                0f, 0f, 1.1f, 0f, 14f,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        ),
+    "glow" -> floatArrayOf(
+        1.1f, 0f, 0f, 0f, 14f,
+        0f, 1.1f, 0f, 0f, 14f,
+        0f, 0f, 1.1f, 0f, 14f,
+        0f, 0f, 0f, 1f, 0f,
     )
-    "fade" -> ColorFilter.colorMatrix(
-        ColorMatrix(
-            floatArrayOf(
-                0.92f, 0f, 0f, 0f, 18f,
-                0f, 0.92f, 0f, 0f, 18f,
-                0f, 0f, 0.92f, 0f, 18f,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        ),
+    "fade" -> floatArrayOf(
+        0.92f, 0f, 0f, 0f, 18f,
+        0f, 0.92f, 0f, 0f, 18f,
+        0f, 0f, 0.92f, 0f, 18f,
+        0f, 0f, 0f, 1f, 0f,
     )
     else -> null
+}
+
+private fun fxColorFilter(fx: String): ColorFilter? =
+    fxColorMatrixArray(fx)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
+
+private fun clipperBlendMode(key: String): BlendMode = when (key) {
+    "screen" -> BlendMode.Screen
+    "multiply" -> BlendMode.Multiply
+    "overlay" -> BlendMode.Overlay
+    "lighten" -> BlendMode.Lighten
+    "darken" -> BlendMode.Darken
+    else -> BlendMode.SrcOver
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -246,6 +246,9 @@ fun AiClipperEditorView(
         }
     }
 
+    var inspectorTab by remember { mutableIntStateOf(0) } // 0 Motion | 1 Mask & Blend | 2 Transition | 3 FX & Filter
+    var firstVideoFrameReady by remember(stageSrc?.uri) { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -258,16 +261,18 @@ fun AiClipperEditorView(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ClBg)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(Color(0x14FFFFFF))
-                    .clickable(onClick = onBack),
+                    .clickable(onClick = onBack)
+                    .testTag("clipper_ed_back_btn"),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(StudioIcons.ChevLeft, contentDescription = "Back", tint = Color(0xFFF8FAFC), modifier = Modifier.size(18.dp))
@@ -278,27 +283,31 @@ fun AiClipperEditorView(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xFF1A1D26),
                     border = BorderStroke(1.dp, Color(0x1AFFFFFF)),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("clipper_save_timeline_btn"),
                 ) {
-                    Text(
-                        "Save to timeline",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF1F5F9),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                        Text(
+                            "Save to timeline",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF1F5F9),
+                        )
+                    }
                 }
                 Surface(
                     onClick = onExport,
                     shape = RoundedCornerShape(10.dp),
                     color = ClCyan,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("clipper_export_mp4_btn"),
                 ) {
-                    Text(
-                        "Export",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Black,
-                        color = ClCyanText,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text(
+                            "Export MP4",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Black,
+                            color = ClCyanText,
+                        )
+                    }
                 }
             }
         }
@@ -309,7 +318,7 @@ fun AiClipperEditorView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -324,14 +333,15 @@ fun AiClipperEditorView(
             ) {
                 if (stageClip != null) {
                     val trP = (localT / 0.45f).coerceIn(0f, 1f)
-                    val baseScale = (stageClip.scale / 100f).coerceIn(1f, 1.85f)
+                    val baseScale = (stageClip.scale / 100f).coerceIn(0.5f, 2.0f)
                     val effScale = if (stageClip.transition == "zoomIn" && trP < 1f) baseScale * (1.3f - 0.3f * trP) else baseScale
                     val effTransX = when {
                         stageClip.transition == "slideLeft" && trP < 1f -> (1f - trP) * 90f
                         stageClip.transition == "glitch" && trP < 1f -> sin(trP * 42f) * (1f - trP) * 18f
                         else -> 0f
                     }
-                    val effAlpha = if (stageClip.transition == "fade" && trP < 1f) trP else 1f
+                    val trAlpha = if (stageClip.transition == "fade" && trP < 1f) trP else 1f
+                    val effAlpha = (stageClip.opacity.coerceIn(0.05f, 1f) * trAlpha).coerceIn(0.05f, 1f)
                     val effBlur = when {
                         stageClip.fx == "blur" -> 4.dp
                         stageClip.transition == "blur" && trP < 1f -> ((1f - trP) * 8f).dp
@@ -348,26 +358,46 @@ fun AiClipperEditorView(
                                 scaleY = effScale
                                 translationX = effTransX
                                 alpha = effAlpha
+                                compositingStrategy = CompositingStrategy.Offscreen
+                                blendMode = clipperBlendMode(stageClip.blendMode)
                             }
                             .let { m -> if (effBlur > 0.dp) m.blur(effBlur) else m },
                     ) {
-                        val previewUri = stageSrc?.thumbUri ?: stageSrc?.uri
-                        if (!previewUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = previewUri,
-                                contentDescription = stageClip.title,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = fxColorFilter(stageClip.fx),
+                        val isVideoSrc = stageSrc?.kind == "video" && !stageSrc.uri.isBlank()
+                        val posterUri = stageSrc?.thumbUri?.takeIf { it.isNotBlank() } ?: stageSrc?.uri
+                        if (isVideoSrc && stageSrc != null) {
+                            val srcPosMs = ((stageClip.trimStartSec + localT * stageClip.speed).coerceAtLeast(0f) * 1000f).toLong()
+                            StageVideoPreviewSurface(
+                                uriString = stageSrc.uri,
+                                positionMs = srcPosMs,
+                                isPlaying = playing,
+                                speed = stageClip.speed,
+                                volume = if (music != null) 0.4f else 1f,
+                                fitMode = "fill",
+                                colorMatrixValues = fxColorMatrixArray(stageClip.fx),
+                                blurRadiusPx = effBlur.value * 2f,
+                                onFirstFrameReady = { firstVideoFrameReady = true },
                                 modifier = Modifier.fillMaxSize(),
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A)))),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(StudioIcons.Film, null, tint = Color(0xFF64748B), modifier = Modifier.size(34.dp))
+                        }
+                        if (!isVideoSrc || !firstVideoFrameReady) {
+                            if (!posterUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = posterUri,
+                                    contentDescription = stageClip.title,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = fxColorFilter(stageClip.fx),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A)))),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(StudioIcons.Film, null, tint = Color(0xFF64748B), modifier = Modifier.size(34.dp))
+                                }
                             }
                         }
                     }
@@ -403,15 +433,16 @@ fun AiClipperEditorView(
                     ) {
                         StagePill("Clip ${stageClipIdx + 1} / ${clips.size}", isCyan = true)
                         if (stageClip.mask != "none") StagePill("Mask: ${stageClip.mask}")
+                        if (stageClip.blendMode != "normal") StagePill("Blend: ${stageClip.blendMode}")
                         if (stageClip.transition != "cut") StagePill("Trans: ${stageClip.transition}")
                         if (stageClip.fx != "none") StagePill("FX: ${stageClip.fx}")
-                        if (stageClip.speed != 1f) StagePill("${stageClip.speed}×")
+                        if (stageClip.speed != 1f) StagePill("${String.format(Locale.US, "%.2f", stageClip.speed)}×")
                     }
                 }
             }
 
             if (directorNote.isNotBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     directorNote,
                     fontSize = 11.5.sp,
@@ -435,7 +466,7 @@ fun AiClipperEditorView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -452,9 +483,10 @@ fun AiClipperEditorView(
                 )
                 Column(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onToggleDrawer)
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
@@ -467,7 +499,7 @@ fun AiClipperEditorView(
                     )
                     Text(if (drawerOpen) "Hide" else "Edit", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFE2E8F0))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     ClipMiniIconBtn(StudioIcons.Undo, "Undo", enabled = canUndo, onClick = onUndo)
                     ClipMiniIconBtn(StudioIcons.Redo, "Redo", enabled = canRedo, onClick = onRedo)
                     ClipMiniIconBtn(if (playing) StudioIcons.Pause else StudioIcons.Play, "Play", enabled = clips.isNotEmpty(), onClick = onTogglePlay)
@@ -501,15 +533,16 @@ fun AiClipperEditorView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Music button
                 Column(
                     modifier = Modifier
-                        .width(62.dp)
-                        .height(44.dp)
+                        .minimumInteractiveComponentSize()
+                        .width(64.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .background(if (music != null) Color(0x2800D5E8) else Color(0xFF232631))
                         .border(1.dp, if (music != null) ClCyan else Color(0x1AFFFFFF), RoundedCornerShape(9.dp))
@@ -531,7 +564,7 @@ fun AiClipperEditorView(
                     val isSel = idx == safeSel
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF1C1F2A))
                             .border(
@@ -541,7 +574,7 @@ fun AiClipperEditorView(
                             )
                             .clickable { onSelectClip(idx) },
                     ) {
-                        val thumb = cSrc?.thumbUri ?: cSrc?.uri
+                        val thumb = cSrc?.thumbUri?.takeIf { it.isNotBlank() } ?: cSrc?.uri
                         if (!thumb.isNullOrBlank()) {
                             AsyncImage(
                                 model = thumb,
@@ -578,12 +611,12 @@ fun AiClipperEditorView(
                 }
             }
 
-            // Expandable Edit Panel (.clExpandedPanel)
+            // Expandable Concat-style Edit Panel (.clExpandedPanel)
             if (drawerOpen && activeClip != null && selSrc != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 285.dp)
+                        .heightIn(max = 315.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp)
                         .padding(bottom = 10.dp),
@@ -601,7 +634,7 @@ fun AiClipperEditorView(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 36.dp, height = 46.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF1E212B))
                                 .clickable(onClick = onTogglePlay),
@@ -619,10 +652,9 @@ fun AiClipperEditorView(
                         ) {
                             val totalW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                             val density = LocalDensity.current
-                            // Repeated preview strip frames
                             Row(modifier = Modifier.fillMaxSize()) {
                                 repeat(7) {
-                                    val uri = selSrc.thumbUri ?: selSrc.uri
+                                    val uri = selSrc.thumbUri?.takeIf { it.isNotBlank() } ?: selSrc.uri
                                     if (!uri.isNullOrBlank()) {
                                         AsyncImage(
                                             model = uri,
@@ -642,7 +674,6 @@ fun AiClipperEditorView(
                                     }
                                 }
                             }
-                            // Dim left & right
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
@@ -657,7 +688,6 @@ fun AiClipperEditorView(
                                     .fillMaxWidth(1f - pR)
                                     .background(Color(0xA8000000)),
                             )
-                            // Yellow trim border window
                             val startPx = (pL * totalW).roundToInt()
                             val endPx = (pR * totalW).roundToInt()
                             val winWidthDp = with(density) { (endPx - startPx).coerceAtLeast(24).toDp() }
@@ -668,12 +698,11 @@ fun AiClipperEditorView(
                                     .fillMaxHeight()
                                     .border(BorderStroke(3.dp, ClYellow)),
                             ) {
-                                // Left draggable handle
                                 var dragStartL by remember(activeClip.id) { mutableFloatStateOf(activeClip.trimStartSec) }
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
-                                        .width(16.dp)
+                                        .width(18.dp)
                                         .fillMaxHeight()
                                         .background(ClYellow, RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
                                         .pointerInput(activeClip.id, maxD) {
@@ -692,12 +721,11 @@ fun AiClipperEditorView(
                                 ) {
                                     Box(Modifier.width(2.dp).height(16.dp).background(Color(0xFF18181B), RoundedCornerShape(1.dp)))
                                 }
-                                // Right draggable handle
                                 var dragStartR by remember(activeClip.id) { mutableFloatStateOf(activeClip.trimEndSec) }
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
-                                        .width(16.dp)
+                                        .width(18.dp)
                                         .fillMaxHeight()
                                         .background(ClYellow, RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
                                         .pointerInput(activeClip.id, maxD) {
@@ -717,7 +745,6 @@ fun AiClipperEditorView(
                                     Box(Modifier.width(2.dp).height(16.dp).background(Color(0xFF18181B), RoundedCornerShape(1.dp)))
                                 }
                             }
-                            // White playhead needle if this clip is active
                             if (stageClipIdx == safeSel) {
                                 val srcT = (activeClip.trimStartSec + localT * activeClip.speed).coerceIn(0f, maxD)
                                 val headPx = ((srcT / maxD) * totalW).roundToInt()
@@ -751,34 +778,116 @@ fun AiClipperEditorView(
                         )
                     }
 
-                    // 5 Per-clip Dropdown Controls (.clCtrlGrid)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // Concat-aligned Inspector Category Tabs
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        ClipperCtrlDropdown("Mask", CLIPPER_MASK_OPTIONS, activeClip.mask) { v ->
-                            onUpdateClip(safeSel, true) { it.copy(mask = v) }
+                        listOf("Motion & Crop", "Mask & Blend", "Transition", "Filter & FX").forEachIndexed { idx, label ->
+                            val sel = inspectorTab == idx
+                            Surface(
+                                onClick = { inspectorTab = idx },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (sel) Color(0x2800D5E8) else ClCtrlBg,
+                                border = BorderStroke(1.dp, if (sel) ClCyan else Color(0x16FFFFFF)),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    Text(
+                                        label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (sel) ClCyanSoft else Color(0xFFCBD5E1),
+                                    )
+                                }
+                            }
                         }
-                        ClipperCtrlDropdown("Transition", CLIPPER_TRANSITION_OPTIONS, activeClip.transition) { v ->
-                            onUpdateClip(safeSel, true) { it.copy(transition = v) }
+                    }
+
+                    // Tab Body using Concat StudioParamRow + Chip selectors
+                    when (inspectorTab) {
+                        0 -> Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ClCtrlBg)
+                                .border(1.dp, Color(0x14FFFFFF), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StudioParamRow(
+                                label = "Speed",
+                                value = activeClip.speed,
+                                min = 0.25f,
+                                max = 4.0f,
+                                step = 0.05f,
+                                defaultValue = 1.0f,
+                                unit = "×",
+                                onValueChange = { v -> onUpdateClip(safeSel, true) { it.copy(speed = v) } },
+                            )
+                            StudioParamRow(
+                                label = "Crop / Zoom",
+                                value = activeClip.scale.toFloat(),
+                                min = 100f,
+                                max = 200f,
+                                step = 1f,
+                                defaultValue = 100f,
+                                unit = "%",
+                                onValueChange = { v -> onUpdateClip(safeSel, true) { it.copy(scale = v.roundToInt()) } },
+                            )
+                            StudioParamRow(
+                                label = "Opacity",
+                                value = activeClip.opacity * 100f,
+                                min = 10f,
+                                max = 100f,
+                                step = 1f,
+                                defaultValue = 100f,
+                                unit = "%",
+                                onValueChange = { v -> onUpdateClip(safeSel, true) { it.copy(opacity = (v / 100f).coerceIn(0.1f, 1f)) } },
+                            )
                         }
-                        ClipperCtrlDropdown("Effect", CLIPPER_FX_OPTIONS, activeClip.fx) { v ->
-                            onUpdateClip(safeSel, true) { it.copy(fx = v) }
+
+                        1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Mask Shape", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF94A3B8))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CLIPPER_MASK_OPTIONS.forEach { (key, label) ->
+                                    ClipperOptionChip(label, activeClip.mask == key) {
+                                        onUpdateClip(safeSel, true) { it.copy(mask = key) }
+                                    }
+                                }
+                            }
+                            Text("Blend Mode", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF94A3B8))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CLIPPER_BLEND_OPTIONS.forEach { (key, label) ->
+                                    ClipperOptionChip(label, activeClip.blendMode == key) {
+                                        onUpdateClip(safeSel, true) { it.copy(blendMode = key) }
+                                    }
+                                }
+                            }
                         }
-                        ClipperCtrlDropdown(
-                            "Speed",
-                            CLIPPER_SPEED_OPTIONS.map { it.first.toString() to it.second },
-                            activeClip.speed.toString(),
-                        ) { v ->
-                            onUpdateClip(safeSel, true) { it.copy(speed = v.toFloatOrNull() ?: 1f) }
+
+                        2 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Clip Entrance Transition", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF94A3B8))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CLIPPER_TRANSITION_OPTIONS.forEach { (key, label) ->
+                                    ClipperOptionChip(label, activeClip.transition == key) {
+                                        onUpdateClip(safeSel, true) { it.copy(transition = key) }
+                                    }
+                                }
+                            }
                         }
-                        ClipperCtrlDropdown(
-                            "Crop / Zoom",
-                            CLIPPER_CROP_OPTIONS.map { it.first.toString() to it.second },
-                            activeClip.scale.toString(),
-                        ) { v ->
-                            onUpdateClip(safeSel, true) { it.copy(scale = v.toIntOrNull() ?: 100) }
+
+                        else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Visual Color Filter / Effect", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF94A3B8))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CLIPPER_FX_OPTIONS.forEach { (key, label) ->
+                                    ClipperOptionChip(label, activeClip.fx == key) {
+                                        onUpdateClip(safeSel, true) { it.copy(fx = key) }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -788,7 +897,7 @@ fun AiClipperEditorView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xFF0D0F14))
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceAround,
                     ) {
                         ClipActButton(StudioIcons.ChevLeft, "Move Left", enabled = safeSel > 0, onClick = onMoveLeft)
@@ -799,6 +908,26 @@ fun AiClipperEditorView(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ClipperOptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) Color(0x2800D5E8) else ClCtrlBg,
+        border = BorderStroke(1.dp, if (selected) ClCyan else Color(0x18FFFFFF)),
+        modifier = Modifier.heightIn(min = 48.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)) {
+            Text(
+                label,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) ClCyanSoft else Color(0xFFE2E8F0),
+            )
         }
     }
 }
@@ -820,87 +949,28 @@ private fun StagePill(label: String, isCyan: Boolean = false) {
 
 @Composable
 private fun ClipMiniIconBtn(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     contentDesc: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .minimumInteractiveComponentSize()
+            .size(44.dp)
             .alpha(if (enabled) 1f else 0.35f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(Color(0x10FFFFFF))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDesc, tint = Color(0xFFE2E8F0), modifier = Modifier.size(15.dp))
-    }
-}
-
-@Composable
-private fun ClipperCtrlDropdown(
-    label: String,
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val display = options.firstOrNull { it.first == selected }?.second ?: selected
-    Box {
-        Column(
-            modifier = Modifier
-                .width(126.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(ClCtrlBg)
-                .border(1.dp, Color(0x12FFFFFF), RoundedCornerShape(10.dp))
-                .clickable { expanded = true }
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(label.uppercase(), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.4.sp, color = Color(0xFF94A3B8))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xFF0E1017))
-                    .border(1.dp, if (expanded) ClCyan else Color(0x1FFFFFFF), RoundedCornerShape(7.dp))
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(display, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text("▾", fontSize = 10.sp, color = ClCyan)
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.background(Color(0xFF16181F)),
-        ) {
-            options.forEach { (value, txt) ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            txt,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (value == selected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (value == selected) ClCyan else Color(0xFFE2E8F0),
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(value)
-                    },
-                )
-            }
-        }
+        Icon(icon, contentDesc, tint = Color(0xFFE2E8F0), modifier = Modifier.size(16.dp))
     }
 }
 
 @Composable
 private fun ClipActButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     enabled: Boolean,
     isDanger: Boolean = false,
@@ -913,9 +983,10 @@ private fun ClipActButton(
     }
     Column(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {

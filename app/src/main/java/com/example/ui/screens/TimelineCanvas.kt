@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.FilmstripThumbnailCache
 import com.example.data.TimelineClip
@@ -265,14 +266,20 @@ fun TimelineCanvas(
         }
     }
 
-    // Snap targets for clip move/trim
-    val allSnapTargets = remember(project.clips, playheadMs) {
-        val list = mutableListOf(0L, playheadMs)
-        project.clips.forEach {
-            list.add(it.startTimeMs)
-            list.add(it.startTimeMs + it.durationMs)
+    val snapEnabled by viewModel.snapEnabled.collectAsStateWithLifecycle()
+
+    // Snap targets for clip move/trim (empty when Snap toggle is off)
+    val allSnapTargets = remember(project.clips, playheadMs, snapEnabled) {
+        if (!snapEnabled) {
+            emptyList()
+        } else {
+            val list = mutableListOf(0L, playheadMs)
+            project.clips.forEach {
+                list.add(it.startTimeMs)
+                list.add(it.startTimeMs + it.durationMs)
+            }
+            list
         }
-        list
     }
 
     val currentPlayheadMs by rememberUpdatedState(playheadMs)
@@ -1225,13 +1232,31 @@ private fun TimelineClipCard(
     var cardRootTopY by remember { mutableFloatStateOf(0f) }
     var cardHeightPx by remember { mutableFloatStateOf(0f) }
 
-    val tagText = remember(clip.fx, clip.speed, clip.trackType) {
-        when {
-            clip.fx != "none" && clip.trackType != TrackType.EFFECT && clip.trackType != TrackType.FILTER ->
-                ED_FX_LIST_V2.firstOrNull { it.key == clip.fx }?.label ?: clip.fx
-            abs(clip.speed - 1f) > 0.02f -> "${if (clip.speed < 10f) String.format(Locale.US, "%.1f", clip.speed) else clip.speed.roundToInt()}x"
-            else -> ""
-        }
+    val tagText = remember(clip.fx, clip.speed, clip.trackType, clip.cutoutMode, clip.animation, clip.reversed, clip.frozen, clip.volume) {
+        buildList {
+            if (clip.cutoutMode != "none") {
+                add(
+                    when (clip.cutoutMode) {
+                        "chroma" -> "Key"
+                        "luma" -> "Luma"
+                        "remove_black" -> "NoBlk"
+                        else -> "Cut"
+                    },
+                )
+            }
+            if (clip.fx != "none" && clip.trackType != TrackType.EFFECT && clip.trackType != TrackType.FILTER) {
+                add(ED_FX_LIST_V2.firstOrNull { it.key == clip.fx }?.label?.take(8) ?: clip.fx.take(8))
+            }
+            if (clip.animation != "none" && clip.animation.isNotBlank()) {
+                add("Anim")
+            }
+            if (abs(clip.speed - 1f) > 0.02f) {
+                add("${if (clip.speed < 10f) String.format(Locale.US, "%.1f", clip.speed) else clip.speed.roundToInt()}x")
+            }
+            if (clip.reversed) add("Rev")
+            if (clip.frozen) add("Frz")
+            if (clip.volume <= 0.01f && (clip.trackType == TrackType.AUDIO || clip.isVideoMedia())) add("Mute")
+        }.take(2).joinToString(" · ")
     }
 
     fun dispatchMove(deltaX: Float, deltaY: Float, pointerLocalY: Float) {
@@ -1431,24 +1456,54 @@ private fun TimelineClipCard(
                     )
                 }
             } else if (clip.trackType == TrackType.AUDIO) {
-                // Teal waveform bars (.edWave)
-                val peaks = remember(clip.id, widthDp) {
-                    clipWaveformPeaks(clip, (widthDp.value / 5f).roundToInt())
+                // Real decoded PCM waveform bars via AudioWaveformCache (with smooth fallback while loading)
+                val context = LocalContext.current
+                val bucketCount = (widthDp.value / 4.5f).roundToInt().coerceIn(8, 100)
+                val fallbackPeaks = remember(clip.id, bucketCount) {
+                    clipWaveformPeaks(clip, bucketCount)
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    peaks.forEach { p ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(p)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0xE699F6E4)),
+                var realPeaks by remember(clip.id, clip.mediaUri, bucketCount, clip.reversed) {
+                    mutableStateOf<List<Float>?>(null)
+                }
+                LaunchedEffect(clip.id, clip.mediaUri, bucketCount, clip.reversed) {
+                    val uri = clip.mediaUri
+                    if (!uri.isNullOrBlank()) {
+                        realPeaks = com.example.data.AudioWaveformCache.getPeaks(
+                            context = context,
+                            uriStr = uri,
+                            buckets = bucketCount,
+                            reversed = clip.reversed,
+                        )
+                    }
+                }
+                val peaks = realPeaks ?: fallbackPeaks
+                val volScale = clip.volume.coerceIn(0f, 1.5f)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                    ) {
+                        peaks.forEach { p ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight((p * volScale).coerceIn(0.06f, 0.96f))
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (realPeaks != null) Color(0xF02DD4BF) else Color(0x8899F6E4)),
+                            )
+                        }
+                    }
+                    // Subtle horizontal gain line mirroring Concat audio envelopes
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val normY = (1f - clip.volume.coerceIn(0f, 1f)) * (size.height - 6.dp.toPx()) + 3.dp.toPx()
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.65f),
+                            start = Offset(0f, normY),
+                            end = Offset(size.width, normY),
+                            strokeWidth = 1.dp.toPx(),
                         )
                     }
                 }
@@ -1467,15 +1522,45 @@ private fun TimelineClipCard(
                 )
             }
 
-            // Top-right FX / Speed badge (.edFx)
+            // Concat-style Fade-In & Fade-Out ramp wedges on media/audio/overlay cards
+            if (clip.durationMs > 0L && (clip.fadeIn > 0.04f || clip.fadeOut > 0.04f)) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val durSec = (clip.durationMs / 1000f).coerceAtLeast(0.1f)
+                    if (clip.fadeIn > 0.04f) {
+                        val fw = (clip.fadeIn / durSec).coerceIn(0f, 0.5f) * size.width
+                        val tri = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(fw, 0f)
+                            lineTo(0f, size.height)
+                            close()
+                        }
+                        drawPath(tri, color = Color(0x7A020617))
+                        drawLine(Color.White.copy(alpha = 0.85f), Offset(0f, size.height), Offset(fw, 0f), 1.4.dp.toPx())
+                    }
+                    if (clip.fadeOut > 0.04f) {
+                        val fw = (clip.fadeOut / durSec).coerceIn(0f, 0.5f) * size.width
+                        val xStart = size.width - fw
+                        val tri = Path().apply {
+                            moveTo(xStart, 0f)
+                            lineTo(size.width, 0f)
+                            lineTo(size.width, size.height)
+                            close()
+                        }
+                        drawPath(tri, color = Color(0x7A020617))
+                        drawLine(Color.White.copy(alpha = 0.85f), Offset(xStart, 0f), Offset(size.width, size.height), 1.4.dp.toPx())
+                    }
+                }
+            }
+
+            // Top-right FX / Key / Anim / Speed / Mute badge (.edFx)
             if (tagText.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 2.dp, end = 4.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xB8020617))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
+                        .background(Color(0xC8020617))
+                        .border(0.8.dp, if (clip.cutoutMode != "none") Color(0xCC2DD4BF) else Color.White.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
                     Text(tagText, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, maxLines = 1)

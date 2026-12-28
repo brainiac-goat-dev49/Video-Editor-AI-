@@ -38,10 +38,15 @@ object GeminiByokClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    private fun effectiveMaxTokensForModel(modelId: String, requested: Int): Int {
+        val ceiling = if (modelId.contains("2.0")) 8192 else 32768
+        return requested.coerceIn(256, ceiling)
+    }
 
     private suspend fun executeCancellable(req: Request): Pair<Int, String> =
         suspendCancellableCoroutine { cont ->
@@ -382,16 +387,17 @@ object GeminiByokClient {
     }
 
     /**
-     * Single turn of the autonomous tool-calling loop with full editor functionDeclarations,
-     * real Gemini thought-process extraction, and automatic model fallback.
+     * Single turn of the autonomous tool-calling loop using SSE streaming (`streamGenerateContent?alt=sse`)
+     * with native Gemini thinking process extraction, live delta callbacks, and automatic model fallback.
      */
-    suspend fun generateAutonomousTurn(
+    suspend fun streamAutonomousTurn(
         apiKey: String,
         selectedModelId: String,
         systemInstruction: String,
         contents: JSONArray,
         maxTokens: Int,
         temperature: Float,
+        onStreamDelta: (thoughtDelta: String, textDelta: String) -> Unit = { _, _ -> },
     ): GeminiTurnResult = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         val cleanKey = apiKey.trim()
@@ -413,111 +419,260 @@ object GeminiByokClient {
 
         var lastError = "Unable to reach Gemini API."
         for (modelId in modelChain) {
-            try {
-                val payload = JSONObject().apply {
-                    if (systemInstruction.isNotBlank()) {
-                        put(
-                            "system_instruction",
-                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
-                        )
-                    }
-                    put("contents", contents)
-                    put("tools", toolsPayload)
-                    put(
-                        "generationConfig",
-                        JSONObject()
-                            .put("maxOutputTokens", maxTokens.coerceIn(256, 8192))
-                            .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble()),
-                    )
-                }
-                val req = Request.Builder()
-                    .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:generateContent?key=$encodedKey")
-                    .post(payload.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val (code, bodyStr) = executeCancellable(req)
-                if (code !in 200..299) {
-                    error(parseApiError(bodyStr, code))
-                }
-                val root = JSONObject(bodyStr)
-                val firstCand = root.optJSONArray("candidates")?.optJSONObject(0)
-                val finishReason = firstCand?.optString("finishReason").orEmpty()
-                val parts = firstCand?.optJSONObject("content")?.optJSONArray("parts")
-                val textBuilder = StringBuilder()
-                val thoughtBuilder = StringBuilder()
-                val toolCalls = mutableListOf<GeminiToolCall>()
-                if (parts != null) {
-                    for (i in 0 until parts.length()) {
-                        val p = parts.optJSONObject(i) ?: continue
-                        val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
-                        if (fc != null) {
-                            val fnName = fc.optString("name")
-                            val args = fc.optJSONObject("args") ?: JSONObject()
-                            if (fnName.isNotBlank()) {
-                                toolCalls.add(
-                                    GeminiToolCall(
-                                        id = fc.optString("id", "tc_${System.currentTimeMillis()}_$i"),
-                                        name = fnName,
-                                        args = args,
-                                    ),
-                                )
-                            }
-                            continue
-                        }
-                        if (p.optBoolean("thought", false)) {
-                            val th = p.optString("text")
-                            if (th.isNotBlank()) {
-                                if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
-                                thoughtBuilder.append(th)
-                            }
-                            continue
-                        }
-                        val t = p.optString("text")
-                        if (t.isNotEmpty()) {
-                            if (textBuilder.isNotEmpty()) textBuilder.append("\n")
-                            textBuilder.append(t)
-                        }
-                    }
-                }
-                val (extractedThought, cleanReply) = splitThoughtAndReply(textBuilder.toString())
-                if (extractedThought.isNotBlank()) {
-                    if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
-                    thoughtBuilder.append(extractedThought)
-                }
-                if (cleanReply.isEmpty() && toolCalls.isEmpty() && thoughtBuilder.isEmpty()) {
-                    val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
-                    val reason = finishReason.ifBlank { blockReason }.ifBlank { "EMPTY" }
-                    error("Model $modelId returned empty content ($reason).")
-                }
-                val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
-                return@withContext GeminiTurnResult(
-                    ok = true,
-                    text = cleanReply,
-                    thoughtText = thoughtBuilder.toString().trim(),
-                    toolCalls = toolCalls,
-                    rawModelParts = parts,
-                    elapsedSeconds = elapsed,
-                    modelUsed = modelId,
-                )
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                lastError = e.message.orEmpty()
-                if (lastError.contains("API_KEY_INVALID", true) ||
-                    lastError.contains("API key not valid", true) ||
-                    lastError.contains("PERMISSION_DENIED", true) ||
-                    lastError.contains("HTTP 401", true) ||
-                    lastError.contains("HTTP 403", true)
-                ) {
-                    break
-                }
-                val canFallback = Regex("404|NOT_FOUND|429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|overloaded|EMPTY|MALFORMED", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(lastError)
-                if (!canFallback) break
+            val useThinkingCfg = modelId.contains("2.5") || modelId.contains("flash-latest") || modelId.contains("pro")
+            val attempt = executeStreamingTurnAttempt(
+                encodedKey = encodedKey,
+                modelId = modelId,
+                systemInstruction = systemInstruction,
+                contents = contents,
+                toolsPayload = toolsPayload,
+                maxTokens = effectiveMaxTokensForModel(modelId, maxTokens),
+                temperature = temperature,
+                includeThinkingConfig = useThinkingCfg,
+                startedAt = startedAt,
+                onStreamDelta = onStreamDelta,
+            )
+            if (attempt.isSuccess) {
+                return@withContext attempt.getOrThrow()
             }
+            val firstErr = attempt.exceptionOrNull()?.message.orEmpty()
+            // If model rejected thinkingConfig, retry exact same model without it
+            if (useThinkingCfg && (firstErr.contains("thinking", true) || firstErr.contains("INVALID_ARGUMENT", true))) {
+                val retryNoThink = executeStreamingTurnAttempt(
+                    encodedKey = encodedKey,
+                    modelId = modelId,
+                    systemInstruction = systemInstruction,
+                    contents = contents,
+                    toolsPayload = toolsPayload,
+                    maxTokens = effectiveMaxTokensForModel(modelId, maxTokens),
+                    temperature = temperature,
+                    includeThinkingConfig = false,
+                    startedAt = startedAt,
+                    onStreamDelta = onStreamDelta,
+                )
+                if (retryNoThink.isSuccess) {
+                    return@withContext retryNoThink.getOrThrow()
+                }
+                lastError = retryNoThink.exceptionOrNull()?.message.orEmpty()
+            } else {
+                lastError = firstErr
+            }
+
+            if (lastError.contains("API_KEY_INVALID", true) ||
+                lastError.contains("API key not valid", true) ||
+                lastError.contains("PERMISSION_DENIED", true) ||
+                lastError.contains("HTTP 401", true) ||
+                lastError.contains("HTTP 403", true)
+            ) {
+                break
+            }
+            val canFallback = Regex("404|NOT_FOUND|429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|overloaded|EMPTY|MALFORMED", RegexOption.IGNORE_CASE)
+                .containsMatchIn(lastError)
+            if (!canFallback) break
         }
         val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
         GeminiTurnResult(ok = false, text = lastError.ifBlank { "Network error contacting Gemini API." }, elapsedSeconds = elapsed)
+    }
+
+    suspend fun generateAutonomousTurn(
+        apiKey: String,
+        selectedModelId: String,
+        systemInstruction: String,
+        contents: JSONArray,
+        maxTokens: Int,
+        temperature: Float,
+    ): GeminiTurnResult = streamAutonomousTurn(
+        apiKey = apiKey,
+        selectedModelId = selectedModelId,
+        systemInstruction = systemInstruction,
+        contents = contents,
+        maxTokens = maxTokens,
+        temperature = temperature,
+    )
+
+    private suspend fun executeStreamingTurnAttempt(
+        encodedKey: String,
+        modelId: String,
+        systemInstruction: String,
+        contents: JSONArray,
+        toolsPayload: JSONArray,
+        maxTokens: Int,
+        temperature: Float,
+        includeThinkingConfig: Boolean,
+        startedAt: Long,
+        onStreamDelta: (thoughtDelta: String, textDelta: String) -> Unit,
+    ): Result<GeminiTurnResult> {
+        return try {
+            val genCfg = JSONObject()
+                .put("maxOutputTokens", maxTokens)
+                .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble())
+            if (includeThinkingConfig) {
+                genCfg.put("thinkingConfig", JSONObject().put("includeThoughts", true))
+            }
+            val payload = JSONObject().apply {
+                if (systemInstruction.isNotBlank()) {
+                    put(
+                        "system_instruction",
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))),
+                    )
+                }
+                put("contents", contents)
+                put("tools", toolsPayload)
+                put("generationConfig", genCfg)
+            }
+
+            val req = Request.Builder()
+                .url("$BASE_URL${URLEncoder.encode(modelId, "UTF-8")}:streamGenerateContent?alt=sse&key=$encodedKey")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            val call = client.newCall(req)
+            val currentJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+            val regHandle = currentJob?.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        error(parseApiError(errBody, resp.code))
+                    }
+                    val source = resp.body?.source() ?: error("Empty SSE stream from $modelId")
+                    val textBuilder = StringBuilder()
+                    val thoughtBuilder = StringBuilder()
+                    val toolCalls = mutableListOf<GeminiToolCall>()
+                    val rawParts = JSONArray()
+                    var finishReason = ""
+                    var blockReason = ""
+                    var inTagThink = false
+
+                    fun handleJsonChunk(chunkJson: String) {
+                        val root = runCatching { JSONObject(chunkJson) }.getOrNull() ?: return
+                        root.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotBlank() }?.let {
+                            blockReason = it
+                        }
+                        val firstCand = root.optJSONArray("candidates")?.optJSONObject(0) ?: return
+                        val fr = firstCand.optString("finishReason").trim()
+                        if (fr.isNotBlank()) finishReason = fr
+                        val parts = firstCand.optJSONObject("content")?.optJSONArray("parts") ?: return
+                        for (i in 0 until parts.length()) {
+                            val p = parts.optJSONObject(i) ?: continue
+                            rawParts.put(p)
+                            val fc = p.optJSONObject("functionCall") ?: p.optJSONObject("function_call")
+                            if (fc != null) {
+                                val fnName = fc.optString("name")
+                                val args = fc.optJSONObject("args") ?: JSONObject()
+                                if (fnName.isNotBlank()) {
+                                    toolCalls.add(
+                                        GeminiToolCall(
+                                            id = fc.optString("id", "tc_${System.currentTimeMillis()}_${toolCalls.size}"),
+                                            name = fnName,
+                                            args = args,
+                                        ),
+                                    )
+                                }
+                                continue
+                            }
+                            if (p.optBoolean("thought", false)) {
+                                val th = p.optString("text")
+                                if (th.isNotEmpty()) {
+                                    thoughtBuilder.append(th)
+                                    onStreamDelta(th, "")
+                                }
+                                continue
+                            }
+                            val rawChunk = p.optString("text")
+                            if (rawChunk.isNotEmpty()) {
+                                // Handle models that emit <think>...</think> inline inside text parts
+                                var rem = rawChunk
+                                var thoughtEmit = ""
+                                var textEmit = ""
+                                while (rem.isNotEmpty()) {
+                                    if (!inTagThink) {
+                                        val openIdx = rem.indexOf("<think>", ignoreCase = true)
+                                        if (openIdx >= 0) {
+                                            val before = rem.substring(0, openIdx)
+                                            textEmit += before
+                                            rem = rem.substring(openIdx + 7)
+                                            inTagThink = true
+                                        } else {
+                                            textEmit += rem
+                                            rem = ""
+                                        }
+                                    } else {
+                                        val closeIdx = rem.indexOf("</think>", ignoreCase = true)
+                                        if (closeIdx >= 0) {
+                                            val inside = rem.substring(0, closeIdx)
+                                            thoughtEmit += inside
+                                            rem = rem.substring(closeIdx + 8)
+                                            inTagThink = false
+                                        } else {
+                                            thoughtEmit += rem
+                                            rem = ""
+                                        }
+                                    }
+                                }
+                                if (thoughtEmit.isNotEmpty()) {
+                                    thoughtBuilder.append(thoughtEmit)
+                                }
+                                if (textEmit.isNotEmpty()) {
+                                    textBuilder.append(textEmit)
+                                }
+                                if (thoughtEmit.isNotEmpty() || textEmit.isNotEmpty()) {
+                                    onStreamDelta(thoughtEmit, textEmit)
+                                }
+                            }
+                        }
+                    }
+
+                    val dataBuf = StringBuilder()
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (line.startsWith("data:")) {
+                            val chunk = line.removePrefix("data:").trimStart()
+                            if (chunk == "[DONE]") break
+                            if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                            dataBuf.append(chunk)
+                        } else if (line.isBlank() && dataBuf.isNotEmpty()) {
+                            handleJsonChunk(dataBuf.toString())
+                            dataBuf.clear()
+                        }
+                    }
+                    if (dataBuf.isNotEmpty()) {
+                        handleJsonChunk(dataBuf.toString())
+                        dataBuf.clear()
+                    }
+
+                    val (extractedThought, cleanReply) = splitThoughtAndReply(textBuilder.toString())
+                    if (extractedThought.isNotBlank()) {
+                        if (thoughtBuilder.isNotEmpty()) thoughtBuilder.append("\n")
+                        thoughtBuilder.append(extractedThought)
+                    }
+                    if (cleanReply.isEmpty() && toolCalls.isEmpty() && thoughtBuilder.isEmpty()) {
+                        val reason = finishReason.ifBlank { blockReason }.ifBlank { "EMPTY" }
+                        error("Model $modelId returned empty content ($reason).")
+                    }
+                    val elapsed = ((System.currentTimeMillis() - startedAt).coerceAtLeast(100L)) / 1000f
+                    Result.success(
+                        GeminiTurnResult(
+                            ok = true,
+                            text = cleanReply,
+                            thoughtText = thoughtBuilder.toString().trim(),
+                            toolCalls = toolCalls,
+                            rawModelParts = rawParts.takeIf { it.length() > 0 },
+                            elapsedSeconds = elapsed,
+                            modelUsed = modelId,
+                            finishReason = finishReason,
+                            wasTruncated = finishReason.equals("MAX_TOKENS", ignoreCase = true),
+                        ),
+                    )
+                }
+            } finally {
+                regHandle?.dispose()
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     private suspend fun callGenerateContent(
@@ -541,7 +696,7 @@ object GeminiByokClient {
                 put(
                     "generationConfig",
                     JSONObject()
-                        .put("maxOutputTokens", maxTokens.coerceIn(128, 8192))
+                        .put("maxOutputTokens", effectiveMaxTokensForModel(modelId, maxTokens))
                         .put("temperature", temperature.coerceIn(0f, 1.5f).toDouble()),
                 )
                 if (useGoogleSearchTool) {
@@ -613,11 +768,8 @@ object GeminiByokClient {
         }.trim()
 
         val metaPrefixRegex = Regex(
-            "^(?:\\*\\*)?(?:thought|thinking|reasoning|internal note|plan)?(?::\\s*)?" +
-                "(?:the user (?:asks|asked|wants|is asking|requested)|my objective is|my goal is|" +
-                "let me (?:first|check|inspect|analyze|search|think|start)|" +
-                "i (?:need to|will now|should first|am going to first|will first)|" +
-                "first,? i (?:will|need to|should)|okay,? let(?:'s| me)|alright,? let(?:'s| me))\\b",
+            "^(?:\\*\\*)?(?:thought|thinking|reasoning|internal note)(?::\\s*)" +
+                "|^(?:\\*\\*)?(?:the user (?:asks|asked|wants|is asking|requested)|my objective is|my goal is)\\b",
             RegexOption.IGNORE_CASE,
         )
         val paras = working.split(Regex("\\n{2,}"))
@@ -841,17 +993,28 @@ object GeminiByokClient {
     )
 
     private fun resolveImageModelChain(selectedImageModelId: String): List<String> {
-        val primary = when (selectedImageModelId) {
-            "", "default", "gemini-3.1-flash-image" -> "gemini-2.0-flash-exp-image-generation"
-            "gemini-3.1-flash-lite-image" -> "gemini-2.0-flash-exp-image-generation"
-            "gemini-nano-banana-2.1", "gemini-3-pro-image" -> "gemini-2.5-flash-image-preview"
-            else -> selectedImageModelId
+        val primary = when (selectedImageModelId.trim()) {
+            "", "default",
+            "gemini-nano-banana-3",
+            "gemini-2.5-flash-image",
+            "gemini-2.5-flash-image-preview",
+            "imagen-4.0-generate-001",
+            "imagen-4.0-fast-generate-001" -> "gemini-nano-banana-3"
+            "imagen-4.0-ultra-generate-001" -> "gemini-3-pro-image"
+            "imagen-3.0-generate-002" -> "gemini-3.1-flash-image"
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image" -> selectedImageModelId.trim()
+            else -> selectedImageModelId.trim()
         }
         return listOf(
             primary,
-            "gemini-2.5-flash-image-preview",
-            "gemini-2.0-flash-exp-image-generation",
-            "gemini-2.0-flash-preview-image-generation",
+            "gemini-nano-banana-3",
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image",
         ).distinct()
     }
 
@@ -1107,23 +1270,20 @@ object GeminiByokClient {
     }
 
     fun splitTextToCaptionLines(rawText: String, targetDurSec: Float = 15f): List<StudioCaptionLine> {
-        val parts = rawText
-            .split(Regex("[\\n]+|(?<=[.!?])\\s+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf("Add your script or record voice dictation") }
-        val step = (targetDurSec.coerceAtLeast(parts.size * 1.5f) / parts.size).coerceIn(1.5f, 5.5f)
-        var t = 0f
-        return parts.mapIndexed { idx, line ->
-            val out = StudioCaptionLine(
-                id = "cap_loc_${System.currentTimeMillis()}_$idx",
-                startSec = t,
-                endSec = t + step,
-                text = line.take(96),
-            )
-            t += step
-            out
-        }
+        val parsed = CaptionTimecodeParser.parseToStudioCaptionLines(
+            body = rawText,
+            fps = 30,
+            targetDurationSec = targetDurSec,
+        )
+        if (parsed.isNotEmpty()) return parsed
+        return listOf(
+            StudioCaptionLine(
+                id = "cap_loc_${System.currentTimeMillis()}_0",
+                startSec = 0f,
+                endSec = 2.5f,
+                text = "Add your script or record voice dictation",
+            ),
+        )
     }
 
     suspend fun generateVideoStoryboard(

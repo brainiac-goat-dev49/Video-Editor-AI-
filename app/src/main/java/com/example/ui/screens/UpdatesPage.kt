@@ -31,13 +31,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +57,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppUpdateInstallPhase
 import com.example.data.AppUpdateManager
 import com.example.ui.components.ChatMarkdownText
 import com.example.ui.components.StudioIcons
@@ -75,6 +83,37 @@ fun UpdatesPage(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     var hasNotifPerm by remember { mutableStateOf(AppUpdateManager.hasNotificationPermission(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.onReturnFromUnknownSourcesSettings()
+    }
+
+    DisposableEffect(lifecycleOwner, updateState.installPhase) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                updateState.installPhase == AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION
+            ) {
+                viewModel.onReturnFromUnknownSourcesSettings()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(updateState.installPhase, updateState.autoPromptedUnknownSources, updateState.showInstallModal) {
+        if (!updateState.showInstallModal &&
+            updateState.installPhase == AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION &&
+            !updateState.autoPromptedUnknownSources
+        ) {
+            viewModel.markUnknownSourcesPrompted()
+            runCatching {
+                unknownSourcesLauncher.launch(AppUpdateManager.createUnknownSourcesSettingsIntent(context))
+            }
+        }
+    }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -321,15 +360,16 @@ fun UpdatesPage(
                             Text("Simulate", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
 
-                        if (updateState.hasUpdate || rel != null) {
+                        if (rel != null) {
+                            val hasApk = !rel.apkDownloadUrl.isNullOrBlank()
+                            val isBusyInstall = updateState.installPhase == AppUpdateInstallPhase.DOWNLOADING ||
+                                updateState.installPhase == AppUpdateInstallPhase.VERIFYING ||
+                                updateState.installPhase == AppUpdateInstallPhase.INSTALLING
                             Button(
                                 onClick = {
-                                    if (updateState.hasUpdate) {
-                                        viewModel.startInAppUpdateInstall()
-                                    } else {
-                                        viewModel.openReleaseUpdate()
-                                    }
+                                    viewModel.startInAppUpdateInstall(showModal = false)
                                 },
+                                enabled = hasApk && !isBusyInstall,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (updateState.hasUpdate) Color(0xFF10B981) else palette.acc,
                                     contentColor = Color.White,
@@ -343,12 +383,227 @@ fun UpdatesPage(
                                 Icon(StudioIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    if (updateState.hasUpdate) "Install ${rel?.versionTag.orEmpty()}" else "Open Release",
+                                    text = when {
+                                        isBusyInstall -> "Installing…"
+                                        !hasApk -> "No APK Asset"
+                                        updateState.hasUpdate -> "Update ${rel.versionTag}"
+                                        else -> "Reinstall ${rel.versionTag}"
+                                    },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                        }
+                    }
+
+                    // Dedicated In-App Installation Progress Section (never bounces to GitHub)
+                    if (updateState.installPhase != AppUpdateInstallPhase.IDLE && rel != null) {
+                        val phase = updateState.installPhase
+                        val pct = (updateState.downloadProgress * 100f).toInt().coerceIn(0, 100)
+                        val dlStr = AppUpdateManager.formatByteSize(updateState.downloadedBytes).ifBlank { "0.0 MB" }
+                        val totStr = AppUpdateManager.formatByteSize(updateState.totalBytes)
+                        val accentBar = when {
+                            phase == AppUpdateInstallPhase.FAILED -> Color(0xFFEF4444)
+                            updateState.signatureMismatch -> Color(0xFFF59E0B)
+                            else -> Color(0xFF10B981)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.optionBg,
+                            border = BorderStroke(1.dp, accentBar.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("updates_inline_install_section"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = when (phase) {
+                                            AppUpdateInstallPhase.DOWNLOADING -> "Downloading ${rel.versionTag} in-app"
+                                            AppUpdateInstallPhase.VERIFYING -> "Verifying APK & signature"
+                                            AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> "Permission required to install"
+                                            AppUpdateInstallPhase.READY_TO_INSTALL -> "Verified & ready to install"
+                                            AppUpdateInstallPhase.INSTALLING -> "Installing ${rel.versionTag}…"
+                                            AppUpdateInstallPhase.INSTALLED -> "Update installed!"
+                                            AppUpdateInstallPhase.FAILED -> if (updateState.signatureMismatch) "Signature conflict" else "Install failed"
+                                            AppUpdateInstallPhase.IDLE -> ""
+                                        },
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.txt,
+                                    )
+                                    val showPct = phase == AppUpdateInstallPhase.DOWNLOADING && updateState.totalBytes > 0L
+                                    if (showPct || phase == AppUpdateInstallPhase.READY_TO_INSTALL || phase == AppUpdateInstallPhase.INSTALLED) {
+                                        Text(
+                                            text = if (phase == AppUpdateInstallPhase.DOWNLOADING) "$pct%" else "100%",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = accentBar,
+                                        )
+                                    }
+                                }
+
+                                // 3-step visual tracker
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val step1Done = phase != AppUpdateInstallPhase.DOWNLOADING && phase != AppUpdateInstallPhase.FAILED
+                                    val step2Done = phase == AppUpdateInstallPhase.READY_TO_INSTALL ||
+                                        phase == AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION ||
+                                        phase == AppUpdateInstallPhase.INSTALLING ||
+                                        phase == AppUpdateInstallPhase.INSTALLED
+                                    val step3Done = phase == AppUpdateInstallPhase.INSTALLED
+                                    listOf(
+                                        Triple("1. Download", phase == AppUpdateInstallPhase.DOWNLOADING, step1Done),
+                                        Triple("2. Verify", phase == AppUpdateInstallPhase.VERIFYING, step2Done),
+                                        Triple("3. Install", phase == AppUpdateInstallPhase.INSTALLING, step3Done),
+                                    ).forEach { (label, active, done) ->
+                                        val chipColor = when {
+                                            done -> Color(0xFF10B981)
+                                            active -> palette.acc
+                                            else -> palette.mut
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = chipColor.copy(alpha = if (done || active) 0.16f else 0.08f),
+                                            border = BorderStroke(1.dp, chipColor.copy(alpha = if (done || active) 0.5f else 0.2f)),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = if (done) "✓ ${label.substringAfter(". ")}" else label,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = chipColor,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val indeterminate = (phase == AppUpdateInstallPhase.DOWNLOADING && updateState.totalBytes <= 0L) ||
+                                    phase == AppUpdateInstallPhase.VERIFYING ||
+                                    phase == AppUpdateInstallPhase.INSTALLING
+                                if (indeterminate) {
+                                    LinearProgressIndicator(
+                                        color = accentBar,
+                                        trackColor = palette.card,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .testTag("updates_inline_progress_bar"),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            when (phase) {
+                                                AppUpdateInstallPhase.FAILED -> 0f
+                                                AppUpdateInstallPhase.INSTALLED -> 1f
+                                                else -> updateState.downloadProgress.coerceIn(0f, 1f)
+                                            }
+                                        },
+                                        color = accentBar,
+                                        trackColor = palette.card,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .testTag("updates_inline_progress_bar"),
+                                    )
+                                }
+
+                                val sizeText = if (totStr.isNotBlank()) "$dlStr / $totStr" else dlStr
+                                Text(
+                                    text = when (phase) {
+                                        AppUpdateInstallPhase.DOWNLOADING -> "Downloading package ($sizeText)…"
+                                        AppUpdateInstallPhase.FAILED -> updateState.installError ?: "Update failed."
+                                        else -> updateState.installStatusMessage.ifBlank { "Working inside app…" }
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = if (phase == AppUpdateInstallPhase.FAILED) Color(0xFFEF4444) else palette.mut,
+                                    lineHeight = 16.sp,
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    when (phase) {
+                                        AppUpdateInstallPhase.DOWNLOADING -> {
+                                            OutlinedButton(
+                                                onClick = { viewModel.dismissInstallModal() },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.height(48.dp),
+                                            ) {
+                                                Text("Cancel", fontSize = 12.sp, color = palette.mut)
+                                            }
+                                        }
+                                        AppUpdateInstallPhase.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                                            Button(
+                                                onClick = {
+                                                    runCatching {
+                                                        unknownSourcesLauncher.launch(AppUpdateManager.createUnknownSourcesSettingsIntent(context))
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color.Black),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(48.dp),
+                                            ) {
+                                                Text("Allow From This Source", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        AppUpdateInstallPhase.READY_TO_INSTALL -> {
+                                            Button(
+                                                onClick = { viewModel.launchDownloadedApkInstaller() },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.White),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f).height(48.dp),
+                                            ) {
+                                                Text("Install Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        AppUpdateInstallPhase.FAILED -> {
+                                            if (updateState.signatureMismatch) {
+                                                Button(
+                                                    onClick = {
+                                                        runCatching { context.startActivity(AppUpdateManager.createAppInfoIntent(context)) }
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color.Black),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f).height(48.dp),
+                                                ) {
+                                                    Text("Open App Info (Uninstall Once)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { viewModel.startInAppUpdateInstall(showModal = false) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.acc, contentColor = Color.White),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.height(48.dp),
+                                            ) {
+                                                Text("Retry", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        AppUpdateInstallPhase.INSTALLED -> {
+                                            TextButton(onClick = { viewModel.dismissInstallModal() }) {
+                                                Text("Done", fontSize = 12.sp, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        else -> Unit
+                                    }
+                                }
                             }
                         }
                     }
@@ -435,18 +690,18 @@ fun UpdatesPage(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedButton(
-                            onClick = { viewModel.openReleaseUpdate() },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, palette.line),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("updates_release_page_btn"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
                         ) {
-                            Icon(StudioIcons.Link, contentDescription = null, tint = palette.txt, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Open GitHub Release & APK Download", color = palette.txt, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            TextButton(
+                                onClick = { viewModel.openReleaseUpdate() },
+                                modifier = Modifier.testTag("updates_release_page_btn"),
+                            ) {
+                                Icon(StudioIcons.Link, contentDescription = null, tint = palette.mut, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("View release notes on GitHub", color = palette.mut, fontSize = 11.5.sp)
+                            }
                         }
                     }
                 }

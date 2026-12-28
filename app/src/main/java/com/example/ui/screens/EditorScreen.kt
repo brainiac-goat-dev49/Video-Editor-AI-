@@ -516,7 +516,8 @@ private fun ExportVideoModal(
                                     onProgress = { p -> progress = p },
                                 )
                                 result = res
-                                if (res.ok) onToast("Export complete!") else onToast("Export failed")
+                                savedToGallery = res.savedToMoviesUri != null
+                                if (res.ok) onToast(if (res.savedToMoviesUri != null) "Saved to Movies/Video-Editor-AI!" else "Export complete!") else onToast("Export failed")
                             } catch (_: CancellationException) {
                                 progress = null
                                 onToast("Export cancelled")
@@ -660,7 +661,7 @@ private fun ExportVideoModal(
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StudioPrimaryButton(
-                        label = if (savedToGallery) "Saved to Gallery" else "Save to Gallery",
+                        label = if (savedToGallery) "Saved to Movies" else "Save to Movies",
                         enabled = !savedToGallery,
                         onClick = {
                             scope.launch {

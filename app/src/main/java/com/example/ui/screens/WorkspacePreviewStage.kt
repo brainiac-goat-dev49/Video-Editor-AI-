@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ColorMatrix as AndroidColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -14,11 +17,13 @@ import android.view.Surface as AndroidSurface
 import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -62,6 +68,12 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.data.ClipEffectsEngine
+import com.example.data.CutoutProcessor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import com.example.data.ProjectMediaItem
 import com.example.data.TimelineClip
 import com.example.data.TrackType
 import com.example.data.VideoProject
@@ -121,16 +134,27 @@ fun WorkspacePreviewStage(
     activeAudioClip: TimelineClip?,
     safeArea: Boolean,
     holdOriginal: Boolean,
+    previewQuality: Int = 0,
+    previewSource: ProjectMediaItem? = null,
+    onCloseSourcePreview: () -> Unit = {},
+    onCycleQuality: () -> Unit = {},
+    onSelectAspect: (String) -> Unit = {},
+    onCanvasBackdropChange: (mode: String, colorHex: String, blur: Float) -> Unit = { _, _, _ -> },
+    onSaveFrame: () -> Unit = {},
     onHoldOriginalChange: (Boolean) -> Unit,
     onToggleSafeArea: () -> Unit,
     onSelectClip: (String?) -> Unit,
     onDragStartUndo: () -> Unit,
     onMoveClip: (clipId: String, x: Float, y: Float) -> Unit,
+    onTransformClip: (clipId: String, scale: Float?, rotation: Float?) -> Unit = { _, _, _ -> },
     onCropClip: (clipId: String, l: Float, t: Float, r: Float, b: Float) -> Unit = { _, _, _, _, _ -> },
     onEmptyAddClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val viewport = rememberStageViewportState()
+    var activeGuideX by remember { mutableStateOf<Float?>(null) }
+    var activeGuideY by remember { mutableStateOf<Float?>(null) }
 
     // Global FX/ADJ lane clips affecting the whole stage (index.html:7205-7211)
     val activeGlobalFxClip = remember(project.clips, project.laneMeta, playheadMs) {
@@ -159,13 +183,31 @@ fun WorkspacePreviewStage(
         project.clips.any { it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY || it.trackType == TrackType.TEXT }
     }
 
-    // #edStageWrap (zero border radius, exact #04060b)
+    val stageBgColor = remember(project.canvasMode, project.canvasColorHex) {
+        if (project.canvasMode == "color") {
+            parseCssColor(project.canvasColorHex, STAGE_INNER_BG)
+        } else {
+            STAGE_INNER_BG
+        }
+    }
+
+    // #edStageWrap (zero border radius, exact #04060b) with pinch-to-zoom & pan well
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(STAGE_WRAP_BG)
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onSelectClip(null) })
+                detectTapGestures(
+                    onTap = { onSelectClip(null) },
+                    onDoubleTap = { viewport.reset() },
+                )
+            }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (abs(zoom - 1f) > 0.005f || !viewport.isFitted) {
+                        viewport.applyZoomPan(zoom, pan, size.width.toFloat(), size.height.toFloat())
+                    }
+                }
             },
     ) {
         val boxW = maxWidth
@@ -175,18 +217,24 @@ fun WorkspacePreviewStage(
         val stageWPx = with(density) { stageW.toPx() }.coerceAtLeast(1f)
         val stageHPx = with(density) { stageH.toPx() }.coerceAtLeast(1f)
 
-        // #edStage (exact #111111, zero border radius)
+        // #edStage (exact #111111 or custom canvas backdrop, zero border radius)
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(width = stageW, height = stageH)
+                .graphicsLayer {
+                    scaleX = viewport.zoom
+                    scaleY = viewport.zoom
+                    translationX = viewport.panX
+                    translationY = viewport.panY
+                }
                 .clipToBounds()
-                .background(STAGE_INNER_BG)
+                .background(stageBgColor)
                 .testTag("ed_preview_stage")
-                .pointerInput(Unit) {
+                .pointerInput(previewSource) {
                     detectTapGestures(
-                        onTap = { onSelectClip(null) },
-                        onLongPress = { onHoldOriginalChange(true) },
+                        onTap = { if (previewSource == null) onSelectClip(null) },
+                        onLongPress = { if (previewSource == null) onHoldOriginalChange(true) },
                         onPress = {
                             tryAwaitRelease()
                             onHoldOriginalChange(false)
@@ -195,10 +243,86 @@ fun WorkspacePreviewStage(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (activeVisualLayers.isNotEmpty()) {
+            // Canvas backdrop layer (checker / blurred media fill)
+            if (previewSource == null) {
+                when (project.canvasMode) {
+                    "checker" -> TransparencyCheckerCanvas()
+                    "blur" -> {
+                        val bgPoster = topMediaClip?.displayThumbUri()
+                        if (bgPoster != null) {
+                            val blurDp = (10f + project.canvasBlur.coerceIn(0f, 1f) * 28f) *
+                                when (previewQuality) {
+                                    1 -> 0.7f
+                                    2 -> 0.45f
+                                    else -> 1f
+                                }
+                            AsyncImage(
+                                model = bgPoster,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .blur(blurDp.dp)
+                                    .graphicsLayer {
+                                        scaleX = 1.18f
+                                        scaleY = 1.18f
+                                        alpha = 0.75f
+                                    },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (previewSource != null) {
+                // Source preview mode: inspect a library item directly on the monitor
+                val srcUri = previewSource.uri
+                val srcPoster = previewSource.thumbUri ?: previewSource.uri?.takeIf { previewSource.kind == "image" }
+                if (previewSource.kind == "video" && !srcUri.isNullOrBlank()) {
+                    TimelineVideoSurface(
+                        uriString = srcUri,
+                        positionMs = 0L,
+                        isPlaying = true,
+                        speed = 1f,
+                        volume = 1f,
+                        fitMode = "fit",
+                        colorMatrixValues = null,
+                        blurRadiusPx = 0f,
+                        onFirstFrameReady = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (srcPoster != null) {
+                    AsyncImage(
+                        model = srcPoster,
+                        contentDescription = previewSource.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    val c1 = parseCssColor(previewSource.gradientStartHex ?: "#334155", Color(0xFF334155))
+                    val c2 = parseCssColor(previewSource.gradientEndHex ?: "#0F172A", Color(0xFF0F172A))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.linearGradient(listOf(c1, c2))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(
+                                if (previewSource.kind == "audio") StudioIcons.Music else StudioIcons.Image,
+                                contentDescription = previewSource.name,
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(previewSource.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else if (activeVisualLayers.isNotEmpty()) {
                 activeVisualLayers.forEach { layer ->
                     key(layer.id) {
                         val isSelected = layer.id == selectedClipId
+                        val isLaneLocked = project.laneMeta[layer.trackId]?.locked == true
                         if (layer.trackType == TrackType.TEXT) {
                             StageTextLayer(
                                 clip = layer,
@@ -207,12 +331,22 @@ fun WorkspacePreviewStage(
                                 stageWPx = stageWPx,
                                 stageHPx = stageHPx,
                                 isSelected = isSelected,
+                                isLocked = isLaneLocked,
                                 onSelect = { onSelectClip(layer.id) },
                                 onDragStart = {
                                     onSelectClip(layer.id)
                                     onDragStartUndo()
                                 },
-                                onMove = { nx, ny -> onMoveClip(layer.id, nx, ny) },
+                                onDragEnd = {
+                                    activeGuideX = null
+                                    activeGuideY = null
+                                },
+                                onMove = { nx, ny ->
+                                    val snap = computeStageSnap(nx, ny, layer.id, activeVisualLayers, playheadMs)
+                                    activeGuideX = snap.guideXPct
+                                    activeGuideY = snap.guideYPct
+                                    onMoveClip(layer.id, snap.xPct, snap.yPct)
+                                },
                             )
                         } else {
                             val isMuted = project.laneMeta[layer.trackId]?.muted == true
@@ -225,6 +359,8 @@ fun WorkspacePreviewStage(
                                 isMuted = isMuted,
                                 holdOriginal = holdOriginal,
                                 isCropEditing = isCropEditing,
+                                isLocked = isLaneLocked,
+                                previewQuality = previewQuality,
                                 stageWPx = stageWPx,
                                 stageHPx = stageHPx,
                                 isSelected = isSelected,
@@ -233,18 +369,30 @@ fun WorkspacePreviewStage(
                                     onSelectClip(layer.id)
                                     onDragStartUndo()
                                 },
-                                onMove = { nx, ny -> onMoveClip(layer.id, nx, ny) },
+                                onDragEnd = {
+                                    activeGuideX = null
+                                    activeGuideY = null
+                                },
+                                onMove = { nx, ny ->
+                                    val snap = computeStageSnap(nx, ny, layer.id, activeVisualLayers, playheadMs)
+                                    activeGuideX = snap.guideXPct
+                                    activeGuideY = snap.guideYPct
+                                    onMoveClip(layer.id, snap.xPct, snap.yPct)
+                                },
                             )
                         }
                     }
                 }
+
+                // Active snap alignment guide lines while dragging
+                StageSnapGuidesCanvas(guideXPct = activeGuideX, guideYPct = activeGuideY)
 
                 // Active badges (speed / frozen / reversed / quality / A1 audio)
                 if (topMediaClip != null) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(top = 36.dp, start = 6.dp, end = 6.dp)
+                            .padding(top = 42.dp, start = 6.dp, end = 6.dp)
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -256,6 +404,9 @@ fun WorkspacePreviewStage(
                         }
                         if (topMediaClip.frozen) {
                             StageBadge("FREEZE", Color(0xCC0284C7))
+                        }
+                        if (topMediaClip.fitMode == "fill") {
+                            StageBadge("FILL", Color(0xCC0E7490))
                         }
                         if (topMediaClip.qualityPreset != "Full HD (1080p)") {
                             val shortQ = when {
@@ -271,26 +422,21 @@ fun WorkspacePreviewStage(
                     }
                 }
 
-                // Crop thirds overlay when Crop sub-tool is active on the top/selected media clip
-                val cropTarget = activeVisualLayers.firstOrNull { it.id == selectedClipId && it.trackType != TrackType.TEXT }
-                if (activeSubId == "crop" && cropTarget != null) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val l = size.width * (cropTarget.cropL.coerceIn(0f, 45f) / 100f)
-                        val t = size.height * (cropTarget.cropT.coerceIn(0f, 45f) / 100f)
-                        val r = size.width * (1f - cropTarget.cropR.coerceIn(0f, 45f) / 100f)
-                        val b = size.height * (1f - cropTarget.cropB.coerceIn(0f, 45f) / 100f)
-                        val w = (r - l).coerceAtLeast(10f)
-                        val h = (b - t).coerceAtLeast(10f)
-                        val guide = Color(0xCCFFFFFF)
-                        drawLine(guide, Offset(l, t), Offset(r, t), 2.5f)
-                        drawLine(guide, Offset(l, b), Offset(r, b), 2.5f)
-                        drawLine(guide, Offset(l, t), Offset(l, b), 2.5f)
-                        drawLine(guide, Offset(r, t), Offset(r, b), 2.5f)
-                        drawLine(guide.copy(alpha = 0.5f), Offset(l + w / 3f, t), Offset(l + w / 3f, b), 1f)
-                        drawLine(guide.copy(alpha = 0.5f), Offset(l + 2f * w / 3f, t), Offset(l + 2f * w / 3f, b), 1f)
-                        drawLine(guide.copy(alpha = 0.5f), Offset(l, t + h / 3f), Offset(r, t + h / 3f), 1f)
-                        drawLine(guide.copy(alpha = 0.5f), Offset(l, t + 2f * h / 3f), Offset(r, t + 2f * h / 3f), 1f)
-                    }
+                // Concat-style on-stage transform box + corner scale grips + rotation handle
+                val selectedActiveLayer = activeVisualLayers.firstOrNull { it.id == selectedClipId }
+                if (selectedActiveLayer != null && activeSubId != "crop" && !holdOriginal) {
+                    val locked = project.laneMeta[selectedActiveLayer.trackId]?.locked == true
+                    StageTransformOverlay(
+                        clip = selectedActiveLayer,
+                        playheadMs = playheadMs,
+                        isLocked = locked,
+                        stageWPx = stageWPx,
+                        stageHPx = stageHPx,
+                        onTransformStart = onDragStartUndo,
+                        onTransformChange = { newScale, newRot ->
+                            onTransformClip(selectedActiveLayer.id, newScale, newRot)
+                        },
+                    )
                 }
             } else if (!hasAnyVisualClipInProject) {
                 // Exact #edCoverAddBtn from index.html:298-303
@@ -344,20 +490,26 @@ fun WorkspacePreviewStage(
                 // Playhead sits in a gap between clips
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(StudioIcons.Film, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(24.dp))
+                    Icon(StudioIcons.Film, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(26.dp))
+                    Text(
+                        text = "Nothing under the playhead",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF94A3B8),
+                    )
                     Text(
                         text = formatTimecode(playheadMs),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFCBD5E1),
                     )
                 }
             }
 
-            // Interactive on-stage crop overlay (matching Screenshot_20261119-150903.png)
-            val cropTarget = if (activeSubId == "crop") {
+            // Interactive on-stage crop overlay (single authoritative crop thirds + drag handles)
+            val cropTarget = if (previewSource == null && activeSubId == "crop") {
                 activeVisualLayers.firstOrNull {
                     it.id == selectedClipId && (it.trackType == TrackType.VIDEO || it.trackType == TrackType.OVERLAY)
                 }
@@ -373,7 +525,7 @@ fun WorkspacePreviewStage(
             }
 
             // #edSafeEl exact cyan dashed safe area (left/right 6%, top/bottom 9%)
-            if (safeArea) {
+            if (safeArea && previewSource == null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                     val x = size.width * 0.06f
@@ -389,71 +541,177 @@ fun WorkspacePreviewStage(
             }
         }
 
-        // .edPrevBar exact top gradient overlay
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xBF020617), Color.Transparent)),
-                )
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (holdOriginal) "ORIGINAL (UNEDITED)" else "PREVIEW · ${project.aspectRatio}",
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.6.sp,
-                color = if (holdOriginal) Color(0xFFFACC15) else Color(0xFFE2E8F0),
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (topMediaClip != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (holdOriginal) Color(0x66FACC15) else Color(0x66020617))
-                        .border(1.dp, if (holdOriginal) Color(0xFFFACC15) else Color(0x44FFFFFF), RoundedCornerShape(8.dp))
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onPress = {
-                                    onHoldOriginalChange(true)
-                                    tryAwaitRelease()
-                                    onHoldOriginalChange(false)
-                                },
-                            )
-                        }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+        // Source preview dismissible banner chip
+        if (previewSource != null) {
+            Surface(
+                onClick = onCloseSourcePreview,
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xE60E7490),
+                border = BorderStroke(1.dp, SAFE_AREA_CYAN),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .testTag("preview_source_close_chip"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = if (holdOriginal) "Original" else "Compare",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
+                        text = "Source · ${previewSource.name.take(24)}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Icon(StudioIcons.X, contentDescription = "Close source preview", tint = Color.White, modifier = Modifier.size(13.dp))
                 }
             }
-            Surface(
-                onClick = onToggleSafeArea,
-                shape = RoundedCornerShape(8.dp),
-                color = if (safeArea) Color(0x660891B2) else Color(0x66020617),
-                border = BorderStroke(1.dp, if (safeArea) SAFE_AREA_CYAN else Color(0x44FFFFFF)),
+        } else {
+            // .edPrevBar upgraded top gradient overlay (keeping dark/cyan studio look)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(listOf(Color(0xCC020617), Color.Transparent)),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = if (safeArea) "Safe Area: On" else "Safe Area: Off",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                )
+                if (holdOriginal) {
+                    Text(
+                        text = "ORIGINAL",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp,
+                        color = Color(0xFFFACC15),
+                        maxLines = 1,
+                    )
+                } else {
+                    PreviewRatioPicker(
+                        currentAspect = project.aspectRatio,
+                        onSelectAspect = onSelectAspect,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                ) {
+                    if (!viewport.isFitted) {
+                        Surface(
+                            onClick = { viewport.reset() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x770891B2),
+                            border = BorderStroke(1.dp, SAFE_AREA_CYAN),
+                            modifier = Modifier.testTag("preview_fit_btn"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(StudioIcons.FitView, contentDescription = "Fit preview", tint = Color.White, modifier = Modifier.size(11.dp))
+                                Text("Fit", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+                    // Preview quality tier pill (FULL / HALF / QTR)
+                    val qLabel = when (previewQuality) {
+                        1 -> "HALF"
+                        2 -> "QTR"
+                        else -> "FULL"
+                    }
+                    Surface(
+                        onClick = onCycleQuality,
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (previewQuality == 0) Color(0x80020617) else Color(0x664F46E5),
+                        border = BorderStroke(1.dp, if (previewQuality == 0) Color(0x44FFFFFF) else Color(0xFF818CF8)),
+                        modifier = Modifier.testTag("preview_quality_btn"),
+                    ) {
+                        Text(
+                            text = qLabel,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        )
+                    }
+                    // Canvas backdrop popover (Black / Grid / Blur / Color)
+                    PreviewCanvasBackdropButton(
+                        canvasMode = project.canvasMode,
+                        canvasColorHex = project.canvasColorHex,
+                        canvasBlur = project.canvasBlur,
+                        onChange = onCanvasBackdropChange,
+                    )
+                    if (topMediaClip != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (holdOriginal) Color(0x66FACC15) else Color(0x80020617))
+                                .border(1.dp, if (holdOriginal) Color(0xFFFACC15) else Color(0x44FFFFFF), RoundedCornerShape(8.dp))
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            onHoldOriginalChange(true)
+                                            tryAwaitRelease()
+                                            onHoldOriginalChange(false)
+                                        },
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = if (holdOriginal) "Orig" else "Compare",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (holdOriginal) Color(0xFFFACC15) else Color.White,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onToggleSafeArea,
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (safeArea) Color(0x660891B2) else Color(0x80020617),
+                        border = BorderStroke(1.dp, if (safeArea) SAFE_AREA_CYAN else Color(0x44FFFFFF)),
+                        modifier = Modifier.testTag("preview_safe_area_btn"),
+                    ) {
+                        Text(
+                            text = if (safeArea) "Safe On" else "Safe",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        )
+                    }
+                    if (activeVisualLayers.isNotEmpty()) {
+                        Surface(
+                            onClick = onSaveFrame,
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x80020617),
+                            border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                            modifier = Modifier.testTag("preview_snapshot_btn"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            ) {
+                                Icon(StudioIcons.Camera, contentDescription = "Save frame PNG", tint = Color.White, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
 
         // #edHoldHint when editing FX / Filter / Adjust / Quality
-        if (topMediaClip != null && activeSubId in listOf("fx_presets", "filter_presets", "adjust_all", "quality")) {
+        if (previewSource == null && topMediaClip != null && activeSubId in listOf("fx_presets", "filter_presets", "adjust_all", "quality")) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = Color(0xBB020617),
@@ -483,108 +741,56 @@ private fun StageMediaLayer(
     isMuted: Boolean,
     holdOriginal: Boolean,
     isCropEditing: Boolean,
+    isLocked: Boolean,
+    previewQuality: Int,
     stageWPx: Float,
     stageHPx: Float,
     isSelected: Boolean,
     onSelect: () -> Unit,
     onDragStart: () -> Unit,
+    onDragEnd: () -> Unit,
     onMove: (x: Float, y: Float) -> Unit,
 ) {
     val latestClip by rememberUpdatedState(clip)
+    val latestPlayhead by rememberUpdatedState(playheadMs)
     var dragStartX by remember { mutableFloatStateOf(50f) }
     var dragStartY by remember { mutableFloatStateOf(50f) }
     var dragDeltaPxX by remember { mutableFloatStateOf(0f) }
     var dragDeltaPxY by remember { mutableFloatStateOf(0f) }
 
-    val elapsedSec = ((playheadMs - clip.startTimeMs) / 1000f).coerceAtLeast(0f)
-    val remSec = ((clip.startTimeMs + clip.durationMs - playheadMs) / 1000f).coerceAtLeast(0f)
-    val fxKey = if (holdOriginal) "none" else (if (clip.fx != "none") clip.fx else globalFxClip?.fx ?: "none").lowercase()
-    val fxSpeed = clip.fxSpeed.coerceIn(0.25f, 4f)
-    val fxStrength = (clip.fxRange / 100f).coerceIn(0f, 1f)
-    val phase = elapsedSec * fxSpeed * 6.283f
-
-    val fadeInAlpha = if (clip.fadeIn > 0.05f) (elapsedSec / clip.fadeIn).coerceIn(0f, 1f) else 1f
-    val fadeOutAlpha = if (clip.fadeOut > 0.05f) (remSec / clip.fadeOut).coerceIn(0f, 1f) else 1f
-    val clipAnim = if (holdOriginal) "none" else clip.animation.lowercase()
-    val animDur = clip.animDuration.coerceIn(0.2f, 3.0f)
-    val animMode = clip.animMode.lowercase().ifBlank { "in" }
-    val inProg = (elapsedSec / animDur).coerceIn(0f, 1f)
-    val outProg = (remSec / animDur).coerceIn(0f, 1f)
-    // animProg = 0 at edge, 1 when fully settled
-    val animProg = when (animMode) {
-        "out" -> outProg
-        "combo" -> minOf(inProg, outProg)
-        else -> inProg
+    val rawFx = if (holdOriginal) "none" else (if (clip.fx != "none") clip.fx else globalFxClip?.fx ?: "none")
+    val animState = if (holdOriginal) {
+        ClipEffectsEngine.ClipAnimState()
+    } else {
+        ClipEffectsEngine.computeClipAnimation(clip, playheadMs, stageWPx, stageHPx)
     }
+    val fxMotion = if (holdOriginal) {
+        ClipEffectsEngine.FxMotionState()
+    } else {
+        ClipEffectsEngine.computeFxMotion(clip.copy(fx = rawFx), playheadMs, baseBlurPx = animState.blurPx)
+    }
+    val fxKey = fxMotion.fxKey
+    val fxStrength = fxMotion.fxStrength
+    val phase = fxMotion.phase
+    val fadeMult = if (holdOriginal) 1f else ClipEffectsEngine.computeFadeMultiplier(clip, playheadMs)
+
+    val animScale = animState.scale
+    val animTransY = animState.transY
+    val animTransX = animState.transX
+    val animRotZ = animState.rotZ
+    val animRotY = animState.rotY
+    val animRotX = animState.rotX
+    val animAlpha = animState.alpha
+    val fxZoom = fxMotion.zoom
+    val fxShakeX = fxMotion.shakeX
+    val fxShakeY = fxMotion.shakeY
+    val fxRot = fxMotion.rotZ
+    val fxBlurPx = fxMotion.blurPx
+    val animProg = animState.wipeProgress
     val inv = 1f - animProg
 
-    val animScale = when (clipAnim) {
-        "zoom_in", "zoomin" -> 0.82f + 0.18f * animProg
-        "zoom_out" -> 1.24f - 0.24f * animProg
-        "pop" -> if (animProg < 0.7f) 0.74f + 0.34f * (animProg / 0.7f) else 1.08f - 0.08f * ((animProg - 0.7f) / 0.3f)
-        "pulse" -> 1f + 0.07f * abs(sin(elapsedSec * 5f))
-        "rotate_zoom" -> 0.7f + 0.3f * animProg
-        else -> 1f
-    }
-    val animTransY = when (clipAnim) {
-        "slide_up" -> inv * (stageHPx * 0.22f)
-        "slide_down" -> -inv * (stageHPx * 0.22f)
-        "drop" -> -inv * inv * (stageHPx * 0.35f)
-        "bounce" -> -abs(sin(elapsedSec * 7.5f)) * inv * (stageHPx * 0.11f)
-        else -> 0f
-    }
-    val animTransX = when (clipAnim) {
-        "slide_left", "slideleft" -> inv * (stageWPx * 0.24f)
-        "slide_right" -> -inv * (stageWPx * 0.24f)
-        "shake" -> sin(elapsedSec * 38f) * inv * 16f
-        "glitch_in" -> if (inv > 0.02f && sin(elapsedSec * 60f) > 0.2f) sin(elapsedSec * 90f) * inv * 24f else 0f
-        else -> 0f
-    }
-    val animRotZ = when (clipAnim) {
-        "spin" -> inv * 180f
-        "rotate_zoom" -> inv * -45f
-        "swing" -> sin(elapsedSec * 8f) * inv * 14f
-        else -> 0f
-    }
-    val animRotY = if (clipAnim == "flip_x") inv * 90f else 0f
-    val animRotX = if (clipAnim == "flip_y") inv * 90f else 0f
-    val animAlpha = when (clipAnim) {
-        "fade_in", "fade", "blur_in" -> animProg
-        "flash" -> if (inv > 0.4f) 1f else (0.35f + 0.65f * (1f - inv / 0.4f))
-        "glitch_in" -> if (inv > 0.1f && sin(elapsedSec * 55f) < -0.55f) 0.35f else 1f
-        else -> 1f
-    }
-    val animBlurPx = if (clipAnim == "blur_in") inv * 16f else 0f
-
-    val fxZoom = when (fxKey) {
-        "minizoom" -> 1f + 0.06f * fxStrength * (0.5f + 0.5f * sin(phase))
-        "beatzoom" -> 1f + 0.12f * fxStrength * abs(sin(phase * 1.6f))
-        "slamzoom" -> 1f + 0.18f * fxStrength * (1f - (elapsedSec * fxSpeed % 1f))
-        "tunnelzoom", "slowzooms" -> 1f + 0.16f * fxStrength * ((elapsedSec * 0.25f * fxSpeed) % 1f)
-        "zoomlens" -> 1f + 0.1f * fxStrength * abs(sin(phase * 0.8f))
-        else -> 1f
-    }
-    val fxShakeX = when (fxKey) {
-        "shake", "camerashake", "flashshake", "kinetic" -> sin(phase * 5.2f) * 8f * fxStrength
-        "glitch", "chromatic" -> if (sin(phase * 7.5f) > 0.78f) 6f * fxStrength else 0f
-        else -> 0f
-    }
-    val fxShakeY = when (fxKey) {
-        "camerashake", "flashshake" -> sin(phase * 4.3f) * 5f * fxStrength
-        else -> 0f
-    }
-    val fxRot = when (fxKey) {
-        "wobblyflash" -> sin(phase * 2.5f) * 2.5f * fxStrength
-        else -> 0f
-    }
-    val fxBlurPx = animBlurPx + when (fxKey) {
-        "blur" -> 8f * fxStrength
-        "camfocus" -> 3.5f * fxStrength * abs(sin(phase * 0.4f))
-        else -> 0f
-    }
-
     val kfPose = interpolateClipKeyframes(clip, playheadMs)
-    val effAlpha = if (holdOriginal) 1f else (kfPose.opacity * fadeInAlpha * fadeOutAlpha * animAlpha).coerceIn(0f, 1f)
+    val effAlpha = if (holdOriginal) 1f else (kfPose.opacity * fadeMult * animAlpha).coerceIn(0f, 1f)
     val composeColorMatrix: ColorMatrix? = if (holdOriginal) null else buildClipColorMatrix(clip, fxKey)
     val colorFilter = composeColorMatrix?.let { ColorFilter.colorMatrix(it) }
     val maskShape: Shape = if (holdOriginal) RoundedCornerShape(0.dp) else buildMaskShape(clip.maskShape)
@@ -593,10 +799,10 @@ private fun StageMediaLayer(
         (clip.cropL > 0.5f || clip.cropT > 0.5f || clip.cropR > 0.5f || clip.cropB > 0.5f)
     val wipeShape: Shape? = when {
         holdOriginal -> null
-        clipAnim == "wipe_left" && inv > 0.01f -> GenericShape { sz, _ ->
+        animState.wipeMode == "left" -> GenericShape { sz, _ ->
             addRect(Rect(0f, 0f, sz.width * animProg, sz.height))
         }
-        clipAnim == "wipe_up" && inv > 0.01f -> GenericShape { sz, _ ->
+        animState.wipeMode == "up" -> GenericShape { sz, _ ->
             addRect(Rect(0f, sz.height * inv, sz.width, sz.height))
         }
         else -> null
@@ -629,8 +835,31 @@ private fun StageMediaLayer(
                 translationY = if (holdOriginal) 0f else ((kfPose.y - 50f) / 100f) * stageHPx + animTransY + fxShakeY
                 alpha = effAlpha
             }
-            .then(if (wipeShape != null) Modifier.clip(wipeShape) else Modifier)
+            .then(
+                if (clip.blendMode.lowercase() != "normal" && !holdOriginal) {
+                    val bm = when (clip.blendMode.lowercase()) {
+                        "multiply" -> androidx.compose.ui.graphics.BlendMode.Multiply
+                        "screen" -> androidx.compose.ui.graphics.BlendMode.Screen
+                        "add" -> androidx.compose.ui.graphics.BlendMode.Plus
+                        "lighten" -> androidx.compose.ui.graphics.BlendMode.Lighten
+                        "darken" -> androidx.compose.ui.graphics.BlendMode.Darken
+                        else -> androidx.compose.ui.graphics.BlendMode.SrcOver
+                    }
+                    Modifier.drawWithContent {
+                        val paint = androidx.compose.ui.graphics.Paint().apply { blendMode = bm }
+                        drawContext.canvas.saveLayer(
+                            androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height),
+                            paint,
+                        )
+                        drawContent()
+                        drawContext.canvas.restore()
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clip(cropShape)
+            .then(if (wipeShape != null) Modifier.clip(wipeShape) else Modifier)
             .clip(maskShape)
             .then(
                 if (isSelected && clip.trackType == TrackType.OVERLAY) {
@@ -642,46 +871,123 @@ private fun StageMediaLayer(
             .pointerInput(clip.id) {
                 detectTapGestures(onTap = { onSelect() })
             }
-            .pointerInput(clip.id, stageWPx, stageHPx) {
-                detectDragGestures(
-                    onDragStart = {
-                        dragStartX = latestClip.x
-                        dragStartY = latestClip.y
-                        dragDeltaPxX = 0f
-                        dragDeltaPxY = 0f
-                        onDragStart()
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragDeltaPxX += dragAmount.x
-                        dragDeltaPxY += dragAmount.y
-                        val nx = (dragStartX + (dragDeltaPxX / stageWPx) * 100f).coerceIn(0f, 100f)
-                        val ny = (dragStartY + (dragDeltaPxY / stageHPx) * 100f).coerceIn(0f, 100f)
-                        onMove(nx, ny)
-                    },
-                )
-            },
+            .then(
+                if (!isLocked) {
+                    Modifier.pointerInput(clip.id, stageWPx, stageHPx) {
+                        detectDragGestures(
+                            onDragStart = {
+                                val startPose = interpolateClipKeyframes(latestClip, latestPlayhead)
+                                dragStartX = startPose.x
+                                dragStartY = startPose.y
+                                dragDeltaPxX = 0f
+                                dragDeltaPxY = 0f
+                                onDragStart()
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDeltaPxX += dragAmount.x
+                                dragDeltaPxY += dragAmount.y
+                                val nx = (dragStartX + (dragDeltaPxX / stageWPx) * 100f).coerceIn(0f, 100f)
+                                val ny = (dragStartY + (dragDeltaPxY / stageHPx) * 100f).coerceIn(0f, 100f)
+                                onMove(nx, ny)
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         val clipMediaUri = clip.mediaUri
         val isVideo = clip.isVideoMedia() && !clipMediaUri.isNullOrBlank()
         val posterUri = clip.displayThumbUri()
+        val contentScale = if (clip.fitMode == "fill") ContentScale.Crop else ContentScale.Fit
+        val qualityBlurScale = when (previewQuality) {
+            1 -> 0.7f
+            2 -> 0.4f
+            else -> 1f
+        }
+        val effectiveBlurPx = fxBlurPx * qualityBlurScale
         var videoFirstFrameReady by remember(clip.id, clipMediaUri) { mutableStateOf(false) }
 
-        if (isVideo && clipMediaUri != null) {
-            val relMs = (playheadMs - clip.startTimeMs).coerceAtLeast(0L)
-            val videoVol = if (isMuted) 0f else kfPose.volume.coerceIn(0f, 1f)
+        val cutoutActive = !holdOriginal && CutoutProcessor.isCutoutActive(clip)
+        val previewContext = LocalContext.current
+        val cutoutBucket = if (isVideo) ((playheadMs - clip.startTimeMs).coerceAtLeast(0L) / 140L) else 0L
+        var keyedBitmap by remember(
+            clip.id,
+            clipMediaUri,
+            posterUri,
+            clip.cutoutMode,
+            clip.cutoutColorHex,
+            clip.cutoutThreshold,
+            clip.cutoutSoftness,
+            clip.cutoutInvert,
+            cutoutActive,
+            cutoutBucket,
+        ) { mutableStateOf<Bitmap?>(null) }
+
+        if (cutoutActive) {
+            LaunchedEffect(
+                clip.id,
+                clipMediaUri,
+                posterUri,
+                clip.cutoutMode,
+                clip.cutoutColorHex,
+                clip.cutoutThreshold,
+                clip.cutoutSoftness,
+                clip.cutoutInvert,
+                cutoutBucket,
+            ) {
+                val targetUri = clipMediaUri ?: posterUri ?: return@LaunchedEffect
+                val rawRelMs = ((playheadMs - clip.startTimeMs).coerceAtLeast(0L) * clip.speed.coerceIn(0.1f, 4f)).toLong()
+                val effMs = if (clip.frozen) 0L else rawRelMs
+                val processed = withContext(Dispatchers.IO) {
+                    val src = decodePreviewBitmapForCutout(previewContext, targetUri, isVideo, effMs, 480)
+                        ?: return@withContext null
+                    val keyed = CutoutProcessor.applyCutout(src, clip)
+                    if (keyed !== src && !src.isRecycled) src.recycle()
+                    keyed
+                }
+                val prev = keyedBitmap
+                keyedBitmap = processed
+                if (prev != null && prev !== processed && !prev.isRecycled) prev.recycle()
+            }
+        }
+        DisposableEffect(clip.id) {
+            onDispose {
+                val b = keyedBitmap
+                if (b != null && !b.isRecycled) b.recycle()
+            }
+        }
+
+        if (cutoutActive && keyedBitmap != null && !keyedBitmap!!.isRecycled) {
+            Image(
+                bitmap = keyedBitmap!!.asImageBitmap(),
+                contentDescription = clip.name,
+                contentScale = contentScale,
+                colorFilter = colorFilter,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (effectiveBlurPx > 0.5f) Modifier.blur((effectiveBlurPx / 2.2f).dp) else Modifier),
+            )
+        } else if (isVideo && clipMediaUri != null) {
+            val rawRelMs = ((playheadMs - clip.startTimeMs).coerceAtLeast(0L) * clip.speed.coerceIn(0.1f, 4f)).toLong()
+            val relMs = if (clip.frozen) 0L else rawRelMs
+            val videoVol = if (isMuted) 0f else (kfPose.volume * fadeMult).coerceIn(0f, 1f)
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 // Poster sits behind only until the TextureView renders its first real frame
                 if (posterUri != null && !videoFirstFrameReady) {
                     AsyncImage(
                         model = posterUri,
                         contentDescription = clip.name,
-                        contentScale = ContentScale.Fit,
+                        contentScale = contentScale,
                         colorFilter = colorFilter,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (fxBlurPx > 0.5f) Modifier.blur((fxBlurPx / 2.2f).dp) else Modifier),
+                            .then(if (effectiveBlurPx > 0.5f) Modifier.blur((effectiveBlurPx / 2.2f).dp) else Modifier),
                     )
                 }
                 TimelineVideoSurface(
@@ -690,8 +996,9 @@ private fun StageMediaLayer(
                     isPlaying = isPlaying && !clip.frozen,
                     speed = clip.speed,
                     volume = videoVol,
+                    fitMode = clip.fitMode,
                     colorMatrixValues = composeColorMatrix?.values,
-                    blurRadiusPx = fxBlurPx,
+                    blurRadiusPx = effectiveBlurPx,
                     onFirstFrameReady = { videoFirstFrameReady = true },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -700,11 +1007,11 @@ private fun StageMediaLayer(
             AsyncImage(
                 model = posterUri,
                 contentDescription = clip.name,
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
                 colorFilter = colorFilter,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (fxBlurPx > 0.5f) Modifier.blur((fxBlurPx / 2.2f).dp) else Modifier),
+                    .then(if (effectiveBlurPx > 0.5f) Modifier.blur((effectiveBlurPx / 2.2f).dp) else Modifier),
             )
         } else {
             val c1 = parseCssColor(clip.colorHex, Color(0xFF4F46E5))
@@ -779,9 +1086,48 @@ private fun StageMediaLayer(
                     }
                 }
             }
+            if (fxKey == "chromatic") {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val ew = (size.width * 0.025f).coerceAtLeast(4f)
+                    drawRect(Color(0x5522D3EE).copy(alpha = 0.34f * fxStrength), Offset.Zero, Size(ew, size.height))
+                    drawRect(Color(0x55E879F9).copy(alpha = 0.34f * fxStrength), Offset(size.width - ew, 0f), Size(ew, size.height))
+                }
+            }
+            if (fxKey == "glitch" && sin(phase * 6.5f) > 0.55f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(Color(0x6622D3EE).copy(alpha = 0.38f * fxStrength), Offset(0f, size.height * 0.22f), Size(size.width * 0.78f, size.height * 0.04f))
+                    drawRect(Color(0x66E879F9).copy(alpha = 0.38f * fxStrength), Offset(size.width * 0.24f, size.height * 0.58f), Size(size.width * 0.76f, size.height * 0.04f))
+                }
+            }
+            if (fxKey == "cinematic") {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(0.09f).background(Color.Black.copy(alpha = 0.86f * fxStrength)))
+                    Box(modifier = Modifier.fillMaxWidth().weight(0.82f))
+                    Box(modifier = Modifier.fillMaxWidth().weight(0.09f).background(Color.Black.copy(alpha = 0.86f * fxStrength)))
+                }
+            }
+            if (fxKey == "videocam") {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val pad = minOf(size.width, size.height) * 0.06f
+                    val arm = minOf(size.width, size.height) * 0.09f
+                    val st = 2.dp.toPx()
+                    val c = Color.White.copy(alpha = 0.85f)
+                    drawLine(c, Offset(pad, pad), Offset(pad + arm, pad), st)
+                    drawLine(c, Offset(pad, pad), Offset(pad, pad + arm), st)
+                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad - arm, pad), st)
+                    drawLine(c, Offset(size.width - pad, pad), Offset(size.width - pad, pad + arm), st)
+                    drawLine(c, Offset(pad, size.height - pad), Offset(pad + arm, size.height - pad), st)
+                    drawLine(c, Offset(pad, size.height - pad), Offset(pad, size.height - pad - arm), st)
+                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - arm, size.height - pad), st)
+                    drawLine(c, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - arm), st)
+                    if (sin(phase * 1.2f) > -0.2f) {
+                        drawCircle(Color(0xFFEF4444), radius = arm * 0.16f, center = Offset(pad + arm * 0.45f, pad + arm * 0.45f))
+                    }
+                }
+            }
             val grainAmt = (clip.grainAdj / 100f).coerceIn(0f, 1f) +
                 if (fxKey == "grain") 0.55f * fxStrength else 0f
-            if (grainAmt > 0.08f) {
+            if (grainAmt > 0.08f && previewQuality == 0) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val count = (grainAmt * 160).toInt()
                     val seedBase = (playheadMs / 90L).toInt()
@@ -809,11 +1155,14 @@ private fun StageTextLayer(
     stageWPx: Float,
     stageHPx: Float,
     isSelected: Boolean,
+    isLocked: Boolean,
     onSelect: () -> Unit,
     onDragStart: () -> Unit,
+    onDragEnd: () -> Unit,
     onMove: (x: Float, y: Float) -> Unit,
 ) {
     val latestClip by rememberUpdatedState(clip)
+    val latestPlayhead by rememberUpdatedState(playheadMs)
     var dragStartX by remember { mutableFloatStateOf(50f) }
     var dragStartY by remember { mutableFloatStateOf(50f) }
     var dragDeltaPxX by remember { mutableFloatStateOf(0f) }
@@ -901,25 +1250,34 @@ private fun StageTextLayer(
             .pointerInput(clip.id) {
                 detectTapGestures(onTap = { onSelect() })
             }
-            .pointerInput(clip.id, stageWPx, stageHPx) {
-                detectDragGestures(
-                    onDragStart = {
-                        dragStartX = latestClip.x
-                        dragStartY = latestClip.y
-                        dragDeltaPxX = 0f
-                        dragDeltaPxY = 0f
-                        onDragStart()
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragDeltaPxX += dragAmount.x
-                        dragDeltaPxY += dragAmount.y
-                        val nx = (dragStartX + (dragDeltaPxX / stageWPx) * 100f).coerceIn(5f, 95f)
-                        val ny = (dragStartY + (dragDeltaPxY / stageHPx) * 100f).coerceIn(5f, 95f)
-                        onMove(nx, ny)
-                    },
-                )
-            },
+            .then(
+                if (!isLocked) {
+                    Modifier.pointerInput(clip.id, stageWPx, stageHPx) {
+                        detectDragGestures(
+                            onDragStart = {
+                                val startPose = interpolateClipKeyframes(latestClip, latestPlayhead)
+                                dragStartX = startPose.x
+                                dragStartY = startPose.y
+                                dragDeltaPxX = 0f
+                                dragDeltaPxY = 0f
+                                onDragStart()
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDeltaPxX += dragAmount.x
+                                dragDeltaPxY += dragAmount.y
+                                val nx = (dragStartX + (dragDeltaPxX / stageWPx) * 100f).coerceIn(5f, 95f)
+                                val ny = (dragStartY + (dragDeltaPxY / stageHPx) * 100f).coerceIn(5f, 95f)
+                                onMove(nx, ny)
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = when (clip.textAlign) {
             "left" -> Alignment.CenterStart
             "right" -> Alignment.CenterEnd
@@ -1070,12 +1428,43 @@ private fun StageCropOverlay(
                             if ('R' in dragMode) r = (r - dxPct).coerceIn(0f, (88f - l).coerceAtMost(45f))
                             if ('T' in dragMode) t = (t + dyPct).coerceIn(0f, (88f - b).coerceAtMost(45f))
                             if ('B' in dragMode) b = (b - dyPct).coerceIn(0f, (88f - t).coerceAtMost(45f))
+                            val lockedRatio = ED_CROP_ASPECTS.firstOrNull { it.key == latestClip.cropAspect }?.ratio
+                            if (lockedRatio != null && stageHPx > 1f && stageWPx > 1f) {
+                                val remW = (100f - l - r).coerceAtLeast(12f)
+                                val stageRatio = stageWPx / stageHPx
+                                val desiredRemH = (remW * stageRatio / lockedRatio).coerceIn(12f, 100f)
+                                val curH = 100f - t - b
+                                val diffH = desiredRemH - curH
+                                if ('T' in dragMode) {
+                                    t = (t - diffH).coerceIn(0f, (88f - b).coerceAtMost(45f))
+                                } else {
+                                    b = (b - diffH).coerceIn(0f, (88f - t).coerceAtMost(45f))
+                                }
+                            }
                         }
                         latestOnCrop(l, t, r, b)
                     },
                 )
             },
     ) {
+        val remWPct = (100f - clip.cropL - clip.cropR).coerceIn(10f, 100f).toInt()
+        val remHPct = (100f - clip.cropT - clip.cropB).coerceIn(10f, 100f).toInt()
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xD9020617))
+                .border(1.dp, SAFE_AREA_CYAN.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 9.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "Crop $remWPct% × $remHPct%${if (clip.cropAspect != "custom") " · ${clip.cropAspect}" else ""}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -1132,7 +1521,7 @@ private fun StageCropOverlay(
  * Computes an exact FIT_CENTER (CSS `object-fit: contain`) Matrix for TextureView so video frames
  * never stretch or distort regardless of container or source video aspect ratio.
  */
-private fun applyTextureContainTransform(view: TextureView, videoW: Int, videoH: Int) {
+private fun applyTextureContainTransform(view: TextureView, videoW: Int, videoH: Int, fitMode: String = "fit") {
     val viewW = view.width
     val viewH = view.height
     if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) {
@@ -1143,14 +1532,24 @@ private fun applyTextureContainTransform(view: TextureView, videoW: Int, videoH:
     val videoRatio = videoW.toFloat() / videoH.toFloat()
     val scaleX: Float
     val scaleY: Float
-    if (videoRatio > viewRatio) {
-        // Video is wider than view -> fit width, letterbox top/bottom
-        scaleX = 1f
-        scaleY = viewRatio / videoRatio
+    if (fitMode == "fill") {
+        // object-fit: cover
+        if (videoRatio > viewRatio) {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        }
     } else {
-        // Video is taller than view -> fit height, pillarbox left/right
-        scaleX = videoRatio / viewRatio
-        scaleY = 1f
+        // object-fit: contain
+        if (videoRatio > viewRatio) {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        } else {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        }
     }
     val matrix = Matrix().apply {
         setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
@@ -1159,7 +1558,7 @@ private fun applyTextureContainTransform(view: TextureView, videoW: Int, videoH:
 }
 
 /**
- * Renders real local/cached video frames inside a TextureView with exact `object-fit: contain`
+ * Renders real local/cached video frames inside a TextureView with exact Fit/Fill
  * aspect ratio transform (zero stretching!) and live GPU RenderEffect color grading on API 31+.
  */
 @Composable
@@ -1169,6 +1568,7 @@ private fun TimelineVideoSurface(
     isPlaying: Boolean,
     speed: Float,
     volume: Float,
+    fitMode: String = "fit",
     colorMatrixValues: FloatArray?,
     blurRadiusPx: Float,
     onFirstFrameReady: () -> Unit,
@@ -1210,7 +1610,7 @@ private fun TimelineVideoSurface(
             val clampedTarget = targetPosMs.coerceAtLeast(0L).toInt().let { if (dur > 0) it.coerceAtMost(dur) else it }
             val curPos = mp.currentPosition
             val drift = abs(curPos - clampedTarget)
-            val threshold = if (play) 3500 else 120
+            val threshold = if (play) 3500 else 12
             if (drift > threshold) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val mode = if (play) MediaPlayer.SEEK_CLOSEST_SYNC else MediaPlayer.SEEK_CLOSEST
@@ -1239,9 +1639,9 @@ private fun TimelineVideoSurface(
         }
     }
 
-    LaunchedEffect(videoW, videoH, textureViewRef) {
+    LaunchedEffect(videoW, videoH, fitMode, textureViewRef) {
         textureViewRef?.let { tv ->
-            tv.post { applyTextureContainTransform(tv, videoW, videoH) }
+            tv.post { applyTextureContainTransform(tv, videoW, videoH, fitMode) }
         }
     }
 
@@ -1287,7 +1687,7 @@ private fun TimelineVideoSurface(
                     if (w > 0 && h > 0) {
                         videoW = w
                         videoH = h
-                        textureViewRef?.let { tv -> tv.post { applyTextureContainTransform(tv, w, h) } }
+                        textureViewRef?.let { tv -> tv.post { applyTextureContainTransform(tv, w, h, fitMode) } }
                     }
                 }
                 player.setOnInfoListener { _, what, _ ->
@@ -1304,7 +1704,7 @@ private fun TimelineVideoSurface(
                     if (mp.videoWidth > 0 && mp.videoHeight > 0) {
                         videoW = mp.videoWidth
                         videoH = mp.videoHeight
-                        textureViewRef?.let { tv -> tv.post { applyTextureContainTransform(tv, mp.videoWidth, mp.videoHeight) } }
+                        textureViewRef?.let { tv -> tv.post { applyTextureContainTransform(tv, mp.videoWidth, mp.videoHeight, fitMode) } }
                     }
                     applyPlaybackState(mp, latestPositionMs, latestIsPlaying, latestSpeed, latestVolume)
                 }
@@ -1317,7 +1717,7 @@ private fun TimelineVideoSurface(
         }
     }
 
-    val seekBucket = if (isPlaying) positionMs / 500L else positionMs / 80L
+    val seekBucket = if (isPlaying) positionMs / 500L else positionMs / 16L
     LaunchedEffect(prepared, seekBucket, isPlaying, speed, volume) {
         if (prepared) {
             applyPlaybackState(player, latestPositionMs, latestIsPlaying, latestSpeed, latestVolume)
@@ -1341,12 +1741,12 @@ private fun TimelineVideoSurface(
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                         runCatching { player.setSurface(AndroidSurface(surface)) }
-                        applyTextureContainTransform(this@apply, videoW, videoH)
+                        applyTextureContainTransform(this@apply, videoW, videoH, fitMode)
                         surfaceReady = true
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        applyTextureContainTransform(this@apply, videoW, videoH)
+                        applyTextureContainTransform(this@apply, videoW, videoH, fitMode)
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -1366,9 +1766,63 @@ private fun TimelineVideoSurface(
         update = { tv ->
             textureViewRef = tv
             if (videoW > 0 && videoH > 0) {
-                applyTextureContainTransform(tv, videoW, videoH)
+                applyTextureContainTransform(tv, videoW, videoH, fitMode)
             }
         },
         modifier = modifier,
     )
+}
+
+private fun decodePreviewBitmapForCutout(
+    context: android.content.Context,
+    uriStr: String,
+    isVideo: Boolean,
+    relMs: Long,
+    maxSide: Int,
+): Bitmap? {
+    return runCatching {
+        val raw = if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                val uri = Uri.parse(uriStr)
+                when (uri.scheme) {
+                    "file" -> retriever.setDataSource(uri.path.orEmpty())
+                    "content" -> retriever.setDataSource(context, uri)
+                    else -> {
+                        val f = File(uriStr)
+                        if (f.exists()) retriever.setDataSource(f.absolutePath) else retriever.setDataSource(context, uri)
+                    }
+                }
+                retriever.getFrameAtTime(relMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            val uri = Uri.parse(uriStr)
+            val bytes = when (uri.scheme) {
+                "file" -> File(uri.path.orEmpty()).readBytes()
+                "content" -> context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                else -> File(uriStr).takeIf { it.exists() }?.readBytes()
+            } ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > maxSide * 2 || bounds.outHeight / sample > maxSide * 2) {
+                sample *= 2
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return@runCatching null
+
+        val w = raw.width
+        val h = raw.height
+        val longest = maxOf(w, h)
+        if (longest <= maxSide) return@runCatching raw
+        val scale = maxSide.toFloat() / longest.toFloat()
+        val nw = (w * scale).toInt().coerceAtLeast(16)
+        val nh = (h * scale).toInt().coerceAtLeast(16)
+        val scaled = Bitmap.createScaledBitmap(raw, nw, nh, true)
+        if (scaled !== raw && !raw.isRecycled) raw.recycle()
+        scaled
+    }.getOrNull()
 }

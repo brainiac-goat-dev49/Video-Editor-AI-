@@ -33,9 +33,27 @@ data class DecodedMonoAudio(
     val sampleRate: Int,
 )
 
+data class TranscribedSegment(
+    val startSec: Float,
+    val endSec: Float,
+    val text: String,
+)
+
+data class WhisperTranscribeOutput(
+    val ok: Boolean,
+    val segments: List<TranscribedSegment> = emptyList(),
+    val fullText: String = "",
+    val speechSeconds: Float = 0f,
+    val error: String = "",
+)
+
+private data class SpeechSpan(val startSample: Int, val endSample: Int) {
+    val length: Int get() = (endSample - startSample).coerceAtLeast(0)
+}
+
 /**
- * Real offline neural TTS & zero-shot voice cloning bridge powered by the open-source
- * `k2-fsa/sherpa-onnx` Android AAR bundled at build time in `app/libs/sherpa-onnx.aar`
+ * Real offline neural TTS, zero-shot voice cloning, and Whisper STT bridge powered by the
+ * open-source `k2-fsa/sherpa-onnx` Android AAR bundled at build time in `app/libs/sherpa-onnx.aar`
  * (automatically fetched by GitHub Actions — zero HuggingFace tokens or paid APIs required).
  *
  * Uses exact `com.k2fsa.sherpa.onnx` Kotlin API constructors/setters via reflection so
@@ -43,7 +61,14 @@ data class DecodedMonoAudio(
  */
 object SherpaOnnxRuntimeBridge {
     private const val PKG = "com.k2fsa.sherpa.onnx"
+    private const val TARGET_CLONE_LUFS = -27.0f
+    private const val CHUNK_MAX_CHARS = 250
+    private const val CHUNK_GAP_SECONDS = 0.25f
+    const val MIN_CLONE_REFERENCE_SECONDS = 5.0f
+    private const val WHISPER_SAMPLE_RATE = 16_000
+
     private val engineMutex = Mutex()
+    private val asrMutex = Mutex()
 
     @Volatile
     private var activeModelKey: String? = null
@@ -51,8 +76,19 @@ object SherpaOnnxRuntimeBridge {
     @Volatile
     private var activeTtsInstance: Any? = null
 
+    @Volatile
+    private var activeAsrKey: String? = null
+
+    @Volatile
+    private var activeAsrInstance: Any? = null
+
     fun isRuntimeBundled(): Boolean = runCatching {
         Class.forName("$PKG.OfflineTts")
+        true
+    }.getOrDefault(false)
+
+    fun isAsrRuntimeBundled(): Boolean = runCatching {
+        Class.forName("$PKG.OfflineRecognizer")
         true
     }.getOrDefault(false)
 
@@ -80,6 +116,100 @@ object SherpaOnnxRuntimeBridge {
     }
 
     /**
+     * Concat-style punctuation normalizer (`chatterbox.rs::punc_norm`):
+     * capitalizes start, collapses spaces, swaps smart quotes/dashes/ellipses/colons to plain
+     * punctuation, and guarantees a terminal mark so neural TTS stops cleanly without babbling.
+     */
+    fun normalizeSpeechText(raw: String): String {
+        var text = raw.trim().replace(Regex("\\s+"), " ")
+        if (text.isEmpty()) return ""
+        if (text[0].isLowerCase()) {
+            text = text[0].uppercaseChar() + text.substring(1)
+        }
+        val replacements = listOf(
+            "…" to ", ",
+            ":" to ",",
+            "—" to "-",
+            "–" to "-",
+            " ," to ",",
+            "“" to "\"",
+            "”" to "\"",
+            "‘" to "'",
+            "’" to "'",
+        )
+        for ((from, to) in replacements) {
+            text = text.replace(from, to)
+        }
+        text = text.replace(Regex("\\s+"), " ").trim()
+        val endsCleanly = text.isNotEmpty() && text.last() in charArrayOf('.', '!', '?', '-', ',')
+        return if (endsCleanly) text else "$text."
+    }
+
+    /**
+     * Concat-style sentence chunker (`chatterbox.rs::chunks`): groups sentences up to [maxChars]
+     * without breaking inside numbers (e.g. "2.5") or words.
+     */
+    fun splitIntoSpeechChunks(raw: String, maxChars: Int = CHUNK_MAX_CHARS): List<String> {
+        val text = raw.trim()
+        if (text.isEmpty()) return emptyList()
+        val sentences = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (i in text.indices) {
+            val c = text[i]
+            cur.append(c)
+            val next = if (i + 1 < text.length) text[i + 1] else null
+            val ends = c == '\n' ||
+                (c in charArrayOf('.', '!', '?', '。', '！', '？') && (next == null || next.isWhitespace()))
+            if (ends) {
+                val s = cur.toString().replace(Regex("\\s+"), " ").trim()
+                if (s.isNotEmpty()) sentences.add(s)
+                cur.clear()
+            }
+        }
+        val rem = cur.toString().replace(Regex("\\s+"), " ").trim()
+        if (rem.isNotEmpty()) sentences.add(rem)
+
+        val chunks = mutableListOf<String>()
+        for (sentence in sentences) {
+            if (sentence.length > maxChars) {
+                // Hard-wrap oversized single sentences on spaces
+                var rest = sentence
+                while (rest.length > maxChars) {
+                    val cut = rest.lastIndexOf(' ', maxChars).takeIf { it > 16 } ?: maxChars
+                    chunks.add(rest.substring(0, cut).trim())
+                    rest = rest.substring(cut).trim()
+                }
+                if (rest.isNotEmpty()) chunks.add(rest)
+            } else {
+                val lastIdx = chunks.lastIndex
+                if (lastIdx >= 0 && chunks[lastIdx].length + 1 + sentence.length <= maxChars) {
+                    chunks[lastIdx] = "${chunks[lastIdx]} $sentence"
+                } else {
+                    chunks.add(sentence)
+                }
+            }
+        }
+        return chunks
+    }
+
+    /**
+     * Brings a reference voice sample to ~-27 dB RMS (matching Concat `chatterbox.rs::norm_loudness`)
+     * without amplifying pure silence into hiss.
+     */
+    fun normalizeLoudness(samples: FloatArray, targetDb: Float = TARGET_CLONE_LUFS): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        for (s in samples) sumSq += (s * s)
+        val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat()
+        if (rms <= 1e-5f) return samples
+        val loudnessDb = 20f * kotlin.math.log10(rms)
+        val gainDb = (targetDb - loudnessDb).coerceIn(-24f, 24f)
+        val gain = Math.pow(10.0, (gainDb / 20.0)).toFloat()
+        if (!gain.isFinite() || gain <= 0f) return samples
+        return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-1f, 1f) }
+    }
+
+    /**
      * Safely extracts a `.tar.bz2` model bundle directly on-device with zip-slip protection.
      */
     suspend fun extractTarBz2(
@@ -90,7 +220,7 @@ object SherpaOnnxRuntimeBridge {
         runCatching {
             if (!targetDir.exists()) targetDir.mkdirs()
             val canonicalTarget = targetDir.canonicalPath + File.separator
-            onStatus("Extracting neural voice files…")
+            onStatus("Extracting neural model files…")
             var extractedCount = 0
             FileInputStream(archiveFile).use { fis ->
                 BufferedInputStream(fis, 64 * 1024).use { bis ->
@@ -132,7 +262,8 @@ object SherpaOnnxRuntimeBridge {
 
     /**
      * Generates real offline neural speech (Kokoro-82M, Piper/VITS) or zero-shot cloned speech
-     * (Pocket TTS) directly on-device into [outWavFile].
+     * (Pocket TTS) directly on-device into [outWavFile], with Concat-style text normalization,
+     * sentence chunking, 0.25s inter-chunk pause gaps, and reference loudness normalization.
      */
     suspend fun synthesizeOffline(
         context: Context,
@@ -144,6 +275,7 @@ object SherpaOnnxRuntimeBridge {
         referenceSampleUri: String? = null,
         referenceText: String? = null,
         outWavFile: File,
+        onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): SherpaSynthOutput = withContext(Dispatchers.IO) {
         if (!isRuntimeBundled()) {
             return@withContext SherpaSynthOutput(
@@ -154,59 +286,104 @@ object SherpaOnnxRuntimeBridge {
         val resolvedDir = resolveExtractedModelDir(modelDir)
             ?: return@withContext SherpaSynthOutput(
                 ok = false,
-                error = "Model files aren't downloaded yet. Open Voice → Offline Models and tap Download.",
+                error = "Model files aren't downloaded yet. Open Voice → Models and tap Download.",
             )
+
+        val normalized = normalizeSpeechText(text)
+        val chunks = splitIntoSpeechChunks(normalized, CHUNK_MAX_CHARS)
+        if (chunks.isEmpty()) {
+            return@withContext SherpaSynthOutput(ok = false, error = "Enter voiceover text first.")
+        }
 
         engineMutex.withLock {
             try {
                 val tts = getOrCreateTtsLocked(modelId, resolvedDir)
                 val isPocket = modelId.contains("pocket", ignoreCase = true)
-                val audioObj = if (isPocket && !referenceSampleUri.isNullOrBlank()) {
+
+                val genCfg = if (isPocket && !referenceSampleUri.isNullOrBlank()) {
                     val decoded = decodeAudioToMonoFloat(context, referenceSampleUri, maxSeconds = 12)
                         ?: return@withContext SherpaSynthOutput(
                             ok = false,
                             error = "Could not decode reference voice sample for offline cloning.",
                         )
-                    val genCfg = buildGenerationConfig(
+                    val refSec = decoded.samples.size.toFloat() / decoded.sampleRate.coerceAtLeast(1)
+                    if (refSec < 2.0f) {
+                        return@withContext SherpaSynthOutput(
+                            ok = false,
+                            error = String.format(java.util.Locale.US, "Voice sample is too short (%.1fs). Record or pick at least 5 seconds of clear speech.", refSec),
+                        )
+                    }
+                    var peak = 0f
+                    for (s in decoded.samples) {
+                        val a = kotlin.math.abs(s)
+                        if (a > peak) peak = a
+                    }
+                    if (peak < 0.01f) {
+                        return@withContext SherpaSynthOutput(
+                            ok = false,
+                            error = "Voice sample is nearly silent — pick or record clearer speech.",
+                        )
+                    }
+                    val normedRef = normalizeLoudness(decoded.samples, TARGET_CLONE_LUFS)
+                    buildGenerationConfig(
                         speed = speed.coerceIn(0.6f, 1.8f),
                         sid = speakerId.coerceAtLeast(0),
-                        refSamples = decoded.samples,
+                        refSamples = normedRef,
                         refSampleRate = decoded.sampleRate,
                         refText = referenceText,
                         numSteps = 5,
                     )
-                    val method = tts.javaClass.methods.firstOrNull {
-                        it.name == "generateWithConfig" && it.parameterTypes.size == 2
-                    } ?: tts.javaClass.methods.firstOrNull {
-                        it.name == "generateWithConfig"
-                    } ?: error("Installed sherpa-onnx AAR does not expose generateWithConfig.")
-                    if (method.parameterTypes.size == 2) {
-                        method.invoke(tts, text, genCfg)
-                    } else {
-                        method.invoke(tts, text, genCfg, null)
-                    }
                 } else {
-                    val genMethod = tts.javaClass.methods.firstOrNull {
-                        it.name == "generate" && it.parameterTypes.size == 3
-                    } ?: error("Installed sherpa-onnx AAR does not expose generate(text, sid, speed).")
-                    genMethod.invoke(tts, text, speakerId.coerceAtLeast(0), speed.coerceIn(0.5f, 2.0f))
-                } ?: error("Offline TTS engine returned null audio.")
-
-                val samples = readProperty(audioObj, "samples") as? FloatArray
-                    ?: error("Offline TTS returned invalid PCM samples.")
-                val sampleRate = (readProperty(audioObj, "sampleRate") as? Int)?.takeIf { it > 4000 } ?: 24_000
-                if (samples.isEmpty()) error("Offline TTS generated empty audio.")
-
-                val saved = runCatching {
-                    val saveMethod = audioObj.javaClass.methods.firstOrNull { it.name == "save" && it.parameterTypes.size == 1 }
-                    (saveMethod?.invoke(audioObj, outWavFile.absolutePath) as? Boolean) == true &&
-                        outWavFile.exists() && outWavFile.length() > 44L
-                }.getOrDefault(false)
-                if (!saved) {
-                    writePcm16Wav(outWavFile, samples, sampleRate)
+                    null
                 }
 
-                val durationMs = ((samples.size.toLong() * 1000L) / sampleRate.toLong()).coerceAtLeast(300L)
+                val combined = mutableListOf<Float>()
+                var sampleRate = 24_000
+                chunks.forEachIndexed { idx, chunk ->
+                    onChunkProgress(idx, chunks.size)
+                    val audioObj = if (genCfg != null) {
+                        val method = tts.javaClass.methods.firstOrNull {
+                            it.name == "generateWithConfig" && it.parameterTypes.size == 2
+                        } ?: tts.javaClass.methods.firstOrNull {
+                            it.name == "generateWithConfig"
+                        } ?: error("Installed sherpa-onnx AAR does not expose generateWithConfig.")
+                        if (method.parameterTypes.size == 2) {
+                            method.invoke(tts, chunk, genCfg)
+                        } else {
+                            method.invoke(tts, chunk, genCfg, null)
+                        }
+                    } else {
+                        val genMethod = tts.javaClass.methods.firstOrNull {
+                            it.name == "generate" && it.parameterTypes.size == 3
+                        } ?: error("Installed sherpa-onnx AAR does not expose generate(text, sid, speed).")
+                        genMethod.invoke(tts, chunk, speakerId.coerceAtLeast(0), speed.coerceIn(0.5f, 2.0f))
+                    } ?: error("Offline TTS engine returned null audio.")
+
+                    val chunkSamples = readProperty(audioObj, "samples") as? FloatArray
+                        ?: error("Offline TTS returned invalid PCM samples.")
+                    sampleRate = (readProperty(audioObj, "sampleRate") as? Int)?.takeIf { it > 4000 } ?: sampleRate
+                    if (chunkSamples.isNotEmpty()) {
+                        if (combined.isNotEmpty()) {
+                            val gapSamples = (sampleRate * CHUNK_GAP_SECONDS).toInt()
+                            repeat(gapSamples) { combined.add(0f) }
+                        }
+                        for (s in chunkSamples) combined.add(s)
+                    }
+                    onChunkProgress(idx + 1, chunks.size)
+                }
+
+                if (combined.isEmpty()) error("Offline TTS generated empty audio.")
+                val finalSamples = combined.toFloatArray()
+                // Trim gentle clicks at start/end
+                val fadeN = (sampleRate * 0.01f).toInt().coerceAtMost(finalSamples.size / 4)
+                for (i in 0 until fadeN) {
+                    val g = i.toFloat() / fadeN.coerceAtLeast(1)
+                    finalSamples[i] *= g
+                    finalSamples[finalSamples.size - 1 - i] *= g
+                }
+                writePcm16Wav(outWavFile, finalSamples, sampleRate)
+
+                val durationMs = ((finalSamples.size.toLong() * 1000L) / sampleRate.toLong()).coerceAtLeast(300L)
                 SherpaSynthOutput(
                     ok = true,
                     outputFile = outWavFile,
@@ -223,6 +400,299 @@ object SherpaOnnxRuntimeBridge {
         }
     }
 
+    /**
+     * Real offline Whisper transcription via `sherpa-onnx` `OfflineRecognizer`, with energy-based
+     * VAD speech-reel extraction and Concat-style hallucination/loop pruning.
+     */
+    suspend fun transcribeOfflineWhisper(
+        context: Context,
+        modelDir: File,
+        mediaUri: String,
+        languageCode: String = "en",
+        onStatus: (String) -> Unit = {},
+    ): WhisperTranscribeOutput = withContext(Dispatchers.IO) {
+        if (!isAsrRuntimeBundled()) {
+            return@withContext WhisperTranscribeOutput(
+                ok = false,
+                error = "Native offline Whisper runtime (sherpa-onnx) isn't bundled in this preview APK. Install the GitHub Actions APK for offline file transcription, or use live Mic Dictate.",
+            )
+        }
+        val resolvedDir = resolveExtractedModelDir(modelDir)
+            ?: return@withContext WhisperTranscribeOutput(
+                ok = false,
+                error = "Whisper model isn't downloaded yet. Open Voice → Models and download Whisper Tiny or Base.",
+            )
+
+        onStatus("Decoding audio to 16 kHz mono…")
+        val decoded = decodeAudioToMonoFloat(context, mediaUri, maxSeconds = 600)
+            ?: return@withContext WhisperTranscribeOutput(
+                ok = false,
+                error = "Could not read audio track from this file.",
+            )
+        val mono16k = resampleToRate(decoded.samples, decoded.sampleRate, WHISPER_SAMPLE_RATE)
+        val spans = detectSpeechSpans(mono16k, WHISPER_SAMPLE_RATE)
+        if (spans.isEmpty()) {
+            return@withContext WhisperTranscribeOutput(
+                ok = true,
+                segments = emptyList(),
+                fullText = "",
+                speechSeconds = 0f,
+            )
+        }
+
+        val totalSpeechSamples = spans.sumOf { it.length }
+        val speechSec = totalSpeechSamples.toFloat() / WHISPER_SAMPLE_RATE.toFloat()
+        onStatus(String.format(java.util.Locale.US, "Transcribing %.1fs of speech across %d segments…", speechSec, spans.size))
+
+        asrMutex.withLock {
+            try {
+                val lang = languageCode.substringBefore('-').lowercase(java.util.Locale.US).ifBlank { "en" }
+                val recognizer = getOrCreateWhisperLocked(resolvedDir, lang)
+                val segments = mutableListOf<TranscribedSegment>()
+
+                val createStream = recognizer.javaClass.methods.firstOrNull {
+                    it.name == "createStream" && it.parameterTypes.isEmpty()
+                } ?: error("sherpa-onnx OfflineRecognizer.createStream() missing.")
+                val decodeMethod = recognizer.javaClass.methods.firstOrNull {
+                    it.name == "decode" && it.parameterTypes.size == 1
+                } ?: error("sherpa-onnx OfflineRecognizer.decode(stream) missing.")
+                val getResultMethod = recognizer.javaClass.methods.firstOrNull {
+                    it.name == "getResult" && it.parameterTypes.size == 1
+                } ?: error("sherpa-onnx OfflineRecognizer.getResult(stream) missing.")
+
+                for ((idx, span) in spans.withIndex()) {
+                    val startSample = span.startSample
+                    val endSample = span.endSample
+                    // Break long speech runs into ≤ 25s windows so Whisper stays accurate
+                    val maxWin = WHISPER_SAMPLE_RATE * 25
+                    var cursor = startSample
+                    while (cursor < endSample) {
+                        val winEnd = (cursor + maxWin).coerceAtMost(endSample)
+                        val chunk = mono16k.copyOfRange(cursor, winEnd)
+                        val stream = createStream.invoke(recognizer)
+                        val accept = stream.javaClass.methods.firstOrNull {
+                            it.name == "acceptWaveform" && it.parameterTypes.size == 2
+                        } ?: error("OfflineStream.acceptWaveform missing.")
+                        accept.invoke(stream, chunk, WHISPER_SAMPLE_RATE)
+                        decodeMethod.invoke(recognizer, stream)
+                        val res = getResultMethod.invoke(recognizer, stream)
+                        val rawTxt = (readProperty(res, "text") as? String).orEmpty().trim()
+                        runCatching {
+                            stream.javaClass.methods.firstOrNull { it.name == "release" && it.parameterTypes.isEmpty() }?.invoke(stream)
+                        }
+                        val cleaned = unloopTranscript(rawTxt)
+                        if (isValidCaptionSegment(cleaned)) {
+                            val sSec = cursor.toFloat() / WHISPER_SAMPLE_RATE
+                            val eSec = (winEnd.toFloat() / WHISPER_SAMPLE_RATE).coerceAtLeast(sSec + 0.6f)
+                            segments.add(TranscribedSegment(sSec, eSec, cleaned))
+                        }
+                        cursor = winEnd
+                    }
+                    if (spans.size > 2) {
+                        onStatus("Transcribed ${idx + 1}/${spans.size} speech segments…")
+                    }
+                }
+
+                val deduped = dropRepeatedSegments(segments)
+                val fullText = deduped.joinToString("\n") { it.text }
+                WhisperTranscribeOutput(
+                    ok = true,
+                    segments = deduped,
+                    fullText = fullText,
+                    speechSeconds = speechSec,
+                )
+            } catch (t: Throwable) {
+                val root = t.cause ?: t
+                WhisperTranscribeOutput(
+                    ok = false,
+                    error = "Offline Whisper failed: ${root.message ?: root.javaClass.simpleName}",
+                )
+            }
+        }
+    }
+
+    private fun getOrCreateWhisperLocked(modelDir: File, language: String): Any {
+        val key = "${modelDir.absolutePath}::$language"
+        val existing = activeAsrInstance
+        if (existing != null && activeAsrKey == key) return existing
+        releaseAsr()
+
+        val files = modelDir.listFiles().orEmpty()
+        val encoder = files.firstOrNull { it.name.contains("encoder", true) && it.name.endsWith(".onnx", true) }?.absolutePath
+            ?: error("Whisper encoder .onnx not found in ${modelDir.name}")
+        val decoder = files.firstOrNull { it.name.contains("decoder", true) && it.name.endsWith(".onnx", true) }?.absolutePath
+            ?: error("Whisper decoder .onnx not found in ${modelDir.name}")
+        val tokens = files.firstOrNull { it.name.contains("tokens", true) && it.name.endsWith(".txt", true) }?.absolutePath
+            ?: error("Whisper tokens.txt not found in ${modelDir.name}")
+
+        val clsWhisper = Class.forName("$PKG.OfflineWhisperModelConfig")
+        val whisperCfg = clsWhisper.getDeclaredConstructor().newInstance()
+        setField(whisperCfg, "encoder", encoder)
+        setField(whisperCfg, "decoder", decoder)
+        setField(whisperCfg, "language", language)
+        setField(whisperCfg, "task", "transcribe")
+
+        val clsModel = Class.forName("$PKG.OfflineModelConfig")
+        val modelCfg = clsModel.getDeclaredConstructor().newInstance()
+        setField(modelCfg, "whisper", whisperCfg)
+        setField(modelCfg, "tokens", tokens)
+        setField(modelCfg, "numThreads", Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+        setField(modelCfg, "provider", "cpu")
+        setField(modelCfg, "debug", false)
+
+        val clsRecCfg = Class.forName("$PKG.OfflineRecognizerConfig")
+        val recCfg = clsRecCfg.getDeclaredConstructor().newInstance()
+        setField(recCfg, "modelConfig", modelCfg)
+
+        val clsRec = Class.forName("$PKG.OfflineRecognizer")
+        val ctor = clsRec.constructors.firstOrNull { it.parameterTypes.size == 2 }
+            ?: error("Unsupported OfflineRecognizer constructor signature.")
+        val instance = ctor.newInstance(null, recCfg)
+        activeAsrInstance = instance
+        activeAsrKey = key
+        return instance
+    }
+
+    /** Concat-style `keep_segment`: drops `[Music]`, `(applause)`, `♪`, and empty/symbol-only lines. */
+    private fun isValidCaptionSegment(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val isStageDir = (t.startsWith('[') && t.endsWith(']')) || (t.startsWith('(') && t.endsWith(')'))
+        if (isStageDir) return false
+        return t.any { it.isLetterOrDigit() }
+    }
+
+    /** Removes obvious Whisper phrase repetition loops (e.g., "thank you thank you thank you"). */
+    private fun unloopTranscript(text: String): String {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size < 6) return text.trim()
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < words.size) {
+            var matchedLoop = false
+            for (n in 1..4) {
+                if (i + n * 3 <= words.size) {
+                    val unit = words.subList(i, i + n).joinToString(" ").lowercase(java.util.Locale.US)
+                    var repeats = 1
+                    while (i + (repeats + 1) * n <= words.size &&
+                        words.subList(i + repeats * n, i + (repeats + 1) * n).joinToString(" ").lowercase(java.util.Locale.US) == unit
+                    ) {
+                        repeats++
+                    }
+                    if (repeats >= 3) {
+                        out.addAll(words.subList(i, i + n))
+                        i += repeats * n
+                        matchedLoop = true
+                        break
+                    }
+                }
+            }
+            if (!matchedLoop) {
+                out.add(words[i])
+                i++
+            }
+        }
+        return out.joinToString(" ").trim()
+    }
+
+    private fun dropRepeatedSegments(segments: List<TranscribedSegment>): List<TranscribedSegment> {
+        val out = mutableListOf<TranscribedSegment>()
+        for (seg in segments) {
+            val prev = out.lastOrNull()
+            if (prev != null && prev.text.equals(seg.text, ignoreCase = true)) continue
+            out.add(seg)
+        }
+        return out
+    }
+
+    /**
+     * Energy-based Voice Activity Detection (matches Concat's `SpeechReel::cut` behavior):
+     * isolates voiced spans with 200ms padding and merges brief pauses < 450ms so Whisper
+     * skips silence/music beds where it otherwise hallucinates "Thanks for watching".
+     */
+    private fun detectSpeechSpans(mono: FloatArray, sampleRate: Int): List<SpeechSpan> {
+        val frameSize = (sampleRate * 0.03f).toInt().coerceAtLeast(160) // 30ms frames
+        val nFrames = mono.size / frameSize
+        if (nFrames == 0) return emptyList()
+        val rmsList = FloatArray(nFrames)
+        for (f in 0 until nFrames) {
+            var sumSq = 0.0
+            val base = f * frameSize
+            for (j in 0 until frameSize) {
+                val s = mono[base + j]
+                sumSq += s * s
+            }
+            rmsList[f] = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+        }
+        val sorted = rmsList.sortedArray()
+        val loudBar = sorted[(sorted.size * 0.92f).toInt().coerceIn(0, sorted.lastIndex)]
+        val floor = maxOf(0.008f, loudBar * 0.11f)
+
+        val padFrames = (0.20f / 0.03f).toInt()
+        val mergeGapFrames = (0.45f / 0.03f).toInt()
+        val minSpeechFrames = (0.24f / 0.03f).toInt()
+
+        val raw = mutableListOf<IntRange>()
+        var inSpeech = false
+        var startF = 0
+        for (f in 0 until nFrames) {
+            val active = rmsList[f] >= floor
+            if (active && !inSpeech) {
+                inSpeech = true
+                startF = (f - padFrames).coerceAtLeast(0)
+            } else if (!active && inSpeech) {
+                inSpeech = false
+                val endF = (f + padFrames).coerceAtMost(nFrames)
+                if (endF - startF >= minSpeechFrames) raw.add(startF until endF)
+            }
+        }
+        if (inSpeech) {
+            val endF = nFrames
+            if (endF - startF >= minSpeechFrames) raw.add(startF until endF)
+        }
+        if (raw.isEmpty()) return emptyList()
+
+        val merged = mutableListOf<SpeechSpan>()
+        var curStart = raw[0].first
+        var curEnd = raw[0].last + 1
+        for (i in 1 until raw.size) {
+            val r = raw[i]
+            if (r.first - curEnd <= mergeGapFrames) {
+                curEnd = maxOf(curEnd, r.last + 1)
+            } else {
+                merged.add(SpeechSpan(curStart * frameSize, (curEnd * frameSize).coerceAtMost(mono.size)))
+                curStart = r.first
+                curEnd = r.last + 1
+            }
+        }
+        merged.add(SpeechSpan(curStart * frameSize, (curEnd * frameSize).coerceAtMost(mono.size)))
+        return merged
+    }
+
+    private fun resampleToRate(samples: FloatArray, srcRate: Int, dstRate: Int): FloatArray {
+        if (srcRate == dstRate || samples.isEmpty()) return samples
+        val ratio = srcRate.toDouble() / dstRate.toDouble()
+        val outLen = (samples.size / ratio).toInt().coerceAtLeast(1)
+        return FloatArray(outLen) { i ->
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, samples.lastIndex)
+            val idx1 = (idx0 + 1).coerceIn(0, samples.lastIndex)
+            val frac = (srcPos - idx0).toFloat()
+            samples[idx0] * (1f - frac) + samples[idx1] * frac
+        }
+    }
+
+    fun releaseAsr() {
+        val inst = activeAsrInstance
+        activeAsrInstance = null
+        activeAsrKey = null
+        if (inst != null) {
+            runCatching {
+                inst.javaClass.methods.firstOrNull { it.name == "release" && it.parameterTypes.isEmpty() }?.invoke(inst)
+            }
+        }
+    }
+
     fun release() {
         val inst = activeTtsInstance
         activeTtsInstance = null
@@ -232,6 +702,7 @@ object SherpaOnnxRuntimeBridge {
                 inst.javaClass.methods.firstOrNull { it.name == "release" && it.parameterTypes.isEmpty() }?.invoke(inst)
             }
         }
+        releaseAsr()
     }
 
     private fun getOrCreateTtsLocked(modelId: String, modelDir: File): Any {

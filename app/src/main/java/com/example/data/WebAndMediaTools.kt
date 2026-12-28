@@ -36,10 +36,16 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 data class ScrapedMediaItem(
-    val kind: String, // image | video | audio
+    val kind: String, // image | video | audio | social_video
     val url: String,
     val alt: String = "",
     val source: String = "",
+)
+
+data class ScrapedLinkItem(
+    val url: String,
+    val label: String = "",
+    val kind: String = "webpage", // webpage | social_video | video | audio | image
 )
 
 data class ScrapedPageResult(
@@ -51,6 +57,7 @@ data class ScrapedPageResult(
     val siteName: String,
     val textContent: String,
     val media: List<ScrapedMediaItem>,
+    val links: List<ScrapedLinkItem> = emptyList(),
     val isYouTube: Boolean = false,
     val youtubeId: String? = null,
     val youtubeChannel: String? = null,
@@ -144,11 +151,7 @@ object WebAndMediaTools {
         parsed
     }
 
-    private fun offlineDir(context: Context): File {
-        val dir = File(context.filesDir, "offline_media")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
+    private fun offlineDir(context: Context): File = StudioDirectories.mediaVideosDir(context)
 
     /** Copies any Android Photo Picker / content:// URI into app-private offline storage. */
     suspend fun copyUriToOfflineCache(
@@ -676,13 +679,30 @@ object WebAndMediaTools {
                     val media = mutableListOf<ScrapedMediaItem>()
                     val seenMedia = mutableSetOf<String>()
                     fun pushMedia(kind: String, rawSrc: String, alt: String = "", source: String = "") {
-                        if (media.size >= 24) return
+                        if (media.size >= 36) return
                         val abs = resolveAbsoluteUrl(rawSrc, finalUrl) ?: return
                         if (kind == "image" && Regex("1x1|pixel|spacer|tracking|blank\\.gif|\\.svg(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(abs)) {
                             return
                         }
                         if (seenMedia.add(abs)) {
                             media.add(ScrapedMediaItem(kind = kind, url = abs, alt = alt.take(100), source = source))
+                        }
+                    }
+
+                    val links = mutableListOf<ScrapedLinkItem>()
+                    val seenLinks = mutableSetOf<String>()
+                    fun pushLink(rawHref: String, label: String, kind: String) {
+                        if (links.size >= 40) return
+                        val abs = resolveAbsoluteUrl(rawHref, finalUrl) ?: return
+                        if (abs == finalUrl || abs.startsWith("$finalUrl#")) return
+                        if (seenLinks.add(abs)) {
+                            links.add(
+                                ScrapedLinkItem(
+                                    url = abs,
+                                    label = label.replace(Regex("\\s+"), " ").trim().take(90),
+                                    kind = kind,
+                                ),
+                            )
                         }
                     }
 
@@ -743,17 +763,43 @@ object WebAndMediaTools {
                         }
                     }
 
-                    Regex("<a\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { am ->
-                        val href = extractAttr(am.value, "href")
-                        if (Regex("\\.(mp4|webm|mov|m4v)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) {
-                            pushMedia("video", href, "Linked video", "link")
-                        } else if (Regex("\\.(mp3|wav|m4a|ogg|flac)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href)) {
-                            pushMedia("audio", href, "Linked audio", "link")
+                    Regex("<a\\b([^>]*)>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { am ->
+                        val tag = am.groupValues[1]
+                        val href = extractAttr("<a $tag>", "href")
+                        val anchorText = stripTags(am.groupValues[2]).trim()
+                        when {
+                            Regex("\\.(mp4|webm|mov|m4v)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href) -> {
+                                pushMedia("video", href, anchorText.ifBlank { "Linked video" }, "link")
+                                pushLink(href, anchorText.ifBlank { "Video" }, "video")
+                            }
+                            Regex("\\.(mp3|wav|m4a|ogg|flac)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href) -> {
+                                pushMedia("audio", href, anchorText.ifBlank { "Linked audio" }, "link")
+                                pushLink(href, anchorText.ifBlank { "Audio" }, "audio")
+                            }
+                            Regex("\\.(png|jpe?g|webp|gif)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(href) -> {
+                                pushMedia("image", href, anchorText.ifBlank { "Linked image" }, "link")
+                                pushLink(href, anchorText.ifBlank { "Image" }, "image")
+                            }
+                            detectSocialPlatform(href) != null -> {
+                                pushMedia("social_video", href, anchorText.ifBlank { "Social video link" }, "link")
+                                pushLink(href, anchorText.ifBlank { "Social video" }, "social_video")
+                            }
+                            href.isNotBlank() && !href.startsWith("#") -> {
+                                pushLink(href, anchorText, "webpage")
+                            }
+                        }
+                    }
+
+                    Regex("<iframe\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { fm ->
+                        val src = extractAttr(fm.value, "src").ifBlank { extractAttr(fm.value, "data-src") }
+                        if (src.isNotBlank() && (detectSocialPlatform(src) != null || Regex("\\.(mp4|webm)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(src))) {
+                            pushMedia("social_video", src, "Embedded video", "iframe")
+                            pushLink(src, "Embedded video", "social_video")
                         }
                     }
 
                     Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(rawBody).forEach { im ->
-                        if (media.size >= 24) return@forEach
+                        if (media.size >= 36) return@forEach
                         val tag = im.value
                         val srcset = extractAttr(tag, "srcset").ifBlank { extractAttr(tag, "data-srcset") }
                         var chosen = extractAttr(tag, "data-src")
@@ -783,7 +829,7 @@ object WebAndMediaTools {
                         .replace(Regex("[ \\t\\r]+"), " ")
                         .replace(Regex("\\n\\s*\\n\\s*\\n+"), "\n\n")
                         .trim()
-                        .take(18_000)
+                        .take(24_000)
 
                     ScrapedPageResult(
                         url = parsed.toString(),
@@ -794,6 +840,7 @@ object WebAndMediaTools {
                         siteName = siteName,
                         textContent = textContent,
                         media = media,
+                        links = links,
                     )
                 }
             }

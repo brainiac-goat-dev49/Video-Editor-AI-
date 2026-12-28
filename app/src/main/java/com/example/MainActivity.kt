@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppPage
 import com.example.data.AppUpdateManager
+import com.example.data.SocialDownloaderEngine
 import com.example.data.StudioRuntime
 import com.example.ui.CineAiApp
 import com.example.viewmodel.EditorViewModel
@@ -24,6 +25,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         StudioRuntime.ensureInitialized(applicationContext)
+        SocialDownloaderEngine.onAppOpened(
+            context = applicationContext,
+            isOnline = StudioRuntime.networkMonitor.isOnline.value,
+        )
         handleLaunchIntent(intent)
 
         enableEdgeToEdge(

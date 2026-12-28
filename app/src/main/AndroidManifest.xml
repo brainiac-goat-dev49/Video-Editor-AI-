@@ -23,6 +23,7 @@
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:extractNativeLibs="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -57,6 +58,10 @@
             android:name=".data.AiAgentForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".data.AppUpdateInstallReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

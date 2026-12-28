@@ -670,9 +670,9 @@ fun AiSettingsPage(
                         color = palette.mut,
                     )
                     Slider(
-                        value = maxTokens.toFloat(),
-                        onValueChange = { maxTokens = ((it.toInt() + 64) / 128 * 128).coerceIn(128, 8192) },
-                        valueRange = 128f..8192f,
+                        value = maxTokens.toFloat().coerceIn(256f, 32768f),
+                        onValueChange = { maxTokens = ((it.toInt() + 128) / 256 * 256).coerceIn(256, 32768) },
+                        valueRange = 256f..32768f,
                         colors = SliderDefaults.colors(
                             thumbColor = palette.acc,
                             activeTrackColor = palette.acc,
