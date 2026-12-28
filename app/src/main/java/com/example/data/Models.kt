@@ -276,6 +276,22 @@ data class TimelineClip(
     val keyframes: List<ClipKeyframe> = emptyList(),
 )
 
+data class AiPlanStep(
+    val id: String,
+    val title: String,
+    val status: String = "pending", // pending | in_progress | done | failed | skipped
+    val detail: String = "",
+)
+
+data class AiPlanState(
+    val goal: String = "",
+    val steps: List<AiPlanStep> = emptyList(),
+    val currentStepIndex: Int = 0,
+    val isRunning: Boolean = false,
+    val canFallback: Boolean = false,
+    val fallbackReason: String = "",
+)
+
 data class ProjectAiOverride(
     val model: String? = null,
     val imageModel: String? = null,
@@ -307,6 +323,7 @@ data class VideoProject(
     val mediaLibrary: List<ProjectMediaItem> = emptyList(),
     val messages: List<ChatMessage> = emptyList(),
     val scripts: List<ScriptNote> = emptyList(),
+    val aiPlanState: AiPlanState? = null,
     val aiOverride: ProjectAiOverride? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),

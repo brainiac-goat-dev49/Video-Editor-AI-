@@ -60,6 +60,29 @@ object AiEditorTools {
     fun buildFunctionDeclarations(): JSONArray = JSONArray().apply {
         put(
             decl(
+                name = "create_plan",
+                description = "Create an autonomous execution plan with steps for this project, displaying a live plan tracker card to the user.",
+                properties = mapOf(
+                    "goal" to prop("STRING", "Overall goal description"),
+                    "stepsJson" to prop("STRING", "JSON array of step titles e.g. [\"Inspect timeline\",\"Write script\",\"Generate clips\"]"),
+                ),
+                required = listOf("goal", "stepsJson"),
+            ),
+        )
+        put(
+            decl(
+                name = "update_plan",
+                description = "Update the active execution plan step status (pending, in_progress, done, failed, skipped) or add fallback notes.",
+                properties = mapOf(
+                    "stepIndex" to prop("INTEGER", "Index of step to update"),
+                    "status" to prop("STRING", "Status", listOf("pending", "in_progress", "done", "failed", "skipped")),
+                    "detail" to prop("STRING", "Optional progress detail or fallback reason"),
+                ),
+                required = listOf("stepIndex", "status"),
+            ),
+        )
+        put(
+            decl(
                 name = "get_timeline_state",
                 description = "Inspect the current project metadata, aspect ratio, playhead, lanes, clips (id, lane, start/duration, fx, mask, keyframes), and saved scripts.",
                 properties = mapOf(

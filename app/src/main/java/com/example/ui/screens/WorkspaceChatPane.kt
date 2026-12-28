@@ -348,6 +348,121 @@ fun WorkspaceChatPane(
         }
         HorizontalDivider(thickness = 1.dp, color = headerBorder)
 
+        val plan = project.aiPlanState
+        if (plan != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = if (palette.isLight) Color(0xFFFAF5FF) else Color(0x33A855F7),
+                border = BorderStroke(1.dp, if (palette.isLight) Color(0xFFE9D5FF) else Color(0x66A855F7)),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(StudioIcons.Spark, contentDescription = null, tint = palette.acc, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "AI Plan: ${plan.goal}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = palette.txt,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (plan.isRunning) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.acc.copy(alpha = 0.15f),
+                            ) {
+                                Text(
+                                    text = "IN PROGRESS",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.acc,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.15f),
+                            ) {
+                                Text(
+                                    text = "COMPLETED",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    plan.steps.forEachIndexed { sIdx, step ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when (step.status) {
+                                            "done" -> Color(0xFF10B981)
+                                            "in_progress" -> palette.acc
+                                            "failed" -> Color(0xFFEF4444)
+                                            else -> palette.line
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = when (step.status) {
+                                        "done" -> "✓"
+                                        "in_progress" -> "▶"
+                                        "failed" -> "✕"
+                                        else -> "${sIdx + 1}"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = step.title,
+                                fontSize = 12.sp,
+                                fontWeight = if (step.status == "in_progress") FontWeight.Bold else FontWeight.Normal,
+                                color = if (step.status == "done") palette.mut else palette.txt,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (step.detail.isNotBlank()) {
+                                Text(
+                                    text = step.detail,
+                                    fontSize = 11.sp,
+                                    color = palette.mut,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StudioGhostButton(
+                            label = "Clear Plan",
+                            onClick = {
+                                StudioRuntime.updateProjectById(project.id) { it.copy(aiPlanState = null) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         // #messagesEl
         if (project.messages.isEmpty()) {
             Box(

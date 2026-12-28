@@ -54,6 +54,67 @@ object AiToolExecutor {
 
         return runCatching {
             when (call.name) {
+                "create_plan" -> {
+                    val goal = a.optString("goal", "Video Editing Plan")
+                    val stepsJsonStr = a.optString("stepsJson", "[]")
+                    val stepTitles = runCatching {
+                        val arr = JSONArray(stepsJsonStr)
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                add(arr.optString(i))
+                            }
+                        }
+                    }.getOrElse { listOf("Inspect project", "Execute edits", "Review results") }
+
+                    val steps = stepTitles.mapIndexed { idx, title ->
+                        com.example.data.AiPlanStep(
+                            id = "step_$idx",
+                            title = title,
+                            status = if (idx == 0) "in_progress" else "pending",
+                        )
+                    }
+                    val planState = com.example.data.AiPlanState(
+                        goal = goal,
+                        steps = steps,
+                        currentStepIndex = 0,
+                        isRunning = true,
+                    )
+                    StudioRuntime.updateProjectById(projectId) { proj ->
+                        proj.copy(aiPlanState = planState)
+                    }
+                    AiToolExecutionResult(
+                        responseJson = JSONObject().put("ok", true).put("goal", goal).put("stepCount", steps.size),
+                        chip = ChatToolChip(call.name, "Plan created: $goal (${steps.size} steps)", "done"),
+                        modifiedLabel = "AI Plan Tracker",
+                    )
+                }
+
+                "update_plan" -> {
+                    val stepIdx = a.optInt("stepIndex", 0)
+                    val status = a.optString("status", "done")
+                    val detail = a.optString("detail")
+
+                    StudioRuntime.updateProjectById(projectId) { proj ->
+                        val oldPlan = proj.aiPlanState ?: com.example.data.AiPlanState(goal = "Current Task", steps = listOf(com.example.data.AiPlanStep("0", "Task execution", "in_progress")))
+                        val newSteps = oldPlan.steps.mapIndexed { i, s ->
+                            when {
+                                i == stepIdx -> s.copy(status = status, detail = detail.ifBlank { s.detail })
+                                i < stepIdx && s.status == "pending" -> s.copy(status = "done")
+                                i == stepIdx + 1 && status == "done" -> s.copy(status = "in_progress")
+                                else -> s
+                            }
+                        }
+                        val nextIdx = if (status == "done" && stepIdx + 1 < newSteps.size) stepIdx + 1 else oldPlan.currentStepIndex
+                        val isRunning = newSteps.any { it.status == "in_progress" || it.status == "pending" }
+                        proj.copy(aiPlanState = oldPlan.copy(steps = newSteps, currentStepIndex = nextIdx, isRunning = isRunning))
+                    }
+                    AiToolExecutionResult(
+                        responseJson = JSONObject().put("ok", true).put("stepIndex", stepIdx).put("status", status),
+                        chip = ChatToolChip(call.name, "Updated plan step $stepIdx -> $status", "done"),
+                        modifiedLabel = "AI Plan Tracker",
+                    )
+                }
+
                 "get_timeline_state" -> {
                     val clipsArr = JSONArray()
                     p.clips.forEach { c ->
