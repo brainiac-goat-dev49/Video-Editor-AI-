@@ -257,7 +257,7 @@ fun EditorToolOverlayPanel(
                 onSelectTarget = { viewModel.setUploadTargetTrack(it) },
                 onAddVideoTrack = { viewModel.addVideoTrack() },
                 onAddFromLibrary = { viewModel.addClipFromLibraryItem(it) },
-                onPreviewMedia = { viewModel.openSourcePreview(it) },
+                onPreviewMedia = { viewModel.openLibraryItemPreview(it) },
                 onDeleteMedia = { viewModel.deleteMediaItem(it.id) },
             )
             "library" -> Row(

@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import com.example.data.TrackType
 import com.example.data.VideoProject
 import com.example.data.isAudioMedia
@@ -91,6 +93,7 @@ fun WorkspaceTimelinePane(
     val safeArea by viewModel.safeAreaEnabled.collectAsStateWithLifecycle()
     val previewQuality by viewModel.previewQuality.collectAsStateWithLifecycle()
     val previewSource by viewModel.previewSource.collectAsStateWithLifecycle()
+    val previewLibItem by viewModel.previewLibraryItem.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val isGeneratingCaptions by viewModel.isGeneratingCaptions.collectAsStateWithLifecycle()
@@ -342,6 +345,16 @@ fun WorkspaceTimelinePane(
             .fillMaxSize()
             .background(paneBg),
     ) {
+        if (previewLibItem != null) {
+            MediaLibraryPreviewModal(
+                item = previewLibItem!!,
+                onDismiss = { viewModel.closeLibraryItemPreview() },
+                onAddToTimeline = {
+                    viewModel.addClipFromLibraryItem(previewLibItem!!)
+                    viewModel.closeLibraryItemPreview()
+                },
+            )
+        }
         // .edPaneHeader
         Row(
             modifier = Modifier
@@ -984,4 +997,68 @@ fun formatTimecode(ms: Long): String {
     val centis = (ms % 1000L) / 10L
     return String.format(Locale.US, "%02d:%02d.%02d", mins, secs, centis)
 }
+
+@Composable
+private fun MediaLibraryPreviewModal(
+    item: com.example.data.ProjectMediaItem,
+    onDismiss: () -> Unit,
+    onAddToTimeline: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.cardSolid,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(StudioIcons.Film, contentDescription = null, tint = palette.acc, modifier = Modifier.size(18.dp))
+                Text(text = "Preview: ${item.name}", color = palette.txt, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (item.kind == "image" || item.thumbUri != null) {
+                        AsyncImage(
+                            model = item.uri ?: item.thumbUri,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(StudioIcons.Play, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                            Text("Media file (${item.kind})", color = Color.White, fontSize = 13.sp)
+                        }
+                    }
+                }
+                Text(
+                    text = "Kind: ${item.kind.uppercase()} · Duration: ${(item.durationMs / 1000f)}s",
+                    color = palette.mut,
+                    fontSize = 12.sp,
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.Button(
+                onClick = onAddToTimeline,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = palette.acc, contentColor = Color.White),
+            ) {
+                Text("Add to Timeline", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("Close", color = palette.mut)
+            }
+        },
+    )
+}
+
 

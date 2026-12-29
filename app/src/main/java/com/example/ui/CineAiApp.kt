@@ -11,6 +11,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -69,6 +73,8 @@ import com.example.data.AppPage
 import com.example.data.AppUpdateInstallPhase
 import com.example.data.AppUpdateManager
 import com.example.data.AppUpdateState
+import com.example.data.AiBackgroundJobManager
+import com.example.data.AiStudioJobInfo
 import com.example.ui.components.NewProjectModal
 import com.example.ui.components.StudioIcons
 import com.example.ui.components.VideoGeneratorModal
@@ -289,6 +295,48 @@ fun CineAiApp(
                     )
                 }
             }
+        }
+
+        val allJobs by AiBackgroundJobManager.jobs.collectAsStateWithLifecycle()
+        val runningJobs = allJobs.values.filter { it.status == "running" }
+        var showRunningJobsModal by remember { mutableStateOf(false) }
+
+        if (runningJobs.isNotEmpty()) {
+            Surface(
+                onClick = { showRunningJobsModal = true },
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFF10B981),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("running_jobs_badge"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                    Text(
+                        text = "Tasks Running (${runningJobs.size})",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        if (showRunningJobsModal) {
+            RunningJobsDialog(
+                jobs = allJobs.values.toList(),
+                onDismiss = { showRunningJobsModal = false },
+            )
         }
 
         if (showNewProjectModal) {
@@ -772,3 +820,73 @@ private fun SideBarItem(
         Text(label.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp, color = tint)
     }
 }
+
+@Composable
+private fun RunningJobsDialog(
+    jobs: List<AiStudioJobInfo>,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.cardSolid,
+        title = {
+            Text("Background Tasks & Downloads", color = palette.txt, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (jobs.isEmpty()) {
+                    Text("No background tasks recorded.", color = palette.mut, fontSize = 13.sp)
+                } else {
+                    jobs.forEach { j ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.optionBg,
+                            border = BorderStroke(1.dp, palette.line),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(j.label, color = palette.txt, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = when (j.status) {
+                                            "done" -> Color(0xFF10B981).copy(alpha = 0.15f)
+                                            "running" -> Color(0xFF38BDF8).copy(alpha = 0.15f)
+                                            else -> Color(0xFFEF4444).copy(alpha = 0.15f)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = j.status.uppercase(),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when (j.status) {
+                                                "done" -> Color(0xFF10B981)
+                                                "running" -> Color(0xFF38BDF8)
+                                                else -> Color(0xFFEF4444)
+                                            },
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(j.detail.ifBlank { "Status: ${j.status}" }, color = palette.mut, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = palette.acc)
+            }
+        },
+    )
+}
+

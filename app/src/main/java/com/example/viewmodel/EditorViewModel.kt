@@ -131,6 +131,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _previewSource = MutableStateFlow<ProjectMediaItem?>(null)
     val previewSource: StateFlow<ProjectMediaItem?> = _previewSource.asStateFlow()
 
+    private val _previewLibraryItem = MutableStateFlow<ProjectMediaItem?>(null)
+    val previewLibraryItem: StateFlow<ProjectMediaItem?> = _previewLibraryItem.asStateFlow()
+
     private val _isChatGenerating = MutableStateFlow(false)
     val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
 
@@ -1682,6 +1685,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeSourcePreview() {
         _previewSource.value = null
+    }
+
+    fun openLibraryItemPreview(item: ProjectMediaItem) {
+        _previewLibraryItem.value = item
+    }
+
+    fun closeLibraryItemPreview() {
+        _previewLibraryItem.value = null
     }
 
     fun setCanvasBackdrop(mode: String, colorHex: String, blur: Float) {
